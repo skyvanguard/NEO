@@ -300,6 +300,27 @@ describe('makeNamespaces', () => {
     expect(pending.size).toBe(0)
   })
 
+  it('treats a zero-argument call as empty args so a parameterless tool resolves', async () => {
+    const port = new FakePort()
+    let receivedArgs: unknown = 'unset'
+    port.respond = (message) => {
+      if (message.type !== 'call') return undefined
+      receivedArgs = decodeWorkerJson(message.args)
+      return { type: 'reply', id: message.id, ok: true, value: encodeWorkerJson('ok') }
+    }
+    const pending = new Map<number, PendingCall>()
+    wireReplies(port, pending)
+    const [tools] = makeNamespaces(
+      { namespaces: [toolNamespace(['x'])] }, port, pending, { value: 1 },
+    ) as [Record<string, (args?: unknown) => Promise<unknown>>]
+
+    // `tools.x()` passes no argument, so the binding receives undefined; it
+    // must post an empty object rather than reject with "lossless JSON".
+    await expect(tools.x?.()).resolves.toBe('ok')
+    expect(receivedArgs).toEqual({})
+    expect(pending.size).toBe(0)
+  })
+
   it('keeps the bare message when the rejected arguments cannot even be enumerated', async () => {
     const port: BootstrapPort = { postMessage: () => {}, on: () => {} }
     const [tools] = makeNamespaces(

@@ -356,10 +356,15 @@ export function makeNamespaces(
     for (const name of names) {
       Object.defineProperty(namespace, name, {
         enumerable: true,
-        value: (args: unknown): Promise<unknown> => {
+        value: (args?: unknown): Promise<unknown> => {
+          // A zero-argument call (`tools.foo()`) arrives as undefined. Treat it
+          // as an empty argument object so parameterless tools work, and a tool
+          // with required parameters called without them rejects with the
+          // host's clear schema error instead of a cryptic "lossless JSON" one.
+          const suppliedArgs = args === undefined ? {} : args
           let detached: ReturnType<typeof snapshotCodeJsonValue>
           try {
-            detached = snapshotCodeJsonValue(args)
+            detached = snapshotCodeJsonValue(suppliedArgs)
           } catch {
             detached = undefined
           }
