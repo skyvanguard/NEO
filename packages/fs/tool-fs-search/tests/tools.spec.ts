@@ -396,8 +396,10 @@ describe('command construction (plain argv)', () => {
       .toEqual({ pattern: 'x', outputMode: 'files_with_matches', headLimit: 5 })
     expect(parseGrepArgs({ pattern: 'x', context: 2 })).toEqual({ pattern: 'x', context: 2 })
     expect(() => parseGrepArgs({ pattern: 'x', output_mode: 'count' })).toThrow(/output_mode must be/)
-    expect(() => parseGrepArgs({ pattern: 'x', context: GREP_MAX_CONTEXT + 1 })).toThrow(/context must be an integer/)
-    expect(() => parseGrepArgs({ pattern: 'x', context: 1.5 })).toThrow(/context must be an integer/)
+    // An over-cap context is clamped to the maximum, not rejected.
+    expect(parseGrepArgs({ pattern: 'x', context: GREP_MAX_CONTEXT + 5 })).toEqual({ pattern: 'x', context: GREP_MAX_CONTEXT })
+    expect(() => parseGrepArgs({ pattern: 'x', context: 1.5 })).toThrow(/context must be a non-negative integer/)
+    expect(() => parseGrepArgs({ pattern: 'x', context: -1 })).toThrow(/context must be a non-negative integer/)
     expect(() => parseGrepArgs({ pattern: 'x', head_limit: 0 })).toThrow(/head_limit must be a positive integer/)
   })
 
