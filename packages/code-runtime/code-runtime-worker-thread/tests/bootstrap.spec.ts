@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { EventEmitter } from 'node:events'
-import { LogBuffer, makeBindingErrorClasses, makeConsoleShim, makeNamespaces, captureStreamWrites, prepareCompletion, prepareException, runWorkerMain, wireReplies } from '../src/bootstrap.ts'
+import { compileErrorMessage, LogBuffer, makeBindingErrorClasses, makeConsoleShim, makeNamespaces, captureStreamWrites, prepareCompletion, prepareException, runWorkerMain, wireReplies } from '../src/bootstrap.ts'
 import type { BootstrapPort, PatchableStream, PendingCall } from '../src/bootstrap.ts'
 import type { ReplyMessage, WorkerToHost } from '../src/protocol.ts'
 import { decodeWorkerJson, encodeWorkerJson } from '../src/worker-json.ts'
@@ -390,6 +390,41 @@ describe('runWorkerMain', () => {
       type: 'done',
       error: { kind: 'output-limit', message: 'outer output exceeded 4 bytes' },
     })
+  })
+
+  it('compileErrorMessage: hints a SyntaxError and passes other errors through bare', () => {
+    const hinted = compileErrorMessage(new SyntaxError('Unexpected token'))
+    expect(hinted).toContain('Unexpected token')
+    expect(hinted).toContain('template literal')
+    // Another Error subclass is not a parse failure: its message, no hint.
+    expect(compileErrorMessage(new RangeError('nope'))).toBe('nope')
+    // A non-Error value is stringified, also without the hint.
+    expect(compileErrorMessage('raw')).toBe('raw')
+  })
+
+  it('reports a syntax error in the generated program with an actionable hint', async () => {
+    const port = new FakePort()
+    // A string literal with a real newline — the dominant model mistake; this
+    // fails to compile, so the program never runs.
+    await runWorkerMain(port, { ...BOOT, code: 'const x = "line one\nline two"; return x', namespaces: [] }, fakeStreams())
+    const done = port.done()
+    expect(done?.type).toBe('done')
+    const message = done?.type === 'done' ? done.error?.message ?? '' : ''
+    expect(done?.type === 'done' ? done.error?.kind : undefined).toBe('exception')
+    // The bare parser message is kept, and the hint is appended.
+    expect(message).toContain('template literal')
+    expect(message).toContain('failed to parse')
+    expect(done?.type === 'done' ? done.value : undefined).toBeUndefined()
+    // The log capture never saw output: the program did not run.
+    expect(port.logs()).toEqual([])
+  })
+
+  it('does not append the syntax hint to an ordinary runtime throw', async () => {
+    const port = new FakePort()
+    await runWorkerMain(port, { ...BOOT, code: 'throw new Error("boom")', namespaces: [] }, fakeStreams())
+    const message = (() => { const d = port.done(); return d?.type === 'done' ? d.error?.message ?? '' : '' })()
+    expect(message).toContain('boom')
+    expect(message).not.toContain('failed to parse')
   })
 
   it('reports a thrown program error on the done message', async () => {

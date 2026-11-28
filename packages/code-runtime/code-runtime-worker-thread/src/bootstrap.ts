@@ -228,6 +228,32 @@ export function prepareException(
   return prepareFailure('exception', message, remainingOutputBytes, maxOutputBytes)
 }
 
+/**
+ * Appended to a compile-time SyntaxError. V8's bare message ("Expected ',',
+ * got ':'") names neither the location nor the cause, and in model-authored
+ * programs the dominant causes are a string literal that spans lines and a
+ * stray or duplicated object key, so name both and tell the model what to do.
+ */
+const SYNTAX_ERROR_HINT =
+  '\n\nHint: the generated program failed to parse, so it never ran. The most common causes are: ' +
+  "(1) a multi-line string — a '...' or \"...\" string cannot contain a literal newline, so use a backtick " +
+  'template literal `...` for any multi-line text such as an embedded heredoc, file body or script; ' +
+  '(2) a stray or duplicated key in a tool-arguments object (for example `description:` written twice, ' +
+  'or a leftover token like `description>`). Re-emit the whole program with valid JavaScript syntax.'
+
+/**
+ * Render a compile-time failure's message. A {@link SyntaxError} — the only
+ * error `new AsyncFunction` throws, and always a native one with a string
+ * message — gets the actionable {@link SYNTAX_ERROR_HINT} appended; any other
+ * value is reported bare.
+ * @param error - the value thrown while constructing the program function.
+ * @returns the model-facing message, hinted when the program failed to parse.
+ */
+export function compileErrorMessage(error: unknown): string {
+  const base = error instanceof Error ? error.message : String(error)
+  return error instanceof SyntaxError ? `${base}${SYNTAX_ERROR_HINT}` : base
+}
+
 /** One awaited binding call's settlement handles, keyed by call id in the pending map. */
 export interface PendingCall {
   resolve(value: unknown): void
@@ -433,18 +459,31 @@ export async function runWorkerMain(
   }
   const consoleShim = makeConsoleShim(logs)
 
-  let done: DoneMessage
+  // Compile the program separately from running it: a failure here is a syntax
+  // error in the generated code (it never ran), reported with an actionable
+  // hint, not the bare parser message the model cannot locate.
+  let fn: (...fnArgs: unknown[]) => Promise<unknown>
   try {
     // The async function constructor, reached through an instance because
     // `AsyncFunction` is not a global. The program body is strict-mode.
     /* v8 ignore next -- the arrow exists only to reach the AsyncFunction constructor; it is never invoked. */
     const AsyncFunction = (async () => {}).constructor as new (...args: string[]) => (...fnArgs: unknown[]) => Promise<unknown>
-    const fn = new AsyncFunction(
+    fn = new AsyncFunction(
       ...data.namespaces.map(namespace => namespace.global),
       ...errorClassParameters,
       'console',
       `'use strict';\n${data.code}`,
     )
+  } catch (error: unknown) {
+    port.postMessage({
+      type: 'done',
+      ...prepareFailure('exception', compileErrorMessage(error), logs.remainingOutputBytes(), data.maxOutputBytes),
+    })
+    return
+  }
+
+  let done: DoneMessage
+  try {
     const value = await fn(...namespaces, ...errorClassValues, consoleShim)
     done = {
       type: 'done',
