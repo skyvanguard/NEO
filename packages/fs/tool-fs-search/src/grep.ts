@@ -113,18 +113,22 @@ export function parseGrepArgs(args: {
   if (args.output_mode !== undefined && args.output_mode !== 'content' && args.output_mode !== 'files_with_matches') {
     throw new Error('output_mode must be "content" or "files_with_matches"')
   }
-  if (args.context !== undefined && (!Number.isInteger(args.context) || args.context < 0 || args.context > GREP_MAX_CONTEXT)) {
-    throw new Error(`context must be an integer between 0 and ${GREP_MAX_CONTEXT}`)
+  if (args.context !== undefined && (!Number.isInteger(args.context) || args.context < 0)) {
+    throw new Error('context must be a non-negative integer')
   }
   if (args.head_limit !== undefined && (!Number.isInteger(args.head_limit) || args.head_limit < 1)) {
     throw new Error('head_limit must be a positive integer')
   }
+  // A larger request is clamped to the cap rather than rejected: the model
+  // asking for more context than the maximum wants as much as it can get, not
+  // a failed call it has to reissue.
+  const context = args.context !== undefined ? Math.min(args.context, GREP_MAX_CONTEXT) : undefined
   return {
     pattern: args.pattern,
     ...args.path !== undefined ? { path: args.path } : {},
     ...args.include !== undefined ? { include: args.include } : {},
     ...args.output_mode !== undefined ? { outputMode: args.output_mode } : {},
-    ...args.context !== undefined && args.context > 0 ? { context: args.context } : {},
+    ...context !== undefined && context > 0 ? { context } : {},
     ...args.head_limit !== undefined ? { headLimit: args.head_limit } : {},
   }
 }
