@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import clsx from 'clsx'
 import {
-  IconPlusOutline16, IconWarningOutline16, Toast, Tooltip,
+  IconPaperclipOutline16, IconPlusOutline16, IconWarningOutline16, Toast, Tooltip,
 } from '@neo/client-ui-primitives'
 import { AttachmentRail, DropOverlay, ImageLightbox } from '@neo/client-ui-attachment'
 import type { AttachmentRailItem } from '@neo/client-ui-attachment'
@@ -448,6 +448,23 @@ export function InputBar({
     if (rejected !== null) showToast(rejected)
   }, [addImages, attachments, imageLimits, showToast, t])
 
+  // Gate shared by every file-intake path (drop, paste, attach button): no
+  // intake while the composer is locked, busy, or has no image sink.
+  const canAcceptDrop = !locked && !machineBusy && addImages !== undefined
+
+  // Explicit "attach" affordance: a hidden file input driven by a toolbar
+  // button, routing through the same intake as drag-drop and paste so it
+  // inherits the same classification and limits.
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const onPickFiles = useCallback((event: React.ChangeEvent<HTMLInputElement>): void => {
+    // Re-check at pick time: the OS file dialog can stay open while the composer
+    // becomes locked or busy, so the later onChange must not slip past the gate.
+    if (!canAcceptDrop) return
+    intakeImages([...(event.target.files ?? [])])
+    // Clear the value so re-picking the same file still fires onChange.
+    event.target.value = ''
+  }, [canAcceptDrop, intakeImages])
+
   // Whole-page file-drop intake: the listeners live
   // on the document so a drop anywhere over the window adds images, not only
   // over the composer card. Safe as document-level state: the composer-bar
@@ -455,7 +472,6 @@ export function InputBar({
   // Text drags carry no 'Files' type and pass through untouched, keeping the
   // native drop-text-into-textarea path. The overlay layer itself is
   // pointer-inert, so it never disturbs the enter/leave count.
-  const canAcceptDrop = !locked && !machineBusy && addImages !== undefined
   useEffect(() => {
     const hasFiles = (event: globalThis.DragEvent): boolean =>
       event.dataTransfer?.types.includes('Files') ?? false
@@ -745,6 +761,25 @@ export function InputBar({
                 <IconPlusOutline16 size={14} />
               </button>
             </Tooltip>
+            <Tooltip label={t('input.attach')} side="top" delayMs={500}>
+              <button
+                type="button"
+                className={css.add}
+                aria-label={t('input.attach')}
+                disabled={!canAcceptDrop}
+                onMouseDown={keepFocus}
+                onClick={() => { fileInputRef.current?.click() }}
+              >
+                <IconPaperclipOutline16 size={14} />
+              </button>
+            </Tooltip>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              hidden
+              onChange={onPickFiles}
+            />
             <div className={css.modes}>
               {accessSelect}
               {renderSlot('conversation.input.plan', { locked })}
