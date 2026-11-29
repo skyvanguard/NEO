@@ -237,6 +237,21 @@ describe('image draft rail', () => {
     expect(view.queryByRole('status')).toBeNull()
   })
 
+  it('routes a file chosen through the attach button into the same intake', () => {
+    const addImages = vi.fn(() => null)
+    const { view } = bench({ addImages })
+    // The toolbar exposes an explicit attach affordance (zh locale label).
+    const attachButton = view.container.querySelector<HTMLButtonElement>('button[aria-label="附加文件"]')
+    expect(attachButton).not.toBeNull()
+    const fileInput = view.container.querySelector<HTMLInputElement>('input[type="file"]')
+    expect(fileInput).not.toBeNull()
+    const doc = new File([Uint8Array.of(1)], 'report.pdf', { type: 'application/pdf' })
+    fireEvent.change(fileInput!, { target: { files: [doc] } })
+    expect(addImages).toHaveBeenCalledWith([doc])
+    // The value is cleared so re-picking the same file fires change again.
+    expect(fileInput!.value).toBe('')
+  })
+
   it('keeps text drags native and hides the overlay when the drag leaves or ends', () => {
     const addImages = vi.fn(() => null)
     const { view } = bench({ addImages })
