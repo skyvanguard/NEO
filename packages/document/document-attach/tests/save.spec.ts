@@ -47,6 +47,26 @@ describe('saveAttachment', () => {
     expect(readFileSync(join(workspace, result.relativePath), 'utf8')).toBe('%PDF-1.4 fake')
   })
 
+  it('gives a colliding name a numbered suffix instead of overwriting the first', async () => {
+    const first = await saveAttachment(workspace, 'report.pdf', b64('ONE'))
+    const second = await saveAttachment(workspace, 'report.pdf', b64('TWO'))
+    const third = await saveAttachment(workspace, 'report.pdf', b64('THREE'))
+    expect(first.relativePath).toBe(`${ATTACHMENTS_DIR}/report.pdf`)
+    // The suffix lands before the extension, and both files survive.
+    expect(second.relativePath).toBe(`${ATTACHMENTS_DIR}/report-1.pdf`)
+    expect(third.relativePath).toBe(`${ATTACHMENTS_DIR}/report-2.pdf`)
+    expect(readFileSync(join(workspace, first.relativePath), 'utf8')).toBe('ONE')
+    expect(readFileSync(join(workspace, second.relativePath), 'utf8')).toBe('TWO')
+    expect(readFileSync(join(workspace, third.relativePath), 'utf8')).toBe('THREE')
+  })
+
+  it('suffixes an extensionless colliding name at the end', async () => {
+    const first = await saveAttachment(workspace, 'Makefile', b64('a'))
+    const second = await saveAttachment(workspace, 'Makefile', b64('b'))
+    expect(first.relativePath).toBe(`${ATTACHMENTS_DIR}/Makefile`)
+    expect(second.relativePath).toBe(`${ATTACHMENTS_DIR}/Makefile-1`)
+  })
+
   it('sanitizes a traversal file name into the attachments dir', async () => {
     const result = await saveAttachment(workspace, '../../escape.txt', b64('x'))
     expect(result.relativePath).toBe(`${ATTACHMENTS_DIR}/escape.txt`)
