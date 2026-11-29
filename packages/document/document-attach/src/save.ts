@@ -29,6 +29,19 @@ export class InvalidAttachmentError extends Error {
 const SAFE_NAME_ALLOWED = /[^a-zA-Z0-9._-]/g
 
 /**
+ * Split a safe basename into stem and extension so a uniqueness suffix lands
+ * before the extension (`report.pdf` → `report-1.pdf`, not `report.pdf-1`). A
+ * leading dot is impossible here (safeBaseName strips it), so `lastIndexOf('.')
+ * greater than zero marks a real extension.
+ * @param name - a safe basename from {@link safeBaseName}.
+ * @returns the stem and the dot-prefixed extension (empty when there is none).
+ */
+function splitExtension(name: string): { base: string; ext: string } {
+  const dot = name.lastIndexOf('.')
+  return dot > 0 ? { base: name.slice(0, dot), ext: name.slice(dot) } : { base: name, ext: '' }
+}
+
+/**
  * Reduce a supplied file name to a safe basename: strip any directory parts,
  * keep only `[A-Za-z0-9._-]` (so no separators or control characters survive),
  * drop leading dots (no hidden/`..` names), and bound the length.
@@ -69,14 +82,30 @@ export async function saveAttachment(
   }
   const name = safeBaseName(fileName)
   const dir = resolve(join(workspaceRoot, ATTACHMENTS_DIR))
-  const absolutePath = resolve(join(dir, name))
-  // Defense-in-depth: the target must stay inside the attachments directory. Unreachable today:
-  // safeBaseName keeps only [A-Za-z0-9._-] without leading dots, so join(dir, name) cannot leave dir.
-  /* v8 ignore next 3 -- guard kept against a future safeBaseName change (see above). */
-  if (absolutePath !== dir && !absolutePath.startsWith(dir + sep)) {
-    throw new InvalidAttachmentError('attachment path escapes the workspace')
-  }
   await mkdir(dir, { recursive: true })
-  await writeFile(absolutePath, bytes)
-  return { relativePath: `${ATTACHMENTS_DIR}/${name}`, absolutePath, bytes: bytes.length }
+  // Write under a name that is not already taken so a second upload of the same
+  // name never silently overwrites the first (`report.pdf`, then `report-1.pdf`,
+  // …), with the suffix before the extension. The `wx` flag makes each attempt
+  // atomic and never follows a symlink: it both avoids a check-then-write race
+  // and refuses to write through a planted dangling symlink out of the dir.
+  const { base, ext } = splitExtension(name)
+  for (let attempt = 0; ; attempt++) {
+    const candidate = attempt === 0 ? name : `${base}-${attempt}${ext}`
+    const absolutePath = resolve(join(dir, candidate))
+    // Defense-in-depth: the target must stay inside the attachments directory. Unreachable today:
+    // safeBaseName keeps only [A-Za-z0-9._-] without leading dots and the suffix adds only [-0-9].
+    /* v8 ignore next 3 -- guard kept against a future safeBaseName change (see above). */
+    if (absolutePath !== dir && !absolutePath.startsWith(dir + sep)) {
+      throw new InvalidAttachmentError('attachment path escapes the workspace')
+    }
+    try {
+      await writeFile(absolutePath, bytes, { flag: 'wx' })
+      return { relativePath: `${ATTACHMENTS_DIR}/${candidate}`, absolutePath, bytes: bytes.length }
+    } catch (error: unknown) {
+      // A non-EEXIST error (permissions, disk) is a real write failure, not a
+      // name clash, so propagate it. Not portably reproducible in a unit test.
+      /* v8 ignore next */
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+  }
 }
