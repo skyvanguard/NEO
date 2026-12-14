@@ -1694,7 +1694,8 @@ describe('continuable settlement delivery', () => {
     expect(queued?.content).toEqual(message('second task'))
     expect(ctx.agents.get(started.childId)).toBe(liveChild)
     expect(settlementNotices(parent)).toHaveLength(0)
-    expect(liveChild.inbox.remove(queued!.id)).toBe(true)
+    if (queued === undefined) throw new Error('expected the returned task at the head of the queue')
+    expect(liveChild.inbox.remove(queued.id)).toBe(true)
     await waitNoActivation(ctx, started.childId)
 
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
