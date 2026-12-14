@@ -18,7 +18,7 @@ import type { RetainedItems } from '@neo/output-retention'
 import type { SpillRef } from '@neo/spill'
 import type {} from '@neo/system-prompt'
 import type { GrepMatch } from './search-core.ts'
-import { SearchError, previewLine, retainGrepMatches, runRipgrep, toWorkdirRelative, trySaveFormattedResult } from './search-core.ts'
+import { SearchError, classifySearchRun, previewLine, retainGrepMatches, runRipgrep, toWorkdirRelative, trySaveFormattedResult, withPartialDiagnostics } from './search-core.ts'
 import { grepSearchMeta, searchViewFromMeta } from './presentation.ts'
 import { acceptedDirectCallValue } from './direct-call.ts'
 
@@ -68,6 +68,13 @@ export interface GrepInput {
 
 /** The two shapes a grep result can take. */
 export type GrepOutputMode = 'content' | 'files_with_matches'
+
+/** The canonical `grep` value a direct call produced, read back for over-cap staging. */
+interface GrepValue {
+  matches: GrepMatch[]
+  /** Diagnostics of a partial search; absent when every path was searched. */
+  incomplete?: string
+}
 
 /** Upper bound on `context` lines: past this the model should read the file instead. */
 export const GREP_MAX_CONTEXT = 20
@@ -376,13 +383,22 @@ export function applyGrepTool(ctx: Context, caps: GrepToolCaps): void {
               },
             },
           },
+          incomplete: {
+            type: 'string',
+            description: "Ripgrep's diagnostics for what it could not search, present only when part of the search "
+              + 'failed; the matches are everything ripgrep found in the paths it could search. Empty when ripgrep '
+              + 'printed no diagnostics.',
+          },
         },
       },
       render: (args, value) => [{
         type: 'text',
-        text: args.output_mode === 'files_with_matches'
-          ? formatGrepFiles(value.matches)
-          : formatRetainedGrep(retainGrepMatches(value.matches, caps.maxMatches, caps.maxLineBytes)),
+        text: withPartialDiagnostics(
+          args.output_mode === 'files_with_matches'
+            ? formatGrepFiles(value.matches)
+            : formatRetainedGrep(retainGrepMatches(value.matches, caps.maxMatches, caps.maxLineBytes)),
+          value.incomplete,
+        ),
       }],
       presentationMeta: (_args, value) =>
         grepSearchMeta(retainGrepMatches(value.matches, caps.maxMatches, caps.maxLineBytes), caps.maxMetaBytes),
@@ -390,7 +406,6 @@ export function applyGrepTool(ctx: Context, caps: GrepToolCaps): void {
     async execute(args, exec) {
       const input = parseGrepArgs(args)
       const run = await runRipgrep(ctx, exec, 'grep', buildGrepCommand(input), caps.rawOutputMaxBytes, caps.graceMs, caps.stderrMaxBytes)
-      if (run.noMatches) return { matches: [] }
 
       const all: GrepMatch[] = []
       for (const raw of parseGrepMatches(run.stdout, input.context !== undefined)) {
@@ -402,7 +417,14 @@ export function applyGrepTool(ctx: Context, caps: GrepToolCaps): void {
         }
         all.push(match)
       }
-      return { matches: input.headLimit === undefined ? all : all.slice(0, input.headLimit) }
+      // Classified against every parsed row, before `head_limit` trims them: the
+      // run found results whether or not the caller keeps them all.
+      const outcome = classifySearchRun('grep', run, all.length)
+      if (outcome.error !== undefined) throw outcome.error
+      return {
+        matches: input.headLimit === undefined ? all : all.slice(0, input.headLimit),
+        ...outcome.incomplete !== undefined ? { incomplete: outcome.incomplete } : {},
+      }
     },
     presentCall: presentGrepCall,
     presentResult: presentGrepResult,
@@ -411,7 +433,7 @@ export function applyGrepTool(ctx: Context, caps: GrepToolCaps): void {
 
   ctx.on('tools/post-execute', async (exec, result, next) => {
     const decision = await next()
-    const value = acceptedDirectCallValue(ctx, tool, exec, result, decision) as { matches: GrepMatch[] } | undefined
+    const value = acceptedDirectCallValue(ctx, tool, exec, result, decision) as GrepValue | undefined
     if (value === undefined) return decision
     const matches = value.matches
     if (matches.length <= caps.maxMatches) return decision
@@ -428,7 +450,10 @@ export function applyGrepTool(ctx: Context, caps: GrepToolCaps): void {
       kind: 'accept',
       content: [{
         type: 'text',
-        text: formatRetainedGrep(retainGrepMatches(matches, caps.maxMatches, caps.maxLineBytes), spillRef),
+        text: withPartialDiagnostics(
+          formatRetainedGrep(retainGrepMatches(matches, caps.maxMatches, caps.maxLineBytes), spillRef),
+          value.incomplete,
+        ),
       }],
       ...decision.additionalContexts !== undefined ? { additionalContexts: decision.additionalContexts } : {},
     }
