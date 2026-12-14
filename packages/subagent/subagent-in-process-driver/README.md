@@ -14,7 +14,7 @@ The driver follows this sequence:
 2. Call `parent.ctx.agents.create` directly, passing the required request signal into the factory's creation transaction.
 3. During that transaction's unpublished setup window, install the requested persona, tool restriction, and structured-output runtime.
 4. Publish the child, retain the returned `AgentHandle`, and drive one task with `child.followup(prompt)` followed by `child.whenIdle()`.
-5. Read the child's own output — its last non-empty assistant message (an empty-content message that records usage is skipped), or its accumulated assistant text when no such message exists — and the final durable turn reason from the complete owned child run, excluding any fork seed.
+5. Read the child's own output — its last non-empty assistant message (an empty-content message that records usage is skipped), or its accumulated assistant text when no such message exists — and the final durable turn reason from the complete owned child run, excluding any fork seed. When that turn failed, or the user stopped it, and the run's owner did not cancel the run, the result also carries the seam's [`diagnostic`](../subagent/README.md#one-shot-ownership-and-lifecycle) for that ending.
 
 The child gets the parent's working-directory/session lineage and inherits the parent provider, model, and output-token cap unless `request.agentOptions` overrides them. It gets a fresh flat registration scope: parent ownership does not import parent tool restrictions or establish an authority subset.
 
@@ -100,11 +100,11 @@ Append-only; newly visible content follows the reusable request prefix and does 
 
 #### What the model sees
 
-The driver extracts only the child's own last assistant output or captured structured value; seeded parent messages and intermediate child work do not become the result.
+The driver extracts only the child's own last assistant output or captured structured value; seeded parent messages and intermediate child work do not become the result. A child whose turn failed, or that the user stopped, additionally hands the consumer one diagnostic line, such as `Subagent failure (code: TIMEOUT; HTTP status: 504): 504 upstream timed out` or `The user stopped this subagent.`
 
 #### Token effect
 
-The parent receives one data-dependent result through the consumer; all other child tokens stay in the child session.
+The parent receives one data-dependent result through the consumer, plus at most 500 characters of diagnostic for a failed or user-stopped child; all other child tokens stay in the child session.
 
 #### KV Cache effect
 

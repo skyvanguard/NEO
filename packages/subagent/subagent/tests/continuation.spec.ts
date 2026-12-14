@@ -1671,7 +1671,58 @@ describe('continuable settlement delivery', () => {
     expect(hasUserText(child.events, 'second task')).toBe(false)
     expect(settlementNotices(parent)[0]!.text).toBe(
       `Background subagent ${started.childId} failed before it finished.`
-      + '\nIts closing message:\nthe answer',
+      + '\nIts closing message:\nthe answer'
+      + '\nDiagnostic: Subagent failure (code: UNKNOWN): ENOSPC: no space left on device',
+    )
+  })
+
+  it('tells the parent which failure ended the child turn', async () => {
+    const rejected: StreamChunk[] = [{
+      type: 'finish',
+      reason: {
+        kind: 'error',
+        failure: { message: '400 {\n  "error": "request exceeds the context window"\n}', code: 'INVALID_REQUEST', status: 400 },
+      },
+    }]
+    const { ctx, parent } = await setup([rejected, textResponse('parent ack')])
+    const ends: SubagentRunEndInfo[] = []
+    ctx.on('subagent/end', (info) => { ends.push(info) })
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    await waitNoActivation(ctx, started.childId)
+
+    await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
+    expect(settlementNotices(parent)[0]!.text).toBe(
+      `Background subagent ${started.childId} failed before it finished.`
+      + '\nIt left no closing message.'
+      + '\nDiagnostic: Subagent failure (code: INVALID_REQUEST; HTTP status: 400): 400 { "error": "request exceeds the context window" }',
+    )
+    // The collapsed row and the lifecycle edge keep the outcome alone.
+    expect(settlementNotices(parent)[0]!.summary).toBe(
+      `Background subagent ${started.childId} failed before it finished.`,
+    )
+    expect(ends).toEqual([expect.objectContaining({ id: started.childId, stopReason: 'error' })])
+    expect(ends[0]).not.toHaveProperty('diagnostic')
+  })
+
+  it('tells the parent that the user stopped the child', async () => {
+    const release = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([
+      { chunks: textResponse('working'), gate: release.promise },
+      { chunks: textResponse('parent ack') },
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+
+    ctx.subagents.interrupt(started.childId, { kind: 'user', parentSessionId: parent.id })
+    release.resolve(undefined)
+    await waitNoActivation(ctx, started.childId)
+
+    await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
+    expect(settlementNotices(parent)[0]!.text).toBe(
+      `Background subagent ${started.childId} was stopped before it finished.`
+      + '\nIt left no closing message.'
+      + '\nDiagnostic: The user stopped this subagent.',
     )
   })
 
@@ -1826,6 +1877,41 @@ describe('continuable settlement delivery', () => {
 
     await waitNoActivation(ctx, started.childId)
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
+    expect(settlementNotices(parent)[0]!.text).toBe(
+      `Background subagent ${started.childId} failed before it finished.\nIt left no closing message.`,
+    )
+  })
+
+  it('does not name a turn failure when the harness could not release the child', async () => {
+    const release = Promise.withResolvers<undefined>()
+    const rejected: StreamChunk[] = [{
+      type: 'finish',
+      reason: { kind: 'error', failure: { message: 'bad request', code: 'INVALID_REQUEST', status: 400 } },
+    }]
+    const adapter = new GatedAdapter([
+      { chunks: rejected, gate: release.promise },
+      { chunks: textResponse('parent ack') },
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    const started = await ctx.subagents.startContinuable(startSpec(parent))
+    const manager = (ctx.subagents as unknown as {
+      continuations: { activations: Map<SessionId, { handle: { dispose(): Promise<void> } }> }
+    }).continuations
+    const activation = await vi.waitFor(() => {
+      const live = manager.activations.get(started.childId)
+      expect(live).toBeDefined()
+      return live!
+    })
+    const dispose = activation.handle.dispose.bind(activation.handle)
+    activation.handle.dispose = async () => {
+      await dispose()
+      throw new Error('scope unwind failed')
+    }
+    release.resolve(undefined)
+
+    await waitNoActivation(ctx, started.childId)
+    await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
+    // The reported error is the release failure, which the turn ending does not explain.
     expect(settlementNotices(parent)[0]!.text).toBe(
       `Background subagent ${started.childId} failed before it finished.\nIt left no closing message.`,
     )

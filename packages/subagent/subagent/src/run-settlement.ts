@@ -19,8 +19,20 @@ function finalText(blocks: ContentBlock[]): string {
 }
 
 /**
+ * Render a failed stop reason with the provider's diagnostic when it gave one.
+ * @param result - child terminal result.
+ * @returns the stop reason, followed by `; diagnostic: <text>` when present.
+ */
+function failureDetail(result: SubagentResult): string {
+  return result.diagnostic === undefined
+    ? result.stopReason
+    : `${result.stopReason}; diagnostic: ${result.diagnostic}`
+}
+
+/**
  * Map a child result to the task outcome: completed carries final text,
  * aborted is killed, and every other reason is failed without partial output.
+ * A killed or failed outcome carries the provider's diagnostic as detail.
  * @param result - child terminal result.
  * @returns outcome for the `ctx.jobs` registration.
  */
@@ -29,14 +41,16 @@ function runOutcome(result: SubagentResult): JobOutcome {
     case 'completed':
       return { status: 'completed', output: finalText(result.output) }
     case 'aborted':
-      return { status: 'killed' }
+      return result.diagnostic === undefined
+        ? { status: 'killed' }
+        : { status: 'killed', detail: result.diagnostic }
     case 'error':
     case 'max-tokens':
     case 'refusal':
-      return { status: 'failed', detail: result.stopReason }
+      return { status: 'failed', detail: failureDetail(result) }
     // Merge-extensible reasons remain failures with their raw detail.
     default:
-      return { status: 'failed', detail: String(result.stopReason) }
+      return { status: 'failed', detail: failureDetail(result) }
   }
 }
 

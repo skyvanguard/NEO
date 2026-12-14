@@ -23,6 +23,7 @@ import {
   assertSubagentMaxDepth,
   captureDelegatedPolicyOverrides,
   childSessionMeta,
+  endingDiagnostic,
   finalAssistantOutput,
   resolveChildAgentOptions,
   resolveChildDepth,
@@ -204,7 +205,11 @@ function drivePublishedRun(
   }
 }
 
-/** Read one settled child's result from events after its activation boundary. */
+/**
+ * Read one settled child's result from events after its activation boundary.
+ * A failed turn, or one the user stopped, adds the diagnostic that says so
+ * unless the owner cancelled the run.
+ */
 function readResult(
   child: Agent,
   boundary: number,
@@ -223,11 +228,15 @@ function readResult(
   // Disposal can tear the owner down before the loop records its ordinary
   // `aborted` end, yielding `disposed` instead.
   const stopReason: SubagentStopReason = cancelled && recorded !== 'completed' ? 'aborted' : recorded
+  // The owner's own cancellation is the whole account of an `aborted` result;
+  // a failure it overtook would contradict that stop reason.
+  const diagnostic = cancelled ? undefined : endingDiagnostic(lastEnd?.data.reason)
+  const result: SubagentResult = diagnostic === undefined ? { output, stopReason } : { output, stopReason, diagnostic }
   if (structured !== undefined) {
     if (structured.captured !== undefined) {
-      return { output, structured: structured.captured.value, stopReason }
+      return { ...result, structured: structured.captured.value }
     }
     if (stopReason === 'completed') return { output, stopReason: cancelled ? 'aborted' : 'error' }
   }
-  return { output, stopReason }
+  return result
 }

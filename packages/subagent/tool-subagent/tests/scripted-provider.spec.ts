@@ -74,6 +74,16 @@ describe('scripted subagent provider fixture', () => {
     await expect(cancelledRun.result).resolves.toMatchObject({ stopReason: 'aborted' })
   })
 
+  it('attaches the configured diagnostic only to a result that did not complete', async () => {
+    const failed = await mount({ stopReason: 'error', diagnostic: 'scripted failure detail' })
+    const failedRun = await failed.subagents.start('mock', baseRequest())
+    await expect(failedRun.result).resolves.toMatchObject({ stopReason: 'error', diagnostic: 'scripted failure detail' })
+
+    const completed = await mount({ diagnostic: 'scripted failure detail' })
+    const completedRun = await completed.subagents.start('mock', baseRequest())
+    expect(await completedRun.result).not.toHaveProperty('diagnostic')
+  })
+
   it('rejects cancellation before or during asynchronous publication', async () => {
     const ctx = await mount()
     const alreadyAborted = new AbortController()

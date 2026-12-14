@@ -16,11 +16,12 @@
 
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@neo/cordis'
-import type { Agent } from '@neo/agent'
+import type { Agent, ConsumedWork } from '@neo/agent'
 import type { ContentBlock } from '@neo/llm'
 import { foldConsumedWork } from '@neo/agent'
-import type { SessionEvent, SessionId } from '@neo/session'
+import type { SessionId } from '@neo/session'
 import { finalAssistantOutput } from './assistant-output.ts'
+import { endingDiagnostic } from './ending-diagnostic.ts'
 import { SubagentRunId } from './types.ts'
 import type { SubagentResult, SubagentRun, SubagentRunEndInfo, SubagentRunInfo } from './types.ts'
 
@@ -33,6 +34,12 @@ export interface ActivationTerminal {
   readonly stopReason: SubagentResult['stopReason']
   /** The epoch's final assistant content, absent when it produced none or failed. */
   readonly output?: ContentBlock[]
+  /**
+   * Why the epoch's accounting turn failed or was stopped by the user, by the
+   * rule of {@link endingDiagnostic}; absent for every other ending and when
+   * teardown failed.
+   */
+  readonly diagnostic?: string
 }
 
 /**
@@ -187,7 +194,8 @@ export function createActivationObserver(
   // `settle()`; a resident epoch therefore always has its facts by then.
   let captured: ActivationTerminal = { stopReason: 'completed' }
   // Teardown failure overrides the epoch's own outcome and withholds its
-  // output: an answer this harness could not durably release is not a result.
+  // output and diagnostic: an answer this harness could not durably release is
+  // not a result, and the turn ending no longer explains the reported error.
   const terminal = (failure: unknown): ActivationTerminal => failure === undefined
     ? captured
     : { stopReason: 'error' }
@@ -199,9 +207,12 @@ export function createActivationObserver(
     capture: (child: Agent): void => {
       const own = child.session.events.slice(boundary)
       const output = finalAssistantOutput(own)
+      const work = foldConsumedWork(own)
+      const diagnostic = endingDiagnostic(work.end?.data.reason)
       captured = {
-        stopReason: epochStopReason(own),
+        stopReason: epochStopReason(work),
         ...output === undefined ? {} : { output },
+        ...diagnostic === undefined ? {} : { diagnostic },
       }
     },
     terminal,
@@ -228,12 +239,11 @@ export function createActivationObserver(
  * work was cancelled after it without any turn opening over it. A recorded
  * failure still wins over a cancellation — stopping a child that had already
  * failed does not turn its failure into a cancellation.
- * @param events - this epoch's own event suffix.
+ * @param work - the consumed-work account of this epoch's own event suffix.
  * @returns its terminal stop reason; `completed` only for an epoch that both
  *   closed cleanly and had nothing left to run.
  */
-function epochStopReason(events: readonly SessionEvent[]): SubagentResult['stopReason'] {
-  const { end, droppedUnrun } = foldConsumedWork(events)
+function epochStopReason({ end, droppedUnrun }: ConsumedWork): SubagentResult['stopReason'] {
   switch (end?.data.reason.kind) {
     case 'max-tokens':
       return 'max-tokens'
