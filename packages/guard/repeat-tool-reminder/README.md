@@ -13,17 +13,21 @@ An advisory loop-breaker, not a model-facing tool: it never appears in the tool 
     thresholds: [3, 5, 8]        # default; consecutive counts that trigger a reminder
     include: []                  # tool-name patterns to track; empty ⇒ all tools
     exclude: [todo_write]        # tool-name patterns transparent to the chain
+    restartCountAfter: [job_output] # tool-name patterns whose successful calls restart the count
     argumentsPreviewChars: 500   # default; cap on arguments quoted in the detailed reminder
 ```
 
 `thresholds` fails loud at plugin load: an empty list, a non-integer, a value below 2, or a duplicate throws, never a silent fall-back to defaults; `argumentsPreviewChars` equally rejects anything but an integer >= 1. The list is normalized to ascending order; the FIRST threshold delivers a short generic nudge, every later threshold delivers the detailed form naming the tool, the run length, and the canonical arguments — head-truncated at `argumentsPreviewChars` with an omitted-count marker, so a looping `write`/`edit` payload cannot ride into the next request unbounded (the chain key always compares the FULL canonical string; the cap bounds the reminder, never the detection).
 
-`include`/`exclude` entries support `*` wildcards and are predicates over whatever tools exist at call time, not references to registry entries — a pattern matching no currently registered tool is NOT an error (`exclude: [mcp_*]` stays valid in a deployment that loads no MCP tools), unlike `toolOrder`'s referent check.
+`include`/`exclude`/`restartCountAfter` entries support `*` wildcards and are predicates over whatever tools exist at call time, not references to registry entries — a pattern matching no currently registered tool is NOT an error (`exclude: [mcp_*]` stays valid in a deployment that loads no MCP tools), unlike `toolOrder`'s referent check.
+
+`restartCountAfter` (default `[]`) names the tools that observe state changing between calls — a wait on a background job, a question to the user. A successful call to one ends the count without counting, so repeating it, or repeating another call around it, draws no reminder; a failed or denied call is counted like any other. The base bundle lists `job_output` and `ask_user_question`.
 
 ## Chain semantics
 
 The chain key is `(tool name, canonical arguments)` — canonicalization is a deep key-sort plus `JSON.stringify`, so argument objects differing only in property order count as identical. A call identical to the previous tracked call increments the agent's consecutive counter; a different tracked call resets it to 1.
 
+- **`restartCountAfter` calls end the chain.** A successful call matching `restartCountAfter` deletes the agent's chain before `include`/`exclude` apply and never counts, so `job_output → job_output → job_output` draws nothing and `job_list → job_output → job_list` starts a new count after each read. A failed or denied call goes through the normal chain, so hammering an unknown job id still draws reminders.
 - **Untracked calls are transparent to the chain.** A call excluded by `include`/`exclude` neither increments nor resets the counter, so `grep X → todo_write → grep X` still counts as two consecutive `grep X` when `todo_write` is excluded. This is what makes exclusion useful: bookkeeping tools interleaved into a loop must not launder it.
 - **Denied calls count.** Detection sits on `tools/post-execute`, which also runs for calls a `tools/pre-execute` listener denied — a model hammering a denied call is exactly the loop worth breaking.
 - **Calls without an agent are ignored.** A direct `ctx.tools.execute()` caller has no model to remind and no live agent object to key on.
@@ -86,5 +90,6 @@ Append-only; newly visible content follows the reusable request prefix and does 
 - **Compaction does not reset chains** — a chain spanning a compaction checkpoint keeps counting.
 - **Advisory only** — escalating to `block` at a high threshold is not implemented, though `PostToolDecision` already supports blocking.
 - **No subagent chain-sharing** — chains stay isolated per agent; a parent and its subagent repeating the same call never combine.
-- **Legitimate idempotent polling still draws nudges** past the thresholds — the pressure valves are `thresholds`/`exclude` config.
+- **Legitimate idempotent polling still draws nudges** past the thresholds unless its tool is listed in `restartCountAfter` — the pressure valves are `thresholds`/`exclude`/`restartCountAfter` config.
+- **`restartCountAfter` matches tool names only** — the guard does not read what a listed call returned, so listing `job_output` also stops reminders for repeated reads that observe nothing new (a non-blocking read with no new output, a job that already settled), and a successful listed call between two identical calls restarts their count even when nothing changed.
 - **Past the highest threshold a chain goes silent** — reminders fire only at exact configured counts, never beyond them.
