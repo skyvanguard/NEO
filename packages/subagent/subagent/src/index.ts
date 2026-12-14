@@ -243,7 +243,9 @@ export class SubagentRuntime extends Service {
    * address or an exact live ancestor Agent. Fire-and-return: the cancel
    * signal is issued before this returns, but the target may keep running
    * until it observes the signal. Unclaimed pending inbox work, the Activation,
-   * and published descendants are preserved; claimed work is not requeued.
+   * and published descendants are preserved. Work claimed for a step that
+   * never started returns to the inbox; work claimed by a started step is not
+   * requeued.
    * Once the interrupted driver is idle, a waking send resumes the parked FIFO
    * queue. An absent target — including a one-shot or unknown id —
    * is an accepted no-op, as is a manager-less composition, which cannot own a
