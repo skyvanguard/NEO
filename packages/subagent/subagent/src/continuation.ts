@@ -230,6 +230,14 @@ interface Activation {
    */
   readonly accepted: Set<MessageId>
   /**
+   * Accepted ids the open turn claimed out of the inbox. The loop returns a
+   * claim to the inbox when its turn fails or is interrupted with the queue
+   * kept before the step starts; an id that comes back is moved to `accepted`
+   * again, so the parked message keeps this Activation resident instead of
+   * being discarded by settlement. Emptied whenever the Agent becomes idle.
+   */
+  readonly claimed: Set<MessageId>
+  /**
    * Whether any delivery to this child was ever accepted. A materialization
    * rolled back before its first acceptance is a child the caller was told does
    * not exist, so its teardown owes the parent no settlement account.
@@ -529,9 +537,12 @@ export class SubagentContinuationManager {
    * requests `Agent.cancel(cause, { keepInbox: true })` on the target, and
    * returns without waiting for the target to observe the signal or reach
    * quiescence. The Activation, its handle, accepted unclaimed inbox work, and
-   * already-published descendants are untouched; work already claimed into the
-   * interrupted turn is not requeued. Once the interrupted driver is idle, a
-   * waking send resumes the parked queue.
+   * already-published descendants are untouched. Work the interrupted turn
+   * had claimed for a step that never started is returned to the head of the
+   * inbox list it left and keeps the Activation resident; work claimed by a
+   * step that did start stays with that turn and is not requeued. The return
+   * does not wake the driver: once it is idle, a waking send resumes the
+   * parked queue.
    *
    * An absent target is an accepted no-op, which uniformly covers natural
    * completion races, repeated requests, one-shot ids, and unknown ids without
@@ -884,7 +895,9 @@ export class SubagentContinuationManager {
    * `Agent.status` alone is insufficient: it stays `idle` between an accepted
    * waking send and the microtask that admits it, so a synchronous inbox
    * observer would see `settled` while a turn is already queued. `accepted`
-   * holds the ids this manager admitted but has not yet seen drained.
+   * holds the ids this manager admitted but has not yet seen drained,
+   * including ids a turn claimed and then returned to the inbox before its
+   * step started.
    */
   private stateOf(activation: Activation): ActivationState {
     if (activation.handle.agent.status === 'running' || activation.accepted.size > 0) return 'running'
@@ -1054,6 +1067,7 @@ export class SubagentContinuationManager {
       observer,
       disposal: undefined,
       accepted: new Set(),
+      claimed: new Set(),
       announced: false,
       poke: Promise.withResolvers<void>(),
     }
@@ -1064,15 +1078,26 @@ export class SubagentContinuationManager {
       inputs.signal.throwIfAborted()
       this.assertAdmitting(parent)
       this.acquireOwnership(parent, childId)
-      // Every accepted id leaves the inbox exactly once, through dequeue or
-      // discard. Clearing it there is what lets `stateOf()` distinguish a truly
-      // quiet Agent from one whose accepted turn has not been admitted yet.
+      // An accepted id leaves the inbox through a claim or a discard. Clearing
+      // it there is what lets `stateOf()` distinguish a truly quiet Agent from
+      // one whose accepted turn has not been admitted yet. A claim is not
+      // final: the loop returns it to the inbox when the turn ends before its
+      // step starts with the queue kept, and the returned id is accepted again
+      // so settlement cannot dispose a child whose input is still parked.
       // Registered through the child's own scoped context, so scope filtering
-      // already restricts both listeners to this exact agent.
+      // already restricts these listeners to this exact agent.
       handle.agent.ctx.on('agent/inbox/claimed', ({ message }) => {
         /* v8 ignore next -- a claim of an id this manager never admitted needs
          * another sender on the same child, which no current path allows. */
-        if (activation.accepted.delete(message.id)) this.wake(activation)
+        if (!activation.accepted.delete(message.id)) return
+        activation.claimed.add(message.id)
+        this.wake(activation)
+      })
+      handle.agent.ctx.on('agent/inbox/inserted', ({ message }) => {
+        if (activation.claimed.delete(message.id)) activation.accepted.add(message.id)
+      })
+      handle.agent.ctx.on('agent/status', ({ status }) => {
+        if (status === 'idle') activation.claimed.clear()
       })
       handle.agent.ctx.on('agent/inbox/discarded', ({ message }) => {
         if (activation.accepted.delete(message.id)) this.wake(activation)
