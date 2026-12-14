@@ -11,7 +11,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@neo/cordis'
@@ -156,6 +156,54 @@ describe('search tools over the real subprocess service + the packaged rg', () =
       const result = await call('grep', { pattern: 'x', path: 'no-such-dir' })
       expect(result.isError).toBe(true)
       expect(result.error).toMatchObject({ info: { code: 'SEARCH_FAILED' } })
+    })
+  })
+
+  // POSIX-only fixture: chmod 0 cannot make a path unreadable to its owner on
+  // Windows, and root reads a mode-000 path anyway.
+  describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a tree with an unreadable path', () => {
+    let locked: string
+
+    beforeEach(async () => {
+      locked = join(dir, 'locked')
+      await mkdir(locked)
+      await writeFile(join(locked, 'gamma.ts'), 'export const alpha = 4\n')
+      await chmod(locked, 0o000)
+    })
+
+    afterEach(async () => {
+      await chmod(locked, 0o700)
+    })
+
+    it('grep keeps the matches ripgrep found and ends with its diagnostics and the incomplete note', async () => {
+      const result = await call('grep', { pattern: 'alpha' }, agent())
+      expect(result.isError).toBe(false)
+      if (result.isError) throw new Error('expected a partial grep success')
+      const value = result.value as { matches: { path: string }[]; incomplete?: string }
+      expect(value.matches.map(match => match.path)).toContain('notes.md')
+      expect(value.incomplete).toContain('locked')
+      expect(value.incomplete).toContain('Permission denied')
+      const output = text(result)
+      expect(output).toContain('notes.md\nLine 1: alpha appears here too')
+      expect(output.endsWith('(Incomplete result: ripgrep reported an error for part of this search, so some results may be missing.)')).toBe(true)
+    })
+
+    it('glob keeps the paths ripgrep found and ends with its diagnostics and the incomplete note', async () => {
+      const result = await call('glob', { pattern: '*.ts' }, agent())
+      expect(result.isError).toBe(false)
+      if (result.isError) throw new Error('expected a partial glob success')
+      const value = result.value as { paths: string[]; incomplete?: string }
+      expect(value.paths).toContain(join('src', 'alpha.ts'))
+      expect(value.incomplete).toContain('locked')
+      expect(value.incomplete).toContain('Permission denied')
+      expect(text(result).endsWith('(Incomplete result: ripgrep reported an error for part of this search, so some results may be missing.)')).toBe(true)
+    })
+
+    it('a search rooted at the unreadable path finds nothing and stays SEARCH_FAILED', async () => {
+      const result = await call('grep', { pattern: 'alpha', path: 'locked' }, agent())
+      expect(result.isError).toBe(true)
+      expect(result.error).toMatchObject({ info: { name: 'SearchError', code: 'SEARCH_FAILED' } })
+      expect(text(result)).toContain('Permission denied')
     })
   })
 

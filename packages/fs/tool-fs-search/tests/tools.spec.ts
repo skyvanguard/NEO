@@ -237,6 +237,12 @@ function matchLine(path: string, lineNumber: number, lineText: string): string {
   return JSON.stringify({ type: 'match', data: { path: { text: path }, lines: { text: lineText }, line_number: lineNumber, absolute_offset: 0, submatches: [] } })
 }
 
+/** The model-facing note that marks a partial search result. */
+const PARTIAL_NOTE = '(Incomplete result: ripgrep reported an error for part of this search, so some results may be missing.)'
+
+/** The stderr line ripgrep prints for a directory it may not read. */
+const DENIED = 'rg: ./locked: Permission denied (os error 13)'
+
 describe('registration', () => {
   it('registers glob and grep unconditionally with their prompt sections', async () => {
     const { ctx, subprocess } = await setup()
@@ -624,12 +630,172 @@ describe('exit semantics and failure classification', () => {
     expect(result.error).toMatchObject({ info: { code: 'SEARCH_INVALID_PATTERN' } })
   })
 
-  it('other nonzero exits are SEARCH_FAILED carrying the stderr excerpt', async () => {
+  it('a nonzero exit that found nothing is SEARCH_FAILED carrying the stderr excerpt', async () => {
     const { ctx, subprocess } = await setup()
     subprocess.handler = () => runResult('', { exitCode: 2, stderr: { text: 'rg: missing.dir: IO error: no such file or directory' } })
     const result = await call(ctx, 'grep', { pattern: 'x', path: 'missing.dir' })
     expect(result.error).toMatchObject({ info: { code: 'SEARCH_FAILED' } })
     expect(text(result)).toContain('IO error')
+  })
+
+  it('keeps grep matches when ripgrep exits 2 for paths it could not search', async () => {
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => runResult(`${matchLine('a.ts', 1, 'needle here')}\n`, { exitCode: 2, stderr: { text: DENIED } })
+    const result = await call(ctx, 'grep', { pattern: 'needle' })
+    expect(result.isError).toBe(false)
+    if (result.isError) throw new Error('expected a partial grep success')
+    expect(result.value).toEqual({
+      matches: [{ path: 'a.ts', lineNumber: 1, line: 'needle here' }],
+      incomplete: DENIED,
+    })
+    expect(text(result)).toBe([
+      'Found 1 match',
+      '',
+      'a.ts',
+      'Line 1: needle here',
+      '',
+      DENIED,
+      '',
+      PARTIAL_NOTE,
+    ].join('\n'))
+  })
+
+  it('keeps glob paths when ripgrep exits 2 for paths it could not search', async () => {
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => runResult('a.ts\nsub/b.ts\n', { exitCode: 2, stderr: { text: DENIED } })
+    const result = await call(ctx, 'glob', { pattern: '*.ts' })
+    expect(result.isError).toBe(false)
+    if (result.isError) throw new Error('expected a partial glob success')
+    expect(result.value).toEqual({ root: '.', paths: ['a.ts', 'sub/b.ts'], incomplete: DENIED })
+    expect(text(result)).toBe(['a.ts', 'sub/b.ts', '', DENIED, '', PARTIAL_NOTE].join('\n'))
+  })
+
+  it('marks a partial files_with_matches listing and a head_limit page the same way', async () => {
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => runResult(`${matchLine('a.ts', 1, 'one')}\n${matchLine('b.ts', 2, 'two')}\n`, {
+      exitCode: 2,
+      stderr: { text: DENIED },
+    })
+    const files = await call(ctx, 'grep', { pattern: 'o', output_mode: 'files_with_matches' })
+    expect(files.isError).toBe(false)
+    expect(text(files)).toBe(['Found 2 files with matches', '', 'a.ts', 'b.ts', '', DENIED, '', PARTIAL_NOTE].join('\n'))
+
+    const page = await call(ctx, 'grep', { pattern: 'o', head_limit: 1 })
+    if (page.isError) throw new Error('expected a partial grep success')
+    expect(page.value).toEqual({ matches: [{ path: 'a.ts', lineNumber: 1, line: 'one' }], incomplete: DENIED })
+    expect(text(page)).toBe(['Found 1 match', '', 'a.ts', 'Line 1: one', '', DENIED, '', PARTIAL_NOTE].join('\n'))
+  })
+
+  it('ends a capped and spilled partial grep result with the diagnostics and the note', async () => {
+    const { ctx, subprocess, spill } = await setup({ config: { grepMaxMatches: 1 }, spill: true })
+    subprocess.handler = () => runResult(`${matchLine('a.ts', 1, 'one')}\n${matchLine('b.ts', 2, 'two')}\n`, {
+      exitCode: 2,
+      stderr: { text: DENIED },
+    })
+    const result = await call(ctx, 'grep', { pattern: 'e' }, { agent: agent('/w') })
+    expect(result.isError).toBe(false)
+    expect(text(result)).toBe([
+      'Found 1 of 2 matches',
+      '',
+      'a.ts',
+      'Line 1: one',
+      '',
+      '(Full grep result stored at: /spill/grep-results.txt. Use the fake retrieval hint.)',
+      '',
+      DENIED,
+      '',
+      PARTIAL_NOTE,
+    ].join('\n'))
+    expect(spill?.saves).toHaveLength(1)
+  })
+
+  it('ends a capped and spilled partial glob result with the diagnostics and the note', async () => {
+    const { ctx, subprocess, spill } = await setup({ config: { globMaxResults: 1 }, spill: true })
+    subprocess.handler = () => runResult('a.ts\nsub/b.ts\n', { exitCode: 2, stderr: { text: DENIED } })
+    const result = await call(ctx, 'glob', { pattern: '*.ts' }, { agent: agent('/w') })
+    expect(result.isError).toBe(false)
+    if (result.isError) throw new Error('expected a partial glob success')
+    expect(result.value).toEqual({ root: '.', paths: ['a.ts', 'sub/b.ts'], incomplete: DENIED })
+    expect(text(result)).toBe([
+      'a.ts',
+      '',
+      '(Showing 1 of 2 paths. Full sorted result stored at: /spill/glob-results.txt. Use the fake retrieval hint.)',
+      '',
+      DENIED,
+      '',
+      PARTIAL_NOTE,
+    ].join('\n'))
+    expect(spill?.saves).toHaveLength(1)
+  })
+
+  it('hands a nested Code call the diagnostics in its canonical value', async () => {
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => runResult('a.ts\n', { exitCode: 2, stderr: { text: DENIED } })
+    const result = await call(ctx, 'glob', { pattern: '*.ts' }, { parent: Symbol('run_code') as ToolExecutionToken })
+    if (result.isError) throw new Error('expected a partial glob success')
+    expect(result.value).toEqual({ root: '.', paths: ['a.ts'], incomplete: DENIED })
+  })
+
+  it('keeps an exit 2 search with no results a failure instead of reporting an empty search', async () => {
+    const { ctx, subprocess } = await setup()
+    const missing = 'rg: ./nope: No such file or directory (os error 2)'
+    subprocess.handler = () => runResult(
+      `${JSON.stringify({ type: 'summary', data: { stats: { searches: 0 } } })}\n`,
+      { exitCode: 2, stderr: { text: missing } },
+    )
+    const grep = await call(ctx, 'grep', { pattern: 'x', path: 'nope' })
+    expect(grep.isError).toBe(true)
+    expect(grep.error).toMatchObject({ info: { name: 'SearchError', code: 'SEARCH_FAILED' } })
+    expect(text(grep)).toContain(missing)
+    subprocess.handler = () => runResult('', { exitCode: 2, stderr: { text: missing } })
+    const glob = await call(ctx, 'glob', { pattern: '*', path: 'nope' })
+    expect(glob.isError).toBe(true)
+    expect(glob.error).toMatchObject({ info: { name: 'SearchError', code: 'SEARCH_FAILED' } })
+    expect(text(glob)).toContain(missing)
+  })
+
+  it('reports a partial search that produced no diagnostics as the note alone', async () => {
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => runResult(`${matchLine('a.ts', 1, 'one')}\n`, { exitCode: 2 })
+    const result = await call(ctx, 'grep', { pattern: 'e' })
+    expect(result.isError).toBe(false)
+    if (result.isError) throw new Error('expected a partial grep success')
+    expect(result.value).toEqual({ matches: [{ path: 'a.ts', lineNumber: 1, line: 'one' }], incomplete: '' })
+    expect(text(result)).toBe(['Found 1 match', '', 'a.ts', 'Line 1: one', '', PARTIAL_NOTE].join('\n'))
+  })
+
+  it('marks truncated diagnostics inside a partial result', async () => {
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => runResult('a.ts\n', { exitCode: 2, stderr: { text: DENIED, lossy: true } })
+    const result = await call(ctx, 'glob', { pattern: '*.ts' })
+    expect(text(result)).toBe(['a.ts', '', `${DENIED} [stderr truncated]`, '', PARTIAL_NOTE].join('\n'))
+  })
+
+  it('never treats an unclassified exit as a partial search, even with results', async () => {
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => runResult(`${matchLine('a.ts', 1, 'one')}\n`, { exitCode: 3 })
+    const result = await call(ctx, 'grep', { pattern: 'e' })
+    expect(result.isError).toBe(true)
+    expect(result.error).toMatchObject({ info: { name: 'SearchError', code: 'SEARCH_FAILED' } })
+  })
+
+  it('keeps the results when the diagnostics quote a malformed ignore file, which is not a rejected pattern', async () => {
+    // ripgrep reports a malformed ignore file in the words of a rejected glob
+    // and keeps searching; a run that printed results compiled its pattern.
+    const { ctx, subprocess } = await setup()
+    const diagnostics = `rg: ./.ignore: line 2: error parsing glob '{unclosed': unclosed alternate group; missing '}'\n${DENIED}`
+    subprocess.handler = () => runResult(`${matchLine('a.ts', 1, 'one')}\n`, { exitCode: 2, stderr: { text: diagnostics } })
+    const result = await call(ctx, 'grep', { pattern: 'e' })
+    expect(result.isError).toBe(false)
+    if (result.isError) throw new Error('expected a partial grep success')
+    expect(result.value).toEqual({ matches: [{ path: 'a.ts', lineNumber: 1, line: 'one' }], incomplete: diagnostics })
+  })
+
+  it('fails with SEARCH_RAW_OUTPUT_OVERFLOW before classifying an exit 2 run whose stdout was cut', async () => {
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => runResult('', { exitCode: 2, stdout: { text: 'a.ts\n', lossy: true }, stderr: { text: DENIED } })
+    const result = await call(ctx, 'glob', { pattern: '*.ts' })
+    expect(result.error).toMatchObject({ info: { code: 'SEARCH_RAW_OUTPUT_OVERFLOW' } })
   })
 
   it('a nonzero exit with EMPTY stderr still reports the exit code', async () => {
