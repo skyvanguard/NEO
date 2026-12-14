@@ -1531,6 +1531,9 @@ export class ToolRuntime extends Service {
    * Dispatch the registered body with the original caller signal fused back
    * into any around-wrapper replacement. Cancellation never abandons the body:
    * a started promise reaches quiescence before its outcome becomes `ABORTED`.
+   * A body that throws the aborted signal's reason, when that reason is an
+   * object without a string `message`, reports the canonical `ABORTED` result;
+   * every other thrown value keeps its own message and identity.
    */
   private async dispatchToolBody(exec: MutableToolRunContext): Promise<ToolExecutionResult> {
     const state = this.cancellationStates.get(exec)
@@ -1555,7 +1558,9 @@ export class ToolRuntime extends Service {
         ? toolAbortedResult(result)
         : result
     } catch (error: unknown) {
-      return toolErrorResult(error)
+      return isMessagelessAbortReason(error, signal)
+        ? toolAbortedResult()
+        : toolErrorResult(error)
     } finally {
       fused.dispose()
       exec.signal = wrapperSignal
@@ -1564,7 +1569,11 @@ export class ToolRuntime extends Service {
 
   /**
    * Run around-dispatch and the tool body. Tool and unknown-tool failures still
-   * receive post-execute; pipeline failures are already final.
+   * receive post-execute; pipeline failures are already final. A wrapper that
+   * throws the aborted caller signal's reason, when that reason is an object
+   * without a string `message`, reports the canonical `ABORTED` result, or
+   * `ABORTED_BEFORE_DISPATCH` when the body never started; every other wrapper
+   * failure keeps its own message and identity.
    * @param exec - the prepared execution.
    * @returns whether the result still needs post-execute.
    * @internal
@@ -1597,8 +1606,18 @@ export class ToolRuntime extends Service {
           : resultWithDeferredContexts,
       }
     } catch (error: unknown) {
-      return { kind: 'final-result', result: toolErrorResult(error) }
+      return { kind: 'final-result', result: this.wrapperFailureResult(exec, error) }
     }
+  }
+
+  /** Result for a value thrown around dispatch; see {@link dispatchScheduledExecution}. */
+  private wrapperFailureResult(exec: ToolRunContext, error: unknown): ToolExecutionResult {
+    const state = this.cancellationStates.get(exec)
+    /* v8 ignore next -- only registry-minted executions reach the staged scheduler methods */
+    if (state === undefined) throw new Error('tool registry scheduler invariant violated: missing cancellation state')
+    return isMessagelessAbortReason(error, state.callerSignal)
+      ? this.cancellationResult(exec)
+      : toolErrorResult(error)
   }
 
   /**
@@ -1883,6 +1902,22 @@ function toolErrorResult(error: unknown): ToolExecutionResult {
 /** Read live abort state across an await without treating it as synchronously immutable. */
 function isAborted(signal: AbortSignal): boolean {
   return signal.aborted
+}
+
+/**
+ * Whether a thrown value is the aborted signal's own reason and a non-Error
+ * object without a string `message`, such as an Agent cancellation cause. The
+ * generic message for such a value is `[object Object]`.
+ */
+function isMessagelessAbortReason(error: unknown, signal: AbortSignal): boolean {
+  if (!isAborted(signal) || error !== signal.reason) return false
+  try {
+    return typeof error === 'object' && error !== null && !(error instanceof Error)
+      && !('message' in error && typeof error.message === 'string')
+  } catch {
+    // A reason whose prototype or `message` cannot be read keeps the generic message path.
+    return false
+  }
 }
 
 /**
