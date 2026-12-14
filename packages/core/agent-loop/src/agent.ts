@@ -34,6 +34,8 @@ import type { PromptAssembly } from '@neo/system-prompt'
 import type { Context } from '@neo/cordis'
 import { RuntimeContextProjection } from './runtime-context.ts'
 import { executeToolCalls } from './tool-calls.ts'
+import { interruptedClaim, proposedClaim, returnClaim } from './unopened-claim.ts'
+import type { UnopenedClaim } from './unopened-claim.ts'
 
 type Phase =
   | { kind: 'idle'; lastTurn: number }
@@ -43,7 +45,19 @@ type Phase =
     lastTurn: number
     wakeRequested: boolean
   }
-  | { kind: 'running'; abort: AbortController; turn: number; step: number; wakeRequested: boolean }
+  | {
+    kind: 'running'
+    abort: AbortController
+    turn: number
+    step: number
+    wakeRequested: boolean
+    /**
+     * The batch claimed for a proposed step that has not started. `step/start`
+     * settles it, a cancel that clears the inbox drops it, and a turn that
+     * fails or stops first returns it to the inbox.
+     */
+    unopened: UnopenedClaim | undefined
+  }
 
 type StepEndReason = Extract<TurnEndReason, { kind: 'completed' | 'max-tokens' }>
 
@@ -135,6 +149,8 @@ export class ReactLoopAgent implements Agent {
     if (!options.keepInbox) {
       this.inbox.clear()
       if (this.phase.kind !== 'idle') this.phase.wakeRequested = false
+      // Cleared work includes the batch already claimed for a step that has not started.
+      if (this.phase.kind === 'running') this.phase.unopened = undefined
     }
     if (this.phase.kind !== 'idle') this.phase.abort.abort(cause)
   }
@@ -188,8 +204,21 @@ export class ReactLoopAgent implements Agent {
       turn: this.phase.lastTurn,
       step: 0,
       wakeRequested: false,
+      unopened: undefined,
     })
     this.loopCtx.agents.withInitiator(this, () => this.kick()).then(driver.resolve, driver.reject)
+  }
+
+  /**
+   * Return the input that an interrupted turn claimed for a step that never
+   * started. Only the resume repair closes a turn as `interrupted`, so this
+   * records nothing for a fresh session. The lifecycle owner calls it once
+   * after the session is announced, so the insertions reach persistence, and
+   * before `agent/created`; it does not wake the driver.
+   * @throws when the session refuses an insertion.
+   */
+  restoreInterruptedClaim(): void {
+    returnClaim(this.inbox, interruptedClaim(this.session))
   }
 
   async whenIdle(): Promise<void> {
@@ -199,11 +228,16 @@ export class ReactLoopAgent implements Agent {
     } while (activity !== this.activityDone)
   }
 
-  /** Report one failure at its live boundary, then preserve it for driver containment. */
-  private throwError(error: unknown): never {
+  /** Report one failure at its live boundary through `agent/error`. */
+  private reportError(error: unknown): void {
     const turn = this.phase.kind === 'running' ? this.phase.turn : this.phase.lastTurn
     const step = this.phase.kind === 'running' ? this.phase.step : 0
     this.dispatch.emit('agent/error', { turn, step, error })
+  }
+
+  /** Report one failure at its live boundary, then preserve it for driver containment. */
+  private throwError(error: unknown): never {
+    this.reportError(error)
     throw error
   }
 
@@ -226,6 +260,7 @@ export class ReactLoopAgent implements Agent {
     /* v8 ignore next -- private callers establish the running phase before proposing a step */
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": pre-step outside running phase`)
     const signal = this.phase.abort.signal
+    this.phase.unopened = proposedClaim(this.inbox, target)
     const claimed = this.inbox.claim(target, position.turn)
     const assembly = await this.loopCtx.systemPrompt.assemble(assembleContextFor(this, signal))
     signal.throwIfAborted()
@@ -278,6 +313,7 @@ export class ReactLoopAgent implements Agent {
         signal.throwIfAborted()
         this.session.append('step/start', { turn, step })
         phase.step = step
+        phase.unopened = undefined
         try {
           for (const message of decision.messages) {
             this.session.append('user/message', message, { surfaceOp: 'append' })
@@ -300,20 +336,37 @@ export class ReactLoopAgent implements Agent {
         target = 'next-step'
       }
     } catch (error: unknown) {
-      if (signal.aborted) {
-        turnEnds = { kind: 'aborted', reason: signal.reason as AgentCancelCause }
-        throw error
-      }
+      const aborted = signal.aborted
       // Every failure is structured: an `LlmError` keeps its facts, anything
       // else flattens to `errorChain` text under the `UNKNOWN` code.
-      turnEnds = {
-        kind: 'error',
-        error: error instanceof LlmError
-          ? error.failure
-          : { message: errorChain(error), code: 'UNKNOWN' },
+      turnEnds = aborted
+        ? { kind: 'aborted', reason: signal.reason as AgentCancelCause }
+        : {
+          kind: 'error',
+          error: error instanceof LlmError
+            ? error.failure
+            : { message: errorChain(error), code: 'UNKNOWN' },
+        }
+      // The batch claimed for a step that never started goes back to the inbox
+      // lists it left, recorded before `turn/end`.
+      const { unopened } = phase
+      let refusedReturn: { error: unknown } | undefined
+      if (unopened !== undefined) {
+        try {
+          returnClaim(this.inbox, unopened)
+        } catch (returnError: unknown) {
+          refusedReturn = { error: returnError }
+        }
       }
-      this.throwError(error)
+      // `agent/error` sees the turn's own failure first, then a refused return;
+      // a cancellation is never reported, so a stopped turn reports only the
+      // refused return. `turn/end` records the turn's own ending either way.
+      if (!aborted) this.reportError(error)
+      if (refusedReturn !== undefined) this.reportError(refusedReturn.error)
+      throw error
     } finally {
+      // Every turn exit settles the claim: a rejected or emptied batch is not returned later.
+      phase.unopened = undefined
       try {
         // oxlint-disable-next-line typescript/no-non-null-assertion -- every exit assigns a turn ending
         this.session.append('turn/end', { turn, reason: turnEnds! })

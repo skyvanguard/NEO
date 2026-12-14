@@ -31,6 +31,8 @@ Both fields are optional so another agent/request listener may supply the target
 
 One connection may own several sessions. The bridge keys records by branded session id and checks exact agent identity before routing events or permission requests. Each session has an independent prompt slot, workspace, cancellation path, and disposer.
 
+A `session/prompt` request can fail while its input remains queued. That input may run on a later wake, including one triggered by another prompt.
+
 Committed-message output intentionally trades token-by-token latency for a clean automation result. Uncommitted provider chunks and retry attempts cannot leak partial text; reasoning and tool activity remain in the session log for observability through other interfaces.
 
 ## Lifecycle
