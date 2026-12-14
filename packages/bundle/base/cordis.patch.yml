@@ -370,6 +370,9 @@
       name: '@neo/repeat-tool-reminder'
       config:
         thresholds: [3, 5, 8]
+        # Waiting for a background job or a user answer changes state, so a
+        # repeat after one is not a loop.
+        restartCountAfter: [job_output, ask_user_question]
         argumentsPreviewChars: 500
 
     # Every mode enables the stable model-facing web_search tool, served by the
