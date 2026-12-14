@@ -1,6 +1,6 @@
 /**
- * Tests for the shared escalation vocabulary and choreography: the strictly-
- * wider ladder, the argument-pairing validation, the model-facing markers, and
+ * Tests for the shared escalation vocabulary and choreography: the widening
+ * ladder, the argument-pairing validation, the model-facing markers, and
  * {@link approveEscalation}'s ordered fail-closed sequence. Both enforcing tool
  * families (`dsh-tool-bash`, `dsh-tool-fs`) delegate here, so the ordering and
  * verbatim texts are pinned once, next to the vocabulary that owns them.
@@ -81,13 +81,85 @@ describe('approveEscalation', () => {
     expect(seen[0]?.reason).toBe('escalate sandbox to workspace-write: the user asked to write in the workspace')
   })
 
-  it('a non-widening request fails closed with its own text and never asks', async () => {
+  it('forwards the call signal to the approval request and omits the field without one', async () => {
+    const seen: unknown[] = []
+    const spy = approver('allowed-once', r => seen.push(r))
+    const signal = new AbortController().signal
+    await approveEscalation(req(), ingredients({ approver: spy, signal }))
+    await approveEscalation(req(), ingredients({ approver: spy }))
+    expect(seen[0]).toMatchObject({ signal })
+    expect(seen[1]).not.toHaveProperty('signal')
+  })
+
+  // The ladder order, weakest first, stated independently of WIDER_MODES so the
+  // matrix below checks the table instead of restating it.
+  const MODES = ['read-only', 'workspace-write', 'danger-full-access'] as const
+  const pairs = MODES.flatMap((requestedMode, requestedRank) => MODES.map((effectiveMode, effectiveRank) => ({
+    requestedMode,
+    effectiveMode,
+    widens: requestedRank > effectiveRank,
+  })))
+
+  it.each(pairs.filter(pair => pair.widens))(
+    'a wider $requestedMode target over the effective $effectiveMode mode is granted only by an approval',
+    async ({ requestedMode, effectiveMode }) => {
+      const seen: unknown[] = []
+      const request = req({ requestedMode, effectiveMode })
+      await expect(approveEscalation(request, ingredients({ approver: approver('allowed-once', r => seen.push(r)) })))
+        .resolves.toBe(requestedMode)
+      expect(seen).toHaveLength(1)
+      await expect(approveEscalation(request, ingredients({ approver: approver('rejected') }))).rejects.toThrow(/the user rejected/)
+      await expect(approveEscalation(request, ingredients({ approver: approver('cancelled') }))).rejects.toThrow(/was cancelled/)
+      await expect(approveEscalation(request, ingredients({ approver: approver('unavailable') }))).rejects.toThrow(/no approval channel/)
+      await expect(approveEscalation(request, ingredients({ approver: undefined }))).rejects.toThrow(/no approval service is composed/)
+      await expect(approveEscalation(request, ingredients({ agent: undefined }))).rejects.toThrow(/no agent to route it through/)
+    },
+  )
+
+  it.each(pairs.filter(pair => !pair.widens))(
+    'a $requestedMode target under the effective $effectiveMode mode keeps that mode without asking',
+    async ({ requestedMode, effectiveMode }) => {
+      const seen: unknown[] = []
+      const request = req({ requestedMode, effectiveMode })
+      // An approver that would grant, and one that would reject, both go unasked:
+      // the result is the effective mode and never depends on an approval outcome.
+      for (const outcome of ['allowed-once', 'rejected'] as const) {
+        await expect(approveEscalation(request, ingredients({ approver: approver(outcome, r => seen.push(r)) })))
+          .resolves.toBe(effectiveMode)
+      }
+      await expect(approveEscalation(request, ingredients({ approver: undefined, agent: undefined })))
+        .resolves.toBe(effectiveMode)
+      expect(seen).toEqual([])
+    },
+  )
+
+  it.each([
+    ['unknown-mode', 'read-only'],
+    ['read-only', 'unknown-mode'],
+    ['workspace-write', 'unknown-mode'],
+    // Names every object inherits must not read as ladder entries.
+    ['constructor', 'read-only'],
+    ['danger-full-access', 'constructor'],
+    ['__proto__', 'workspace-write'],
+    ['workspace-write', 'toString'],
+    // Mode names match exactly: no case folding, no trimming, no empty default.
+    ['', 'read-only'],
+    ['Workspace-Write', 'read-only'],
+    [' workspace-write', 'read-only'],
+    ['danger-full-access', 'Read-Only'],
+  ])('a "%s" target against an effective "%s" mode is unsupported and never asks', async (requestedMode, effectiveMode) => {
     const seen: unknown[] = []
     const spy = ingredients({ approver: approver('allowed-once', r => seen.push(r)) })
-    await expect(approveEscalation(req({ requestedMode: 'read-only' }), spy))
-      .rejects.toThrow(/not strictly wider than this call's current "read-only" mode/)
-    await expect(approveEscalation(req({ requestedMode: 'workspace-write', effectiveMode: 'danger-full-access' as never }), spy))
-      .rejects.toThrow(/not strictly wider/)
+    await expect(approveEscalation(req({ requestedMode, effectiveMode: effectiveMode as never }), spy))
+      .rejects.toThrow(`unsupported sandbox escalation from "${effectiveMode}" to "${requestedMode}"`)
+    expect(seen).toEqual([])
+  })
+
+  it.each(['unknown-mode', 'constructor'])('an equal "%s" pair outside the ladder returns the effective mode unchanged without asking', async (mode) => {
+    const seen: unknown[] = []
+    const spy = ingredients({ approver: approver('allowed-once', r => seen.push(r)) })
+    await expect(approveEscalation(req({ requestedMode: mode, effectiveMode: mode as never }), spy))
+      .resolves.toBe(mode)
     expect(seen).toEqual([])
   })
 

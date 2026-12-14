@@ -1019,6 +1019,34 @@ describe('sandbox escalation API (write/edit)', () => {
     expect(fs.stamped).toEqual([])
   })
 
+  it.each([
+    ['its current mode', 'workspace-write'],
+    ['a weaker mode', 'danger-full-access'],
+  ] as const)('a request for %s writes at the effective mode without approval', async (_label, effectiveMode) => {
+    const { ctx, fs } = await setupConfining({ approval: true })
+    const prompted = vi.fn()
+    ctx.on('approval/request', () => { prompted(); return Promise.resolve('allowed-once' as const) })
+    const result = await call(ctx, 'write', {
+      file_path: 'a.txt', content: 'x', sandbox_permissions: 'workspace-write', justification: 'the test asks for no more than it has',
+    }, escalationAgent([{ type: 'sandbox/mode', data: { mode: effectiveMode } }]))
+    expect(result.isError, text(result)).toBe(false)
+    expect(prompted).not.toHaveBeenCalled()
+    expect(fs.stamped).toEqual([{ mode: effectiveMode, workspaceRoot: resolve('/session-project') }])
+  })
+
+  it('an escalation from a session mode that is not a sandbox mode fails closed without approval or mutation', async () => {
+    const { ctx, fs } = await setupConfining({ approval: true })
+    const prompted = vi.fn()
+    ctx.on('approval/request', () => { prompted(); return Promise.resolve('allowed-once' as const) })
+    const result = await call(ctx, 'write', {
+      file_path: 'a.txt', content: 'x', sandbox_permissions: 'workspace-write', justification: 'the test needs it',
+    }, escalationAgent([{ type: 'sandbox/mode', data: { mode: 'unknown-mode' } }]))
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('unsupported sandbox escalation from "unknown-mode" to "workspace-write"')
+    expect(prompted).not.toHaveBeenCalled()
+    expect(fs.stamped).toEqual([])
+  })
+
   it('escalation without an approval service fails closed', async () => {
     const { ctx } = await setupConfining()
     const result = await call(ctx, 'write', { file_path: 'a.txt', content: 'x', sandbox_permissions: 'danger-full-access', justification: 'why' }, escalationAgent())
