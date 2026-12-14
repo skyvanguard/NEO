@@ -233,6 +233,17 @@ export interface SubagentResult {
    * schema-agnostic.
    */
   readonly structured?: unknown
+  /**
+   * Provider-authored, non-assistant detail about why a non-`completed`
+   * result ended, such as a failure or a user stop; absent when the provider
+   * has nothing to add to {@link stopReason}. Providers keep this text short
+   * and free of tool inputs, file contents, environment values, and
+   * credentials. An in-process child's text names the failure's code, any
+   * HTTP status, and its one-line message within 500 characters, or says that
+   * the user stopped the child. Consumers present it separately from
+   * {@link output}.
+   */
+  readonly diagnostic?: string
   /** Why the run ended. A non-`completed` reason means `output` may be partial. */
   readonly stopReason: SubagentStopReason
 }

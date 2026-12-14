@@ -1429,6 +1429,11 @@ export class SubagentContinuationManager {
           ...closing === undefined
             ? [{ type: 'text' as const, text: 'It left no closing message.' }]
             : [{ type: 'text' as const, text: `Its closing message:\n${closing}` }],
+          // Runtime-authored, so it stays out of the child's own closing text;
+          // labelled, because it can quote a provider's failure response.
+          ...terminal.diagnostic === undefined
+            ? []
+            : [{ type: 'text' as const, text: `Diagnostic: ${terminal.diagnostic}` }],
         ],
         source: {
           kind: 'subagent-settled' as const,

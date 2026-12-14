@@ -70,6 +70,7 @@ import { subagentIdentityProjectionDefinition, subagentTimingProjectionDefinitio
 
 export * from './out-of-process.ts'
 export { AssistantOutputFold, finalAssistantOutput } from './assistant-output.ts'
+export { endingDiagnostic } from './ending-diagnostic.ts'
 export { SubagentRunId } from './types.ts'
 export type {
   ContinuableCreateRequest,

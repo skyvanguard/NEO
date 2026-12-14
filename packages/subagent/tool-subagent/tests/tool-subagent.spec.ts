@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Context } from '@neo/cordis'
 import Loader from '@neo/cordis-plugin-loader'
-import { CallId } from '@neo/llm'
+import { CallId, createUserMessage, type StreamChunk } from '@neo/llm'
 import SystemPrompt from '@neo/system-prompt'
 import ToolRuntime, { TOOL_ABORTED_BEFORE_DISPATCH } from '@neo/tools'
 import { assembleContextFor, type Agent } from '@neo/agent'
@@ -17,7 +17,7 @@ import type { SubagentStartRequest } from '@neo/subagent'
 import LocalJobRegistry from '@neo/jobs-local'
 import * as SubagentSpawn from '@neo/subagent-spawn-in-process'
 import * as ToolTasks from '@neo/tool-jobs'
-import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
+import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import * as mock from './scripted-provider.ts'
 import * as tool from '../src/index.ts'
 import { SessionId } from '@neo/session'
@@ -179,6 +179,64 @@ describe('dsh-tool-subagent', () => {
     // The failure is not partial success, but the child's preserved partial
     // answer still reaches the parent model inside the error result.
     expect(text(result)).toContain('scripted subagent reply')
+  })
+
+  it('tells the parent why the child failed, apart from its partial output', async () => {
+    const ctx = await setup({ provider: 'mock' }, {
+      stopReason: 'error',
+      diagnostic: 'Subagent failure (code: TIMEOUT): request timed out',
+    })
+    const result = await callSubagent(ctx, { description: 'd', prompt: 'p' })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toBe(
+      'Error: subagent run failed'
+      + '\nDiagnostic: Subagent failure (code: TIMEOUT): request timed out'
+      + '\nPartial output before the run ended:\nscripted subagent reply',
+    )
+  })
+
+  it('tells the parent who stopped a cancelled child', async () => {
+    const ctx = await setup({ provider: 'mock' }, {
+      stopReason: 'aborted',
+      diagnostic: 'The user stopped this subagent.',
+    })
+    const result = await callSubagent(ctx, { description: 'd', prompt: 'p' })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toBe(
+      'Error: subagent run was cancelled'
+      + '\nDiagnostic: The user stopped this subagent.'
+      + '\nPartial output before the run ended:\nscripted subagent reply',
+    )
+  })
+
+  it('reports the diagnostic of a child that left no output', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(SubagentRuntime)
+    ctx.subagents.registerProvider({
+      name: 'silent',
+      capabilities: { outputSchema: false, depthLimit: false, toolFilter: false, persona: false },
+      inheritsParentContext: false,
+      start: async () => ({
+        id: SessionId('silent-child'),
+        localAgent: undefined,
+        result: Promise.resolve({
+          output: [],
+          stopReason: 'error' as const,
+          diagnostic: 'Subagent failure (code: SERVER; HTTP status: 503): 503 overloaded',
+        }),
+        dispose: async () => {},
+      }),
+    })
+    await ctx.plugin(tool, { provider: 'silent', maxDepth: 'provider-managed' })
+
+    const result = await callSubagent(ctx, { description: 'd', prompt: 'p' })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toBe(
+      'Error: subagent run failed'
+      + '\nDiagnostic: Subagent failure (code: SERVER; HTTP status: 503): 503 overloaded',
+    )
   })
 
   it('registers under a configurable toolName so multiple providers can coexist', async () => {
@@ -463,6 +521,8 @@ describe('dsh-tool-subagent', () => {
 
     const result = await callSubagent(ctx, { description: 'd', prompt: 'p' })
     expect(result.isError).toBe(true)
+    // No diagnostic and no partial output: the headline stands alone.
+    expect(text(result)).toBe('Error: subagent run failed')
     expect(disposed).toHaveBeenCalledTimes(1)
   })
 
@@ -898,6 +958,27 @@ describe('dsh-tool-subagent background mode', () => {
     expect(text(output)).toContain('[status: failed, Error: setup failed]')
   })
 
+  it('carries the child failure diagnostic in the failed job status', async () => {
+    const ctx = await backgroundSetup({ provider: 'mock' }, {
+      stopReason: 'error',
+      diagnostic: 'Subagent failure (code: TIMEOUT): request timed out',
+    })
+    const parent = ownerAgent(ctx, 'sess-parent')
+
+    const start = await callSubagent(ctx, { description: 'slow work', prompt: 'p', run_in_background: true }, { agent: parent })
+    expect(text(start)).toBe('started background subagent task subagent-1')
+    const output = await ctx.tools.execute({
+      signal: testToolSignal,
+      callId: CallId('diagnostic-output'),
+      name: 'job_output',
+      arguments: { job_id: 'subagent-1', wait: true },
+      agent: parent,
+    })
+    expect(text(output)).toContain(
+      '[status: failed, error; diagnostic: Subagent failure (code: TIMEOUT): request timed out]',
+    )
+  })
+
   it('kills a subagent task while provider readiness is still pending', async () => {
     const ctx = await backgroundSetup({ provider: 'mock' })
     const parent = ownerAgent(ctx, 'sess-parent')
@@ -1274,5 +1355,44 @@ describe('depth budget configuration', () => {
     await callSubagent(ctx, { description: 'd', prompt: 'p' })
     expect(requests[0]?.maxDepth).toBeUndefined()
     expect(requests[0]?.toolFilter).toBeUndefined()
+  })
+})
+
+describe('dsh-tool-subagent with a real in-process child', () => {
+  it('returns the child model failure to the parent model in the foreground tool result', async () => {
+    const ctx = new Context()
+    await mountAgentLoopTestDependencies(ctx)
+    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(SubagentRuntime)
+    await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
+    await ctx.plugin(tool, { provider: 'spawn' })
+    const childFailure: StreamChunk[] = [{
+      type: 'finish',
+      reason: { kind: 'error', failure: { message: '504 upstream timed out', code: 'TIMEOUT', status: 504 } },
+    }]
+    const adapter = new MockAdapter([
+      toolCallResponse('call-delegate', 'subagent', { description: 'check logs', prompt: 'read the logs' }),
+      childFailure,
+      textResponse('the subagent timed out'),
+    ])
+    ctx.llm.registerAdapter(['mock'], adapter)
+    const parent = ctx.agentLoop.create(SessionId('parent'), { provider: 'mock', model: 'mock' })
+
+    parent.followup(createUserMessage({ content: [{ type: 'text', text: 'delegate it' }], source: { kind: 'user' } }))
+    await parent.whenIdle()
+
+    const expected = 'Error: subagent run failed'
+      + '\nDiagnostic: Subagent failure (code: TIMEOUT; HTTP status: 504): 504 upstream timed out'
+    const results = parent.session.events.flatMap(event => event.type === 'tool/result' ? [event.data.message] : [])
+    expect(results).toHaveLength(1)
+    expect(results[0]!.content).toEqual([{
+      type: 'tool-result',
+      toolCallId: 'call-delegate',
+      content: [{ type: 'text', text: expected }],
+      isError: true,
+    }])
+    // The parent's next request carries that result, so its model can decide what to do.
+    expect(adapter.requests).toHaveLength(3)
+    expect(JSON.stringify(adapter.requests[2]!.messages)).toContain(JSON.stringify(expected).slice(1, -1))
   })
 })

@@ -1,5 +1,5 @@
-import { CallId, createUserMessage } from '@neo/llm'
-import { describe, expect, it } from 'vitest'
+import { CallId, createUserMessage, type StreamChunk } from '@neo/llm'
+import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@neo/cordis'
 import { type Agent, type AgentOptions } from '@neo/agent'
 import { SessionId } from '@neo/session'
@@ -334,6 +334,56 @@ describe('startInProcessRun', () => {
     await new Promise(resolve => setTimeout(resolve, 30))
     await disposed.dispose()
     await expect(disposed.result).resolves.toMatchObject({ stopReason: 'aborted' })
+  })
+
+  it('names the failure that ended the child turn', async () => {
+    const rejected: StreamChunk[] = [{
+      type: 'finish',
+      reason: {
+        kind: 'error',
+        failure: { message: '400 {\n  "error": "request exceeds the context window"\n}', code: 'INVALID_REQUEST', status: 400 },
+      },
+    }]
+    const { parent } = await setup([rejected])
+    const run = await startInProcessRun(request(parent), {})
+    await expect(run.result).resolves.toEqual({
+      output: [],
+      stopReason: 'error',
+      diagnostic: 'Subagent failure (code: INVALID_REQUEST; HTTP status: 400): 400 { "error": "request exceeds the context window" }',
+    })
+    await run.dispose()
+  })
+
+  it('says that the user, not the run owner, stopped the child', async () => {
+    const { ctx, parent, adapter } = await setup(['hang'])
+    const run = await startInProcessRun(request(parent), {})
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    // A stop addressed to the published child itself, bypassing the request signal.
+    ctx.agents.get(run.id)!.cancel({ kind: 'user' })
+    await expect(run.result).resolves.toEqual({
+      output: [{ type: 'text', text: 'partial' }],
+      stopReason: 'aborted',
+      diagnostic: 'The user stopped this subagent.',
+    })
+    await run.dispose()
+  })
+
+  it('reports an owner cancellation that overtook a recorded failure as aborted, without the failure', async () => {
+    const rejected: StreamChunk[] = [{
+      type: 'finish',
+      reason: { kind: 'error', failure: { message: 'bad request', code: 'INVALID_REQUEST', status: 400 } },
+    }]
+    const { ctx, parent } = await setup([rejected])
+    const controller = new AbortController()
+    // The owner cancels after the failed turn is recorded and before the run reads it.
+    ctx.on('session/event', (session, event) => {
+      if (session.header.parentSession !== undefined && event.type === 'turn/end') controller.abort('owner stop')
+    })
+    const run = await startInProcessRun(request(parent, controller.signal), {})
+    await expect(run.result).resolves.toEqual({ output: [], stopReason: 'aborted' })
+    const turnEnd = ctx.agents.get(run.id)!.session.events.findLast(event => event.type === 'turn/end')
+    expect(turnEnd?.type === 'turn/end' && turnEnd.data.reason.kind).toBe('error')
+    await run.dispose()
   })
 
   it('cleans a failed unpublished setup before rejecting', async () => {

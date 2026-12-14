@@ -20,6 +20,26 @@ describe('outcome mapping helpers', () => {
     })).resolves.toEqual(expected)
   })
 
+  const failure = 'Subagent failure (code: TIMEOUT): request timed out'
+  const userStop = 'The user stopped this subagent.'
+  it.each([
+    ['error', failure, { status: 'failed', detail: `error; diagnostic: ${failure}` }],
+    ['paused', failure, { status: 'failed', detail: `paused; diagnostic: ${failure}` }],
+    ['aborted', userStop, { status: 'killed', detail: userStop }],
+    ['completed', failure, { status: 'completed', output: 'partial assistant text' }],
+  ] as const)('settleRun keeps the diagnostic of a %s result apart from its output', async (stopReason, diagnostic, expected) => {
+    await expect(settleRun({
+      id: SessionId('child-diagnostic'),
+      localAgent: undefined,
+      result: Promise.resolve({
+        output: [{ type: 'text' as const, text: 'partial assistant text' }],
+        diagnostic,
+        stopReason: stopReason as never,
+      }),
+      dispose: () => Promise.resolve(),
+    })).resolves.toEqual(expected)
+  })
+
   it('settleRun disposes the run before reporting, on both result paths', async () => {
     const order: string[] = []
     const completed = await settleRun({
