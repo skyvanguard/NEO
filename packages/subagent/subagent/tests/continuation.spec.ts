@@ -144,6 +144,28 @@ async function waitNoActivation(ctx: Context, childId: SessionId): Promise<void>
 }
 
 /**
+ * Wait until the settlement watcher has checked the child's current idle
+ * state: hold the package-private child lock once so a watcher that already
+ * observed quiescence queues behind it, then take it again behind that watcher.
+ */
+async function passSettlementCheck(ctx: Context, childId: SessionId): Promise<void> {
+  const manager = (ctx.subagents as unknown as {
+    continuations?: { locks: { run<T>(key: SessionId, task: () => Promise<T>): Promise<T> } }
+  }).continuations
+  if (manager === undefined) throw new Error('expected a bound continuation manager')
+  const release = Promise.withResolvers<undefined>()
+  const entered = Promise.withResolvers<undefined>()
+  const barrier = manager.locks.run(childId, async () => {
+    entered.resolve(undefined)
+    await release.promise
+  })
+  await entered.promise
+  release.resolve(undefined)
+  await barrier
+  await manager.locks.run(childId, () => Promise.resolve())
+}
+
+/**
  * Keep the top-level test parent out of a scripted model corpus. Every child
  * settlement wakes its parent, so a suite that scripts only child responses
  * would otherwise spend them on the parent's own turns.
@@ -1644,7 +1666,7 @@ describe('continuable settlement delivery', () => {
     )
   })
 
-  it('reports a turn that failed before reaching its first step', async () => {
+  it('keeps input from a failed pre-step parked until the caller clears it', async () => {
     const releaseFirst = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([
       { chunks: textResponse('the answer'), gate: releaseFirst.promise },
@@ -1661,12 +1683,21 @@ describe('continuable settlement delivery', () => {
 
     const started = await ctx.subagents.startContinuable(startSpec(parent))
     await followup(ctx, parent, started.childId, message('second task'))
+    const liveChild = ctx.agents.get(started.childId)!
     releaseFirst.resolve(undefined)
+    await liveChild.whenIdle()
+    await passSettlementCheck(ctx, started.childId)
+    // The loop returned the claimed delivery to the queue before `turn/end`
+    // without waking the driver, so the child stays resident and the parent is
+    // told nothing while the unrun task is still parked.
+    const [queued] = liveChild.inbox.nextTurn
+    expect(queued?.content).toEqual(message('second task'))
+    expect(ctx.agents.get(started.childId)).toBe(liveChild)
+    expect(settlementNotices(parent)).toHaveLength(0)
+    expect(liveChild.inbox.remove(queued!.id)).toBe(true)
     await waitNoActivation(ctx, started.childId)
 
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
-    // The parent must not be told the child finished: the delivery it is still
-    // waiting on was claimed out of the inbox and then swallowed by the failure.
     const child = await ctx.sessionPersistence.load(started.childId)
     expect(hasUserText(child.events, 'second task')).toBe(false)
     expect(settlementNotices(parent)[0]!.text).toBe(
@@ -1789,7 +1820,7 @@ describe('continuable settlement delivery', () => {
     )
   })
 
-  it('reports a child an ancestor interrupted before its first step as stopped', async () => {
+  it('keeps an ancestor-stopped child resident while its first input is queued', async () => {
     const atCheckpoint = Promise.withResolvers<undefined>()
     const releaseCheckpoint = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([{ chunks: textResponse('parent ack') }])
@@ -1806,7 +1837,14 @@ describe('continuable settlement delivery', () => {
     // The shipped interrupt path: nothing about it runs inside this manager, so
     // no pre-cancel sample could see it — the child's own log has to say so.
     ctx.subagents.interrupt(started.childId, { kind: 'ancestor', agent: parent })
+    const child = ctx.agents.get(started.childId)!
     releaseCheckpoint.resolve(undefined)
+    await child.whenIdle()
+    await passSettlementCheck(ctx, started.childId)
+    expect(child.inbox.nextTurn).toHaveLength(1)
+    expect(ctx.agents.get(started.childId)).toBe(child)
+    expect(settlementNotices(parent)).toHaveLength(0)
+    child.inbox.clear()
     await waitNoActivation(ctx, started.childId)
 
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
