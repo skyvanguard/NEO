@@ -38,8 +38,12 @@ interface RoundAttempt extends RoundIdentity {
 interface DriverState {
   readonly agent: Agent
   attempt: RoundAttempt | undefined
+  /** Goal rounds the loop claimed since the last idle checkpoint; one inserted again came back unrun. */
+  readonly claimedRounds: Set<MessageId>
   competingQueued: boolean
   needsCheckpoint: boolean
+  /** Whether `agent/created` announced this lifecycle; input inserted earlier was restored from its log. */
+  published: boolean
   requested: boolean
   run: Promise<void> | undefined
   stopping: boolean
@@ -83,8 +87,10 @@ export function apply(ctx: Context): void {
     const state: DriverState = {
       agent,
       attempt: undefined,
+      claimedRounds: new Set(),
       competingQueued: false,
       needsCheckpoint: false,
+      published: false,
       requested: false,
       run: undefined,
       stopping: false,
@@ -120,6 +126,31 @@ export function apply(ctx: Context): void {
       if (goal?.activation === 'armed') ctx.goals.disarm(state.agent)
     } catch (error: unknown) {
       ctx.logger.warn(`goal-round-driver: could not disarm agent "${state.agent.id}": ${renderThrown(error)}`)
+    }
+  }
+
+  /**
+   * Whether an inserted message is a goal round that came back to the inbox
+   * instead of arriving from a reservation: the loop returned it from a turn
+   * that failed or was stopped before its step started, or restored it from
+   * the log before this lifecycle was announced. A reservation queues a fresh
+   * message, so its id is never one the loop already claimed.
+   */
+  function isReturnedRound(state: DriverState, message: UserMessage): boolean {
+    return isGoalRoundSource(message.source)
+      && (!state.published || state.claimedRounds.has(message.id))
+  }
+
+  /**
+   * Cancel a returned round out of the inbox, as a queue removal does. Nothing
+   * owns it any more, and a later wake would claim it ahead of human input only
+   * for the step fence to reject it.
+   */
+  function withdrawReturnedRound(state: DriverState, message: UserMessage): void {
+    try {
+      state.agent.inbox.remove(message.id)
+    } catch (error: unknown) {
+      ctx.logger.warn(`goal-round-driver: could not withdraw a returned round for agent "${state.agent.id}": ${renderThrown(error)}`)
     }
   }
 
@@ -248,17 +279,20 @@ export function apply(ctx: Context): void {
       disarm(state)
     })
 
-    ctx.on('agent/created', ({ agent }) => { stateFor(agent) })
+    ctx.on('agent/created', ({ agent }) => { stateFor(agent).published = true })
     ctx.on('agent/disposed', ({ agent }) => { states.delete(agent) })
     ctx.on('agent/session-start', ({ agent }) => {
       const state = stateFor(agent)
       state.attempt = undefined
+      state.claimedRounds.clear()
       state.competingQueued = false
       state.needsCheckpoint = false
     })
     ctx.on('agent/status', ({ agent, status }) => {
       const state = stateFor(agent)
       if (status === 'idle') {
+        // The loop returns a claimed batch before its turn closes, so no claim outlives the activity.
+        state.claimedRounds.clear()
         state.competingQueued = false
         const attempt = state.attempt
         const goal = currentGoal(state)
@@ -282,8 +316,14 @@ export function apply(ctx: Context): void {
     })
 
     ctx.on('agent/inbox/inserted', ({ agent, message }) => {
-      if (!agent.inbox.nextTurn.some(candidate => candidate.id === message.id)) return
       const state = stateFor(agent)
+      if (isReturnedRound(state, message)) {
+        // The insertion is already durable and applied when this notification
+        // runs, so the nested removal is an ordinary later splice.
+        withdrawReturnedRound(state, message)
+        return
+      }
+      if (!agent.inbox.nextTurn.some(candidate => candidate.id === message.id)) return
       const attempt = state.attempt
       if (attempt !== undefined && sameQueued(message.content, message.source, attempt)) return
       state.competingQueued = true
@@ -291,6 +331,7 @@ export function apply(ctx: Context): void {
     })
     ctx.on('agent/inbox/claimed', ({ agent, message }) => {
       const state = stateFor(agent)
+      if (isGoalRoundSource(message.source)) state.claimedRounds.add(message.id)
       const attempt = state.attempt
       if (attempt !== undefined && sameQueued(message.content, message.source, attempt)) {
         attempt.phase = 'claimed'
@@ -417,6 +458,7 @@ export function apply(ctx: Context): void {
     // automatic authority from an earlier producer instance.
     for (const agent of ctx.agents.list()) {
       const state = stateFor(agent)
+      state.published = true
       disarm(state)
     }
 

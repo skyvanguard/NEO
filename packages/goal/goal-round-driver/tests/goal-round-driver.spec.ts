@@ -1045,3 +1045,203 @@ describe('same-session goal driving', () => {
     expect(test.ctx.agents.get(handle.agent.id)).toBeUndefined()
   })
 })
+
+describe('a goal round the loop returns to the inbox', () => {
+  /** One ordinary human prompt. */
+  function human(text: string): UserMessage {
+    return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+  }
+
+  /** How each closed turn of the agent ended, in order. */
+  function turnEnds(agent: Agent): string[] {
+    return agent.session.events.flatMap(event => event.type === 'turn/end' ? [event.data.reason.kind] : [])
+  }
+
+  /** Every durable inbox splice of the agent, in order. */
+  function splices(agent: Agent) {
+    return agent.session.events.flatMap(event => event.type === 'agent/inbox/spliced' ? [event.data] : [])
+  }
+
+  /** Hold the goal round inside a downstream pre-step listener until released. */
+  function holdRoundInPreStep(ctx: Context): { held: Promise<undefined>; release: () => void } {
+    const held = Promise.withResolvers<undefined>()
+    const released = Promise.withResolvers<undefined>()
+    ctx.on('agent/pre-step', async ({ messages }, next) => {
+      if (messages.some(message => message.source.kind === 'goal')) {
+        held.resolve(undefined)
+        await released.promise
+      }
+      return next()
+    })
+    return { held: held.promise, release: () => { released.resolve(undefined) } }
+  }
+
+  it('withdraws the round after a downstream hook throws, so the next human prompt runs first', async () => {
+    const test = await harness([textResponse('human answer')])
+    let threw = false
+    test.ctx.on('agent/pre-step', async ({ messages }, next) => {
+      if (messages[0]?.source.kind === 'goal' && !threw) {
+        threw = true
+        throw new Error('downstream pre-step hook exploded')
+      }
+      return next()
+    })
+    test.ctx.goals.create(test.agent, { objective: 'survive a throwing hook', maxGoalRounds: 1 })
+    await waitForGoal(test.ctx, test.agent, current => current?.activation === 'disarmed')
+    await test.agent.whenIdle()
+
+    // The loop returned the round, then its producer cancelled it out of the
+    // queue the way a queue removal does: a `canceled` splice, not a claim.
+    expect(splices(test.agent).slice(-2)).toMatchObject([
+      { target: 'next-turn', start: 0, inserted: [{ source: { kind: 'goal', round: 1 } }] },
+      { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' },
+    ])
+    expect(test.agent.inbox.hasPending).toBe(false)
+    expect(test.ctx.goals.get(test.agent)).toMatchObject({ phase: 'active', roundsStarted: 0 })
+
+    test.agent.followup(human('human after the failure'))
+    await test.agent.whenIdle()
+
+    expect(turnEnds(test.agent)).toEqual(['error', 'completed'])
+    expect(test.adapter.requests).toHaveLength(1)
+    expect(requestText(test.adapter.requests[0]!)).toContain('human after the failure')
+    expect(requestText(test.adapter.requests[0]!)).not.toContain('<goal_round>')
+  })
+
+  it('withdraws only the round after a stop that keeps the inbox, and pauses the goal', async () => {
+    const test = await harness([textResponse('human answer')])
+    const gate = holdRoundInPreStep(test.ctx)
+    const claimedContext = createUserMessage({
+      content: [{ type: 'text', text: 'context claimed with the round' }],
+      source: { kind: 'plugin', plugin: 'test' },
+    })
+    const discarded: UserMessage[] = []
+    test.ctx.on('agent/inbox/discarded', ({ message }) => { discarded.push(message) })
+    const stopStaging = onInboxMessage(test.ctx, test.agent, (message) => {
+      if (message.source.kind !== 'goal') return
+      stopStaging()
+      test.agent.inbox.prepend('next-step', claimedContext)
+    })
+    test.ctx.goals.create(test.agent, { objective: 'stop before the step starts' })
+    await gate.held
+
+    test.agent.cancel({ kind: 'user' }, { keepInbox: true })
+    gate.release()
+    const goal = await waitForGoal(test.ctx, test.agent, current => current?.phase === 'paused')
+    await test.agent.whenIdle()
+
+    expect(goal).toMatchObject({ roundsStarted: 0, activation: 'disarmed' })
+    expect(discarded.map(message => message.source)).toEqual([expect.objectContaining({ kind: 'goal', round: 1 })])
+    expect(test.agent.inbox.nextTurn).toEqual([])
+    expect(test.agent.inbox.nextStep.map(message => message.id)).toContain(claimedContext.id)
+    expect(test.agent.inbox.nextStep.some(message => message.source.kind === 'goal')).toBe(false)
+
+    test.agent.followup(human('human after the stop'))
+    await test.agent.whenIdle()
+
+    expect(turnEnds(test.agent)).toEqual(['aborted', 'completed'])
+    expect(test.adapter.requests).toHaveLength(1)
+    expect(requestText(test.adapter.requests[0]!)).toContain('human after the stop')
+    expect(requestText(test.adapter.requests[0]!)).toContain('context claimed with the round')
+    expect(requestText(test.adapter.requests[0]!)).not.toContain('<goal_round>')
+  })
+
+  it('withdraws the round before the loop replays a prompt sent while the stop converges', async () => {
+    const test = await harness([textResponse('human answer')])
+    const gate = holdRoundInPreStep(test.ctx)
+    test.ctx.goals.create(test.agent, { objective: 'stop, then type' })
+    await gate.held
+
+    test.agent.cancel({ kind: 'user' }, { keepInbox: true })
+    test.agent.followup(human('typed while stopping'))
+    gate.release()
+    await waitForRequests(test.adapter, 1)
+    await test.agent.whenIdle()
+
+    expect(turnEnds(test.agent)).toEqual(['aborted', 'completed'])
+    expect(requestText(test.adapter.requests[0]!)).toContain('typed while stopping')
+    expect(requestText(test.adapter.requests[0]!)).not.toContain('<goal_round>')
+    expect(test.agent.inbox.hasPending).toBe(false)
+  })
+
+  it('withdraws a round restored from an interrupted turn before the lifecycle is announced', async () => {
+    const test = await harness([textResponse('human answer')])
+    const sessionId = SessionId('goal-session-interrupted')
+    const round = createUserMessage({
+      content: [{ type: 'text', text: 'round claimed by an earlier process' }],
+      source: { kind: 'goal', goalId: GoalId('interrupted-goal'), revision: 1, round: 1 },
+    })
+    const lifecycle: string[] = []
+    test.ctx.on('agent/inbox/inserted', ({ agent, message }) => {
+      if (agent.id === sessionId && message.id === round.id) lifecycle.push('inserted')
+    })
+    test.ctx.on('agent/created', ({ agent }) => {
+      if (agent.id === sessionId) lifecycle.push(`created with ${agent.inbox.nextTurn.length} queued`)
+    })
+
+    // The log an exit left behind: the round was claimed and its step never
+    // started, so the load repair closed the turn as interrupted.
+    const handle = await test.ctx.agents.create({
+      sessionId,
+      agentOptions: { provider: 'mock', model: 'mock' },
+      seed: [
+        { type: 'agent/inbox/spliced', seq: 0, time: 1, data: { target: 'next-turn', start: 0, inserted: [round] } },
+        { type: 'turn/start', seq: 1, time: 2, data: { turn: 1 } },
+        { type: 'agent/inbox/spliced', seq: 2, time: 3, data: { target: 'next-turn', start: 0, removedCount: 1, inserted: [] } },
+        { type: 'turn/end', seq: 3, time: 4, data: { turn: 1, reason: { kind: 'interrupted' } } },
+      ],
+    })
+
+    // The restore reached this driver before `agent/created`, and the round was gone by then.
+    expect(lifecycle).toEqual(['inserted', 'created with 0 queued'])
+    expect(splices(handle.agent).slice(-2)).toMatchObject([
+      { target: 'next-turn', start: 0, inserted: [{ id: round.id }] },
+      { target: 'next-turn', start: 0, removedCount: 1, inserted: [], outcome: 'canceled' },
+    ])
+
+    handle.agent.followup(human('human after the resume'))
+    await handle.agent.whenIdle()
+
+    expect(turnEnds(handle.agent)).toEqual(['interrupted', 'completed'])
+    expect(test.adapter.requests).toHaveLength(1)
+    expect(requestText(test.adapter.requests[0]!)).toContain('human after the resume')
+    expect(requestText(test.adapter.requests[0]!)).not.toContain('round claimed by an earlier process')
+  })
+
+  it('leaves a forged round that the loop never returned to the step fence', async () => {
+    const test = await harness([])
+    test.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'forged automatic work' }],
+      source: { kind: 'goal', goalId: GoalId('forged-goal'), revision: 1, round: 1 },
+    }))
+    await test.agent.whenIdle()
+
+    expect(splices(test.agent).some(splice => splice.outcome === 'canceled')).toBe(false)
+    expect(turnEnds(test.agent)).toEqual(['blocked'])
+  })
+
+  it('reports a withdrawal the session refuses and leaves the round to the step fence', async () => {
+    const test = await harness([])
+    const warn = vi.spyOn(test.ctx.logger, 'warn').mockImplementation(() => undefined)
+    test.ctx.on('agent/pre-step', async ({ messages }, next) => {
+      if (messages[0]?.source.kind === 'goal') throw new Error('downstream pre-step hook exploded')
+      return next()
+    })
+    const append = test.agent.session.append.bind(test.agent.session) as (...args: unknown[]) => never
+    vi.spyOn(test.agent.session, 'append').mockImplementation((type, data, ...rest) => {
+      if (type === 'agent/inbox/spliced' && (data as { outcome?: string }).outcome === 'canceled') {
+        throw new Error('append unavailable')
+      }
+      return append(type, data, ...rest)
+    })
+    test.ctx.goals.create(test.agent, { objective: 'fail to withdraw' })
+    await waitForGoal(test.ctx, test.agent, current => current?.activation === 'disarmed')
+    await test.agent.whenIdle()
+
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(
+      'goal-round-driver: could not withdraw a returned round',
+    ))
+    expect(test.agent.inbox.nextTurn.map(message => message.source))
+      .toEqual([expect.objectContaining({ kind: 'goal', round: 1 })])
+  })
+})

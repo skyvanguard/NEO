@@ -37,6 +37,8 @@ At whole-agent idle, durable goal phase and revision are authoritative. An activ
 
 Activation is never inherited when this plugin loads over an existing agent. `GoalService.disarm()` removes process-local authority without changing durable phase, revision, or history; explicit human-authorized resume records the later reactivation. The same rule applies after session resume and fork through the goal domain's `agent/session-start` handling.
 
+The loop returns input it claimed for a step that never started, and restores it when a session resumes after an interrupted turn. A goal round that comes back this way has no reservation, so the driver cancels it out of the inbox from the `agent/inbox/inserted` notification, recorded as an ordinary `canceled` queue removal: after a downstream pre-step failure, after a Stop that keeps the queue, and for a round restored before `agent/created`. The other returned messages stay queued, and the next human prompt runs without a blocked turn ahead of it. A goal round queued by another producer was never claimed and still reaches the step fence.
+
 Cancellation removes pending inbox work or leaves an agent-wide aborted state. At the next idle checkpoint the driver pauses a goal with a reserved or admitted attempt so cancellation cannot auto-restart it; cancellation unrelated to a goal attempt only disarms process-local continuation. If the pause mutation fails, the driver falls back to disarming. Plugin teardown closes admission, disarms every live goal, cancels active work with the `parent` cause, and awaits the driver plus agent quiescence while its event fence remains installed.
 
 ## Model Experience

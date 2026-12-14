@@ -559,6 +559,17 @@ export class AgentLoop extends Service implements AgentFactory {
           detachAgent = loopCtx.agents.enter(agent, ownerCtx.agent)
           agent.ctx.sessions.announce(session)
           assertLive()
+          // Input that a process exit left claimed for an unstarted step goes
+          // back to the inbox once the session is announced, so persistence
+          // records the insertions, and before `agent/created` exposes the queue.
+          // The restore is best-effort: a refused insertion must not keep a
+          // session that otherwise opens from opening.
+          try {
+            agent.restoreInterruptedClaim()
+          } catch (error: unknown) {
+            loopCtx.logger.warn(`agent "${id}": could not restore the input an interrupted turn had claimed: ${errorChain(error)}`)
+          }
+          assertLive()
           loopCtx.agents.announce(agent)
           assertLive()
           // A synchronous announce/session-start listener may have started
