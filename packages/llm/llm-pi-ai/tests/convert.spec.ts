@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AttachmentId } from '@neo/attachment'
 import type { AttachmentStore } from '@neo/attachment'
-import { createUserMessage, CallId, CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, LlmError, createMessage } from '@neo/llm'
+import { createUserMessage, CallId, CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, INVALID_TOOL_ARGUMENTS_CODE, LlmError, createMessage } from '@neo/llm'
 import type { ContentBlock, StreamChunk } from '@neo/llm'
+import { parseStreamingJson } from '@earendil-works/pi-ai'
 import type { AssistantMessage, AssistantMessageEvent, Usage } from '@earendil-works/pi-ai'
 import { toPiContext } from '../src/context.ts'
 import { toPiReplayState } from '../src/replay.ts'
@@ -861,6 +862,188 @@ describe('mapStopReason / mapUsage', () => {
     expect(withReasoningEstimate({ inputTokens: 10, outputTokens: 0 }, [think, text])).not.toHaveProperty('reasoningTokens')
     // A provider-reported breakdown is never overwritten by the estimate.
     expect(withReasoningEstimate({ inputTokens: 10, outputTokens: 200, reasoningTokens: 7 }, [think, text]).reasoningTokens).toBe(7)
+  })
+})
+
+describe('toStreamChunks completed tool-call arguments', () => {
+  /**
+   * One completed tool call as pi-ai reports it: the streamed argument text,
+   * then the arguments pi-ai parsed from it (its truncating parse by default).
+   */
+  function toolCall(
+    contentIndex: number,
+    name: string,
+    streamed: string[],
+    parsed: unknown = parseStreamingJson(streamed.join('')),
+  ): AssistantMessageEvent[] {
+    const call = { type: 'toolCall' as const, id: `call-${contentIndex}`, name, arguments: {} }
+    const partial = assistant({
+      content: [...Array.from({ length: contentIndex }, () => ({ type: 'text' as const, text: '' })), call],
+    })
+    return [
+      { type: 'toolcall_start', contentIndex, partial },
+      ...streamed.map((delta): AssistantMessageEvent => ({ type: 'toolcall_delta', contentIndex, delta, partial })),
+      // pi-ai types the arguments as an object, but its parser returns any JSON value.
+      { type: 'toolcall_end', contentIndex, toolCall: { ...call, arguments: parsed as Record<string, unknown> }, partial },
+    ]
+  }
+
+  function done(stopReason: 'stop' | 'length' | 'toolUse', overrides: Partial<AssistantMessage> = {}): AssistantMessageEvent {
+    const content = [{ type: 'toolCall' as const, id: 'call-0', name: 'bash', arguments: {} }]
+    return { type: 'done', reason: stopReason, message: assistant({ content, stopReason, ...overrides }) }
+  }
+
+  const truncated = '{"command": "echo "hola" && rm -rf build", "timeout": 5}'
+
+  it.each(['toolUse', 'stop'] as const)('fails a %s response whose arguments pi-ai truncated', async (stopReason) => {
+    expect(parseStreamingJson(truncated)).toEqual({ command: 'echo ' })
+    const chunks = await collect(toStreamChunks(feed(
+      ...toolCall(0, 'bash', [truncated.slice(0, 20), truncated.slice(20)]),
+      done(stopReason, { usage: usage(3, 2) }),
+    )))
+    expect(chunks).toEqual([
+      { type: 'block-start', index: 0, blockType: 'tool-call' },
+      { type: 'tool-call-delta', index: 0, id: 'call-0', name: 'bash', argumentsDelta: truncated.slice(0, 20) },
+      { type: 'tool-call-delta', index: 0, id: 'call-0', name: 'bash', argumentsDelta: truncated.slice(20) },
+      { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'call-0', name: 'bash', arguments: truncated } },
+      { type: 'usage', usage: { inputTokens: 3, outputTokens: 2 } },
+      {
+        type: 'finish',
+        reason: {
+          kind: 'error',
+          failure: {
+            message: expect.stringMatching(/^tool call "bash" arguments are not valid JSON: \S/) as unknown,
+            code: INVALID_TOOL_ARGUMENTS_CODE,
+          },
+        },
+      },
+    ])
+    expect(chunks.at(-1)).not.toHaveProperty('replayState')
+  })
+
+  it.each(['null', '[1]', '42'])('fails arguments that are the non-object JSON value %s', async (raw) => {
+    const chunks = await collect(toStreamChunks(feed(...toolCall(0, 'bash', [raw]), done('toolUse'))))
+    expect(chunks.at(-3)).toMatchObject({ type: 'block-end', block: { arguments: raw } })
+    expect(chunks.at(-1)).toEqual({
+      type: 'finish',
+      reason: {
+        kind: 'error',
+        failure: { message: 'tool call "bash" arguments are not a JSON object', code: INVALID_TOOL_ARGUMENTS_CODE },
+      },
+    })
+  })
+
+  it('names the first invalid call when several are invalid', async () => {
+    const chunks = await collect(toStreamChunks(feed(
+      ...toolCall(0, 'valid', ['{"a":1}']),
+      ...toolCall(1, 'first', ['[1]']),
+      ...toolCall(2, 'second', ['{"a":']),
+      done('toolUse'),
+    )))
+    expect(chunks.flatMap(chunk => chunk.type === 'block-end' ? [chunk.block] : [])).toEqual([
+      { type: 'tool-call', id: 'call-0', name: 'valid', arguments: '{"a":1}' },
+      { type: 'tool-call', id: 'call-1', name: 'first', arguments: '[1]' },
+      { type: 'tool-call', id: 'call-2', name: 'second', arguments: '{"a":' },
+    ])
+    expect(chunks.at(-1)).toMatchObject({
+      reason: { kind: 'error', failure: { message: 'tool call "first" arguments are not a JSON object' } },
+    })
+  })
+
+  it('keeps a max-tokens cut so the assembler drops the incomplete call', async () => {
+    const chunks = await collect(toStreamChunks(feed(...toolCall(0, 'bash', ['{"command":']), done('length'))))
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish',
+      reason: { kind: 'max-tokens' },
+      replayState: { stopReason: 'length', blocks: [] },
+    })
+  })
+
+  it('keeps a context overflow over invalid arguments', async () => {
+    const chunks = await collect(toStreamChunks(feed(
+      ...toolCall(0, 'bash', ['{"command":']),
+      done('stop', { usage: usage(101, 0) }),
+    ), 100))
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish',
+      reason: { kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE } },
+    })
+  })
+
+  it('keeps a provider failure that follows invalid arguments', async () => {
+    const error = assistant({ stopReason: 'error', errorMessage: '503 upstream failure' })
+    const chunks = await collect(toStreamChunks(feed(
+      ...toolCall(0, 'bash', ['{"command":']),
+      { type: 'error', reason: 'error', error },
+    )))
+    expect(chunks.at(-1)).toEqual({
+      type: 'finish',
+      reason: { kind: 'error', failure: { message: '503 upstream failure', code: 'SERVER' } },
+    })
+  })
+
+  it.each([
+    ['no argument text', []],
+    ['blank argument text', ['', '  ']],
+  ])('accepts a call with %s as a call without arguments', async (_label, streamed) => {
+    const chunks = await collect(toStreamChunks(feed(...toolCall(0, 'bash', streamed), done('toolUse'))))
+    expect(chunks.at(-3)).toEqual({
+      type: 'block-end', index: 0, block: { type: 'tool-call', id: 'call-0', name: 'bash', arguments: '{}' },
+    })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'tool-calls' }, replayState: { blocks: [{ type: 'tool-call' }] } })
+  })
+
+  it('accepts string literals pi-ai repaired without dropping text', async () => {
+    const raw = '{"command":"printf \'a\nb\'","path":"C:\\dir"}'
+    const repaired = { command: 'printf \'a\nb\'', path: 'C:\\dir' }
+    expect(() => { JSON.parse(raw) }).toThrow(SyntaxError)
+    const chunks = await collect(toStreamChunks(feed(...toolCall(0, 'bash', [raw]), done('toolUse'))))
+    expect(chunks.at(-3)).toMatchObject({ type: 'block-end', block: { arguments: JSON.stringify(repaired) } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'tool-calls' } })
+  })
+
+  it('keeps final arguments pi-ai took from outside an incomplete streamed prefix', async () => {
+    // pi-ai's Responses path parses the provider's final arguments, which need
+    // not extend the streamed deltas; the stream alone cannot judge that text.
+    const chunks = await collect(toStreamChunks(feed(
+      ...toolCall(0, 'bash', ['{"command":'], { command: 'ls' }),
+      done('toolUse'),
+    )))
+    expect(chunks.at(-3)).toMatchObject({ type: 'block-end', block: { arguments: '{"command":"ls"}' } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'tool-calls' } })
+  })
+
+  it('forwards arguments a provider delivered without streaming them', async () => {
+    const chunks = await collect(toStreamChunks(feed(...toolCall(0, 'bash', [], { command: 'ls' }), done('toolUse'))))
+    expect(chunks.at(-3)).toMatchObject({ type: 'block-end', block: { arguments: '{"command":"ls"}' } })
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'tool-calls' } })
+  })
+
+  it('fails closed when final arguments equal the truncating parse of an incomplete streamed prefix', async () => {
+    // The stream cannot tell arguments the provider completed outside the
+    // deltas from pi-ai's truncating parse of the same prefix.
+    const chunks = await collect(toStreamChunks(feed(
+      ...toolCall(0, 'bash', ['{"command":"ls"'], { command: 'ls' }),
+      done('toolUse'),
+    )))
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish',
+      reason: { kind: 'error', failure: { code: INVALID_TOOL_ARGUMENTS_CODE } },
+    })
+  })
+
+  it.each([
+    ['a second object', '{"a":1}{"b":2}'],
+    ['trailing text', '{"a":1} trailing'],
+    ['a trailing comma', '{"a":1,}'],
+  ])('fails arguments with %s even though the truncating parse yields an object', async (_label, raw) => {
+    expect(parseStreamingJson(raw)).toEqual({ a: 1 })
+    const chunks = await collect(toStreamChunks(feed(...toolCall(0, 'bash', [raw]), done('toolUse'))))
+    expect(chunks.at(-3)).toMatchObject({ type: 'block-end', block: { arguments: raw } })
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish',
+      reason: { kind: 'error', failure: { code: INVALID_TOOL_ARGUMENTS_CODE } },
+    })
   })
 })
 

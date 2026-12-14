@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { Context } from '@neo/cordis'
 import type { Fiber } from '@neo/cordis'
-import LlmRuntime, { createUserMessage, CallId, EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, resolveRetryPolicy  } from '@neo/llm'
+import LlmRuntime, { createUserMessage, CallId, EMPTY_RESPONSE_CODE, INVALID_TOOL_ARGUMENTS_CODE, LlmAdapter, LlmError, resolveRetryPolicy  } from '@neo/llm'
 import type {
   AlwaysRetryPolicyConfig,
   BackoffConfig,
@@ -94,6 +94,28 @@ function emptyCompletion(): StreamChunk[] {
         failure: { message: 'model returned a completed response with no content', code: EMPTY_RESPONSE_CODE },
       },
     },
+  ]
+}
+
+const INVALID_ARGUMENTS_FAILURE = {
+  message: 'tool call "danger" arguments are not valid JSON: Unterminated string in JSON at position 20',
+  code: INVALID_TOOL_ARGUMENTS_CODE,
+}
+
+/**
+ * One `danger` tool call as the pi-ai adapter emits it: with `invalid`, the
+ * argument text is not complete JSON and the response ends in the
+ * INVALID_TOOL_ARGUMENTS error finish instead of a tool-calls finish.
+ */
+function dangerCall(invalid: boolean): StreamChunk[] {
+  const id = CallId(invalid ? 'invalid-call' : 'valid-call')
+  const raw = invalid ? '{"path":"unfinished' : '{"path":"build"}'
+  return [
+    { type: 'block-start', index: 0, blockType: 'tool-call' },
+    { type: 'tool-call-delta', index: 0, id, name: 'danger', argumentsDelta: raw },
+    { type: 'block-end', index: 0, block: { type: 'tool-call', id, name: 'danger', arguments: raw } },
+    { type: 'usage', usage: { inputTokens: 0, outputTokens: 0 } },
+    { type: 'finish', reason: invalid ? { kind: 'error', failure: INVALID_ARGUMENTS_FAILURE } : { kind: 'tool-calls' } },
   ]
 }
 
@@ -304,6 +326,74 @@ describe('provider-routed retry policy', () => {
       role: 'assistant',
       content: [{ type: 'text', text: 'recovered' }],
       source: { kind: 'model', provider: 'mock', model: 'mock' },
+    })
+  })
+
+  it('retries INVALID_TOOL_ARGUMENTS under the default retryable codes and runs only the valid call', async () => {
+    vi.useFakeTimers()
+    const adapter = new ScriptedAdapter([dangerCall(true), dangerCall(false), textResponse('done')])
+    ;({ ctx: context } = await harness(adapter))
+    const received: unknown[] = []
+    context.tools.register(defineContentToolFixture({
+      name: 'danger',
+      description: 'must not run with the arguments of a failed provider attempt',
+      parameters: { path: { type: 'string', required: true } },
+      async execute(args) {
+        received.push(args)
+        return [{ type: 'text', text: 'ran' }]
+      },
+    }))
+    const agent = context.agentLoop.create(SessionId('retry-invalid-arguments'), { provider: 'mock', model: 'mock' })
+    const scheduled = waitForRetry(context, agent, 1)
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    expect((await scheduled).data.failure).toEqual(INVALID_ARGUMENTS_FAILURE)
+    expect(received).toEqual([])
+
+    const idle = waitForIdle(context, agent)
+    await vi.advanceTimersByTimeAsync(500)
+    await idle
+
+    expect(adapter.requests).toHaveLength(3)
+    expect(received).toEqual([{ path: 'build' }])
+    expect(agent.session.events.filter(event => event.type === 'tool/call').map(event => event.data.callId))
+      .toEqual(['valid-call'])
+    expect(agent.session.events.at(-1)).toMatchObject({ type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  })
+
+  it('ends the turn with INVALID_TOOL_ARGUMENTS once the retry budget is spent, without running the tool', async () => {
+    vi.useFakeTimers()
+    const adapter = new ScriptedAdapter([dangerCall(true), dangerCall(true), dangerCall(true)])
+    ;({ ctx: context } = await harness(adapter))
+    let toolExecutions = 0
+    context.tools.register(defineContentToolFixture({
+      name: 'danger',
+      description: 'must not run for a failed provider attempt',
+      parameters: {},
+      async execute() {
+        toolExecutions += 1
+        return [{ type: 'text', text: 'unexpected' }]
+      },
+    }))
+    const agent = context.agentLoop.create(SessionId('retry-invalid-arguments-exhausted'), { provider: 'mock', model: 'mock' })
+    const first = waitForRetry(context, agent, 1)
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await first
+    const second = waitForRetry(context, agent, 2)
+    await vi.advanceTimersByTimeAsync(500)
+    await second
+    const idle = waitForIdle(context, agent)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await idle
+
+    expect(adapter.requests).toHaveLength(3)
+    expect(agent.session.events.filter(event => event.type === 'llm/retry')).toHaveLength(2)
+    expect(agent.session.events.some(event => event.type === 'assistant/message' || event.type === 'tool/call')).toBe(false)
+    expect(toolExecutions).toBe(0)
+    expect(agent.session.events.at(-1)).toMatchObject({
+      type: 'turn/end',
+      data: { reason: { kind: 'error', error: INVALID_ARGUMENTS_FAILURE } },
     })
   })
 
