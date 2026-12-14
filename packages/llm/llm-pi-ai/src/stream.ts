@@ -2,15 +2,18 @@
  * pi-ai assistant event translation into the Harness streaming protocol.
  *
  * pi-ai tool-call arguments are parsed objects while the Harness keeps their
- * raw JSON representation. pi-ai also reports failures as terminal stream
- * events, which this module maps into Harness finish chunks.
+ * raw JSON representation. pi-ai parses argument text that is not complete
+ * JSON with a truncating parser, so this module checks the streamed text of
+ * each completed call and fails the attempt instead of forwarding truncated
+ * arguments. pi-ai also reports failures as terminal stream events, which this
+ * module maps into Harness finish chunks.
  *
  * @module dsh-llm-pi-ai/stream
  */
 
-import { CallId, CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, isContextWindowExceededError, isQuotaExceededError, LlmError, QUOTA_EXCEEDED_CODE } from '@neo/llm'
+import { CallId, CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, errorChain, INVALID_TOOL_ARGUMENTS_CODE, isContextWindowExceededError, isQuotaExceededError, LlmError, QUOTA_EXCEEDED_CODE } from '@neo/llm'
 import type { FinishReason, StreamChunk, TokenUsage } from '@neo/llm'
-import { isContextOverflow } from '@earendil-works/pi-ai'
+import { isContextOverflow, parseJsonWithRepair, parseStreamingJson } from '@earendil-works/pi-ai'
 import type { AssistantMessage, AssistantMessageEvent, Usage as PiUsage } from '@earendil-works/pi-ai'
 import { toPiReplayState } from './replay.ts'
 
@@ -168,6 +171,46 @@ function replayableMessage(message: AssistantMessage, reason: FinishReason): Ass
   if (reason.kind !== 'max-tokens') return message
   return { ...message, content: message.content.filter(block => block.type !== 'toolCall') }
 }
+
+/**
+ * Name the defect that keeps streamed argument text from being one complete
+ * JSON object. The parse is the non-truncating one pi-ai tries first: strict
+ * JSON, then its repair of string literals.
+ * @param streamed - non-blank concatenated `toolcall_delta` text of one call.
+ * @returns the defect, or undefined when the text is one complete JSON object.
+ */
+function completeArgumentsDefect(streamed: string): string | undefined {
+  try {
+    const complete: unknown = parseJsonWithRepair(streamed)
+    return typeof complete === 'object' && complete !== null && !Array.isArray(complete)
+      ? undefined
+      : 'are not a JSON object'
+  } catch (error: unknown) {
+    return `are not valid JSON: ${errorChain(error)}`
+  }
+}
+
+/**
+ * Decide whether the arguments pi-ai attached to a completed tool call came
+ * from its truncating parse of invalid streamed text.
+ *
+ * Blank streamed text keeps pi-ai's arguments: it is a call without arguments,
+ * or a provider that delivers arguments without deltas. pi-ai's Responses path
+ * can replace the streamed text with final arguments it does not expose:
+ * arguments that differ from the truncating parse of the streamed text came
+ * from there and are kept, while arguments equal to it cannot be told apart
+ * from a truncation and fail.
+ * @param streamed - concatenated `toolcall_delta` text of the call.
+ * @param parsed - the arguments pi-ai attached to the completed call.
+ * @returns the defect of the streamed text, or undefined when `parsed` is usable.
+ */
+function streamedArgumentsDefect(streamed: string, parsed: unknown): string | undefined {
+  if (streamed.trim() === '') return undefined
+  const defect = completeArgumentsDefect(streamed)
+  if (defect === undefined) return undefined
+  return JSON.stringify(parseStreamingJson(streamed)) === JSON.stringify(parsed) ? defect : undefined
+}
+
 /**
  * Translate the pi-ai event stream into StreamChunks. pi-ai never throws
  * mid-stream — failures arrive as `error` events, which become error/aborted
@@ -176,6 +219,10 @@ function replayableMessage(message: AssistantMessage, reason: FinishReason): Ass
  * @param contextWindow - resolved catalog capacity for usage-based overflow detection.
  * @returns the harness chunks, ending with `usage` then `finish`; throws
  *   `LlmError` (`STREAM_CLOSED`) if the source ends without a terminal event.
+ *   A completed response with a tool call whose streamed argument text is not
+ *   one complete JSON object ends with an `INVALID_TOOL_ARGUMENTS` error finish
+ *   that carries no replay state; a max-tokens cut and a response that already
+ *   maps to a failure keep their own finish.
  */
 export async function* toStreamChunks(
   events: AsyncIterable<AssistantMessageEvent>,
@@ -184,6 +231,10 @@ export async function* toStreamChunks(
   // pi-ai contentIndex ↔ our block index map 1:1 (both count blocks from 0
   // in stream order), but we track ids per index for tool calls.
   const toolIds = new Map<number, { id: string; name: string }>()
+  // Concatenated `toolcall_delta` text per tool-call block index.
+  const streamedArguments = new Map<number, string>()
+  // The first call with invalid arguments names the failure of the response.
+  let invalidArguments: string | undefined
 
   for await (const event of events) {
     switch (event.type) {
@@ -218,6 +269,7 @@ export async function* toStreamChunks(
       }
       case 'toolcall_delta': {
         const known = toolIds.get(event.contentIndex)
+        streamedArguments.set(event.contentIndex, (streamedArguments.get(event.contentIndex) ?? '') + event.delta)
         yield {
           type: 'tool-call-delta',
           index: event.contentIndex,
@@ -227,7 +279,10 @@ export async function* toStreamChunks(
         }
         break
       }
-      case 'toolcall_end':
+      case 'toolcall_end': {
+        const streamed = streamedArguments.get(event.contentIndex) ?? ''
+        const defect = streamedArgumentsDefect(streamed, event.toolCall.arguments)
+        if (defect !== undefined) invalidArguments ??= `tool call "${event.toolCall.name}" arguments ${defect}`
         yield {
           type: 'block-end',
           index: event.contentIndex,
@@ -236,14 +291,25 @@ export async function* toStreamChunks(
             id: CallId(event.toolCall.id),
             name: event.toolCall.name,
             // pi-ai hands back the PARSED arguments; the harness vocabulary
-            // keeps the raw string.
-            arguments: JSON.stringify(event.toolCall.arguments),
+            // keeps the raw string. Invalid text stays as the model produced
+            // it, never as pi-ai's truncated object.
+            arguments: defect === undefined ? JSON.stringify(event.toolCall.arguments) : streamed,
           },
         }
         break
+      }
       case 'done': {
         const reason = mapStopReason(event.message, contextWindow)
         yield { type: 'usage', usage: withReasoningEstimate(mapUsage(event.message.usage), event.message.content) }
+        // A max-tokens cut keeps its reason so the assembler drops the incomplete
+        // call, and a response that already maps to a failure keeps that failure.
+        if (invalidArguments !== undefined && (reason.kind === 'stop' || reason.kind === 'tool-calls')) {
+          yield {
+            type: 'finish',
+            reason: { kind: 'error', failure: { message: invalidArguments, code: INVALID_TOOL_ARGUMENTS_CODE } },
+          }
+          return
+        }
         yield {
           type: 'finish',
           reason,
