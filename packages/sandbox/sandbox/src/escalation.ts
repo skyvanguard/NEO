@@ -1,7 +1,7 @@
 /**
  * The escalation vocabulary and choreography shared by every sandbox-enforcing
  * tool family (`@neo/tool-bash`, `@neo/tool-fs`): the
- * strictly-wider ladder, the argument-pairing validation, the model-facing
+ * widening ladder, the argument-pairing validation, the model-facing
  * denial/hint markers, and {@link approveEscalation} — the ordered fail-closed
  * sequence that resolves a `sandbox_permissions` request through a
  * user-approval channel BEFORE anything executes. One home keeps the two
@@ -39,6 +39,17 @@ export const WIDER_MODES: Record<string, readonly SandboxMode[]> = {
  * while a narrower-switched session stays confined with no lever).
  */
 export const ESCALATION_TARGETS: readonly SandboxMode[] = ['workspace-write', 'danger-full-access']
+
+/**
+ * Whether `wider` sits strictly above `narrower` on the {@link WIDER_MODES}
+ * ladder. Both arguments are compared against the table's own entries, so a
+ * string that is not a sandbox mode — a model-supplied target, or an effective
+ * mode read from a malformed session event — is never wider or narrower than
+ * anything.
+ */
+function isStrictlyWider(wider: string, narrower: string): boolean {
+  return Object.entries(WIDER_MODES).some(([from, targets]) => from === narrower && targets.some(target => target === wider))
+}
 
 /**
  * Validate the escalation argument pairing a tool schema cannot express:
@@ -134,33 +145,42 @@ export interface EscalationRequest {
   requestedMode: string
   /** The model's one-sentence reason, shown verbatim to the user inside the audit reason. */
   justification: string
-  /** The call's effective mode (session override ?? composition default) the request must strictly widen. */
+  /** The call's effective mode (session override ?? composition default); requesting it or a weaker mode needs no approval. */
   effectiveMode: SandboxMode
   /** The family's noun for the escalated action in user-facing texts (`command` for bash, `operation` for fs). */
   subject: string
 }
 
 /**
- * Resolve a sandbox-escalation request BEFORE anything executes: check strict
- * widening against the call's effective mode, then resolve the approval
- * channel, then map every outcome — the ordered fail-closed sequence both
- * enforcing families share. Returns the granted mode to stamp onto exactly
- * this call; throws the distinct verbatim text for every other path (a
- * non-widening request, a missing approval service, an agent-less execution,
- * a rejection, a cancellation, an unanswerable ask) — the tool registry turns
- * the throw into the call's isError result, and nothing has run. A
- * non-widening request never prompts a human.
+ * Resolve a sandbox-escalation request BEFORE anything executes — the ordered
+ * fail-closed sequence both enforcing families share.
+ *
+ * The sandbox never narrows a call: a target that equals the call's effective
+ * mode, or that is weaker on the ladder, is a no-op that returns the effective
+ * mode unchanged, with no approval request and no approval service or agent
+ * required. That branch returns `effectiveMode` itself, never the requested
+ * mode, so it cannot grant anything the call did not already have.
+ *
+ * A strictly wider target resolves the approval channel and maps every
+ * outcome: only `allowed-once` returns the requested mode, to stamp onto
+ * exactly this call. Every other path throws its distinct verbatim text (a
+ * differing pair in which the target or the effective mode is not a sandbox
+ * mode, a missing approval service, an agent-less execution, a rejection, a
+ * cancellation, an unanswerable ask) — the tool registry turns the throw into
+ * the call's isError result, and nothing has run.
  * @param request - the escalation to judge (see {@link EscalationRequest}).
  * @param approval - the approval ingredients the tool holds (see {@link EscalationApproval}).
- * @returns the granted mode, consumed by the one call that asked.
+ * @returns the mode to stamp onto the one call that asked: the approved wider
+ *   mode, or the unchanged effective mode for a no-op request.
  */
 export async function approveEscalation<A, C>(request: EscalationRequest, approval: EscalationApproval<A, C>): Promise<SandboxMode> {
   const { requestedMode: mode, effectiveMode, justification, subject } = request
-  // Strict widening is an EXECUTION check against the call's effective mode —
+  if (mode === effectiveMode || isStrictlyWider(effectiveMode, mode)) return effectiveMode
+  // Widening is an EXECUTION check against the call's effective mode —
   // deliberately not a schema constraint (the enum is the closed target
   // vocabulary; the effective mode is per-call truth).
-  if (!(WIDER_MODES[effectiveMode] ?? []).includes(mode as SandboxMode)) {
-    throw new Error(`sandbox escalation to "${mode}" is not strictly wider than this call's current "${effectiveMode}" mode`)
+  if (!isStrictlyWider(mode, effectiveMode)) {
+    throw new Error(`unsupported sandbox escalation from "${effectiveMode}" to "${mode}"`)
   }
   if (approval.approver === undefined) {
     throw new Error(`sandbox escalation to "${mode}" requires approval, but no approval service is composed`)
