@@ -1,62 +1,78 @@
 /**
  * Pure, reversible inter-turn folding core (ReFold Phase 1).
  *
- * Given model-visible units in history order, replace every earlier occurrence
- * of a repeated payload with a short stub, keeping the latest occurrence in
- * full. The fold is a pure function of the units, the config, and an `unfolded`
- * exception set, so it is trivially reversible: add an id to `unfolded` and the
- * unit comes back in full on the next pass. Durable content is never mutated
- * here — this core only decides what the model-visible projection should be.
+ * Given model-visible units in history order, keep the FIRST occurrence of each
+ * repeated payload in full and replace every later occurrence with a short stub
+ * that points back to the full copy shown earlier. Keeping the first occurrence
+ * (not the last) leaves the KV-cache prefix up to it untouched: only the later,
+ * duplicate regions turn into stubs. The fold is a pure function of the units,
+ * the config, and an `unfolded` exception set, so it is trivially reversible —
+ * add an id to `unfolded` and that unit comes back in full on the next pass.
+ * Durable content is never mutated here; this core only decides the
+ * model-visible projection.
  */
 
-import { renderFoldStub } from './config.ts'
-import type { FoldableUnit, FoldedUnit, FoldResult, ResolvedFoldConfig } from './types.ts'
+import { codePointLength, renderFoldStub } from './config.ts'
+import type { FoldableUnit, FoldDecision, FoldResult, ResolvedFoldConfig } from './types.ts'
 
-/** Whether a unit is large enough and identifiable enough to fold. */
-function isEligible(unit: FoldableUnit, minChars: number): boolean {
-  return unit.foldKey !== undefined && unit.chars >= minChars
+/** A unit large enough and identifiable enough to fold (narrows `foldKey` to a non-empty string). */
+function isEligible(
+  unit: FoldableUnit,
+  minChars: number,
+): unit is FoldableUnit & { readonly foldKey: string } {
+  return unit.foldKey !== undefined && unit.foldKey !== '' && unit.chars >= minChars
+}
+
+/** Keep a unit in full. */
+function keep(id: string): FoldDecision {
+  return Object.freeze({ id, folded: false as const })
 }
 
 /**
- * Fold earlier duplicates of each repeated payload to a stub, keeping the last.
+ * Fold later duplicates of each repeated payload to a stub, keeping the first
+ * occurrence in full.
  * @param units - foldable units in history order.
  * @param config - resolved fold configuration.
  * @param unfolded - ids to keep in full even when they would otherwise fold;
  *   this is the reversibility seam (a restored unit stays expanded).
- * @returns the per-unit fold decisions and the aggregate savings.
+ * @returns the per-unit fold decisions and the aggregate net savings.
  */
 export function foldRepeated(
   units: readonly FoldableUnit[],
   config: ResolvedFoldConfig,
   unfolded: ReadonlySet<string> = new Set<string>(),
 ): FoldResult {
-  const latestByKey = new Map<string, { readonly index: number; readonly id: string }>()
-  units.forEach((unit, index) => {
-    if (isEligible(unit, config.minChars)) {
-      // A later eligible occurrence of the same key supersedes earlier ones.
-      latestByKey.set(unit.foldKey as string, { index, id: unit.id })
+  // The first eligible occurrence of each key is the canonical full copy.
+  const canonicalIdByKey = new Map<string, string>()
+  units.forEach(unit => {
+    if (isEligible(unit, config.minChars) && !canonicalIdByKey.has(unit.foldKey)) {
+      canonicalIdByKey.set(unit.foldKey, unit.id)
     }
   })
 
   let charsSaved = 0
   const foldedIds: string[] = []
-  const decided: FoldedUnit[] = units.map((unit, index) => {
-    const latest = isEligible(unit, config.minChars)
-      ? latestByKey.get(unit.foldKey as string)
-      : undefined
-    // Keep in full when ineligible, when this is the latest occurrence, or when
-    // the caller restored it through the `unfolded` exception set.
-    if (latest === undefined || latest.index === index || unfolded.has(unit.id)) {
-      return Object.freeze({ id: unit.id, folded: false, stub: '', charsSaved: 0 })
-    }
-    charsSaved += unit.chars
+  const decided: FoldDecision[] = units.map(unit => {
+    if (!isEligible(unit, config.minChars) || unfolded.has(unit.id)) return keep(unit.id)
+
+    // isEligible holds here, so the first pass registered this key: the get is
+    // defined by construction. The first occurrence is the canonical full copy.
+    const canonicalId = canonicalIdByKey.get(unit.foldKey) as string
+    if (canonicalId === unit.id) return keep(unit.id)
+
+    const stub = renderFoldStub(unit.label, unit.chars)
+    const netSaved = unit.chars - codePointLength(stub)
+    // A stub that is no smaller than the payload would not shrink the view.
+    if (netSaved <= 0) return keep(unit.id)
+
+    charsSaved += netSaved
     foldedIds.push(unit.id)
     return Object.freeze({
       id: unit.id,
-      folded: true,
-      stub: renderFoldStub(unit.label, unit.chars, latest.id),
-      supersededBy: latest.id,
-      charsSaved: unit.chars,
+      folded: true as const,
+      stub,
+      canonicalId,
+      charsSaved: netSaved,
     })
   })
 

@@ -5,6 +5,9 @@ import type { FoldConfig, ResolvedFoldConfig } from './types.ts'
 /** Default minimum payload size worth folding, in code points. */
 export const FOLD_MIN_CHARS_DEFAULT = 2048
 
+/** Longest label kept in a stub, in code points; longer labels are truncated. */
+export const LABEL_MAX_CHARS = 120
+
 const FOLD_CONFIG_KEYS: ReadonlySet<string> = new Set(['minChars'])
 
 /**
@@ -17,17 +20,29 @@ export function codePointLength(text: string): number {
 }
 
 /**
- * Render the one-line, reversible stub that replaces a folded unit. The stub
- * names the later occurrence so the model can see what it duplicates and ask
- * for it back; restoring the unit is a caller operation (see `foldRepeated`).
+ * Normalize a label for a single-line stub: collapse every whitespace run
+ * (newlines included, so a label cannot break the stub onto another line or
+ * smuggle stray text) to one space, trim, and truncate to {@link LABEL_MAX_CHARS}.
+ * @param label - raw label.
+ * @returns the sanitized, bounded label.
+ */
+export function sanitizeLabel(label: string): string {
+  const collapsed = label.replace(/\s+/g, ' ').trim()
+  const points = Array.from(collapsed)
+  if (points.length <= LABEL_MAX_CHARS) return collapsed
+  return `${points.slice(0, LABEL_MAX_CHARS - 1).join('')}…`
+}
+
+/**
+ * Render the one-line stub that replaces a folded unit. The full copy stays
+ * visible earlier in history, so the stub points there rather than naming an id
+ * (which would change as more duplicates arrive and churn the KV-cache prefix).
  * @param label - the unit's short label.
- * @param charsSaved - payload code points elided.
- * @param supersededBy - id of the later identical unit kept in full.
+ * @param charsElided - payload code points removed.
  * @returns the stub text.
  */
-export function renderFoldStub(label: string, charsSaved: number, supersededBy: string): string {
-  return `[folded: ${label} — identical to a later occurrence (${supersededBy}); `
-    + `${charsSaved} chars elided, restore to expand]`
+export function renderFoldStub(label: string, charsElided: number): string {
+  return `[folded: ${sanitizeLabel(label)} — identical content shown earlier; ${charsElided} chars elided]`
 }
 
 /**

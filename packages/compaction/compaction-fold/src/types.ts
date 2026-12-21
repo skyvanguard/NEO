@@ -1,55 +1,57 @@
-/** Reversible inter-turn fold types (ReFold Phase 1: pure core). */
+/** Types for the reversible inter-turn fold core (ReFold Phase 1). */
 
 /**
- * A model-visible unit that may be folded once a later, identical unit
- * supersedes it. The caller maps each foldable surface node (typically a
- * tool result or an assistant turn) to one of these.
+ * A unit of model-visible content that may be folded when a later turn repeats
+ * it. Preconditions the caller owns: `id` is unique across the input (it is the
+ * stable identity of this one occurrence), and `foldKey`, when present, is
+ * non-empty (an empty key would group unrelated payloads and is treated as
+ * ineligible).
  */
 export interface FoldableUnit {
-  /** Stable identity within the history (a surface-node seq or a message id). */
+  /** Stable identity of this occurrence; unique within the input. */
   readonly id: string
-  /**
-   * Content-identity key. Units that share a key hold the same payload, so an
-   * earlier one is redundant once a later one repeats it. `undefined` never folds.
-   */
+  /** Content-identity key: equal keys mean identical payloads. Non-empty to fold. */
   readonly foldKey?: string
-  /** Code-point size of the foldable payload. */
+  /** Payload size in Unicode code points. */
   readonly chars: number
-  /** Short human label used in the stub, e.g. a tool name or a file path. */
+  /** Short human label surfaced in the stub (sanitized and truncated on render). */
   readonly label: string
 }
 
-/** One input unit after a fold pass: either kept in full or replaced by a stub. */
-export interface FoldedUnit {
-  /** The input unit's id. */
+/** A unit kept in full. */
+export interface KeptUnit {
   readonly id: string
-  /** `true` when replaced by a stub; `false` when kept in full. */
-  readonly folded: boolean
-  /** Stub text when folded; the empty string otherwise. */
+  readonly folded: false
+}
+
+/** A unit folded to a stub because an earlier identical unit is its canonical copy. */
+export interface FoldedUnit {
+  readonly id: string
+  readonly folded: true
+  /** One-line stub shown in place of the payload. */
   readonly stub: string
-  /** The id of the later identical unit kept in full. Present only when folded. */
-  readonly supersededBy?: string
-  /** Code points of payload elided by this fold (0 when not folded). */
+  /** Id of the earlier, full occurrence this unit duplicates. */
+  readonly canonicalId: string
+  /** Net code points saved: the elided payload minus the stub that replaces it. */
   readonly charsSaved: number
 }
 
-/** Outcome of one reversible fold pass, one entry per input unit in input order. */
+/** The fold decision for one input unit. */
+export type FoldDecision = KeptUnit | FoldedUnit
+
+/** The per-unit decisions plus the aggregate savings. */
 export interface FoldResult {
-  /** Per-unit fold decisions, in input order. */
-  readonly units: readonly FoldedUnit[]
-  /** Total payload code points elided across all folds in this pass. */
+  readonly units: readonly FoldDecision[]
   readonly charsSaved: number
-  /** The ids folded in this pass, in input order. */
   readonly foldedIds: readonly string[]
 }
 
-/** Raw plugin/caller configuration for a fold pass. */
+/** Raw fold configuration. */
 export interface FoldConfig {
-  /** Only fold payloads at least this many code points. Defaults to `2048`. */
-  minChars?: number
+  readonly minChars?: number
 }
 
-/** Validated, immutable fold configuration. */
+/** Resolved, validated fold configuration. */
 export interface ResolvedFoldConfig {
   readonly minChars: number
 }

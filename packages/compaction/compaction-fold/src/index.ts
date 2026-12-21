@@ -20,12 +20,16 @@
 export { foldRepeated } from './fold.ts'
 export {
   FOLD_MIN_CHARS_DEFAULT,
+  LABEL_MAX_CHARS,
   codePointLength,
+  sanitizeLabel,
   renderFoldStub,
   resolveFoldConfig,
 } from './config.ts'
 export type {
   FoldableUnit,
+  FoldDecision,
+  KeptUnit,
   FoldedUnit,
   FoldResult,
   FoldConfig,
