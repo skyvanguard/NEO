@@ -171,6 +171,7 @@
     { "path": "./packages/goal/command-goal" },
     { "path": "./packages/schedule/schedule" },
     { "path": "./packages/context/time-context" },
+    { "path": "./packages/context/progress-updates" },
     { "path": "./packages/context/tmux-context" },
     { "path": "./packages/context/session-reference" },
     { "path": "./packages/interaction/user-questions" },

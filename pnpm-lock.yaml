@@ -1061,6 +1061,9 @@ importers:
       '@neo/plan-mode':
         specifier: workspace:^
         version: link:../../plan/plan-mode
+      '@neo/progress-updates':
+        specifier: workspace:^
+        version: link:../../context/progress-updates
       '@neo/pwsh-sandbox':
         specifier: workspace:^
         version: link:../../shell/pwsh-sandbox
@@ -3405,6 +3408,18 @@ importers:
       '@neo/tools':
         specifier: workspace:^
         version: link:../../core/tools
+
+  packages/context/progress-updates:
+    devDependencies:
+      '@neo/cordis':
+        specifier: workspace:^
+        version: link:../../../vendor/cordis
+      '@neo/invariants':
+        specifier: workspace:^
+        version: link:../../runtime-diagnostics/invariants
+      '@neo/system-prompt':
+        specifier: workspace:^
+        version: link:../../core/system-prompt
 
   packages/context/session-reference:
     dependencies:
