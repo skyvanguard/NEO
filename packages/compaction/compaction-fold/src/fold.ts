@@ -42,23 +42,22 @@ export function foldRepeated(
   config: ResolvedFoldConfig,
   unfolded: ReadonlySet<string> = new Set<string>(),
 ): FoldResult {
-  // The first eligible occurrence of each key is the canonical full copy.
+  // One pass in history order: the first eligible occurrence of each key
+  // registers as the canonical full copy; later occurrences fold back to it.
   const canonicalIdByKey = new Map<string, string>()
-  units.forEach(unit => {
-    if (isEligible(unit, config.minChars) && !canonicalIdByKey.has(unit.foldKey)) {
-      canonicalIdByKey.set(unit.foldKey, unit.id)
-    }
-  })
-
   let charsSaved = 0
   const foldedIds: string[] = []
   const decided: FoldDecision[] = units.map(unit => {
-    if (!isEligible(unit, config.minChars) || unfolded.has(unit.id)) return keep(unit.id)
+    if (!isEligible(unit, config.minChars)) return keep(unit.id)
 
-    // isEligible holds here, so the first pass registered this key: the get is
-    // defined by construction. The first occurrence is the canonical full copy.
-    const canonicalId = canonicalIdByKey.get(unit.foldKey) as string
-    if (canonicalId === unit.id) return keep(unit.id)
+    const canonicalId = canonicalIdByKey.get(unit.foldKey)
+    if (canonicalId === undefined) {
+      // First occurrence of this key — the canonical full copy. Registered
+      // before the `unfolded` check so a restored canonical stays canonical.
+      canonicalIdByKey.set(unit.foldKey, unit.id)
+      return keep(unit.id)
+    }
+    if (unfolded.has(unit.id)) return keep(unit.id)
 
     const stub = renderFoldStub(unit.label, unit.chars)
     const netSaved = unit.chars - codePointLength(stub)

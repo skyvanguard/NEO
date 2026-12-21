@@ -63,24 +63,27 @@ describe('codePointLength', () => {
 })
 
 describe('sanitizeLabel', () => {
-  it('collapses whitespace and newlines to single spaces', () => {
+  it('collapses whitespace, newlines, and control characters to single spaces', () => {
     expect(sanitizeLabel('read\n  a.txt\tnow ')).toBe('read a.txt now')
+    expect(sanitizeLabel('a\u0000\u001b\u0085b')).toBe('a b')
   })
 
-  it('truncates a label longer than the bound', () => {
-    const result = sanitizeLabel('x'.repeat(LABEL_MAX_CHARS + 50))
+  it('keeps a label of exactly the bound without truncating', () => {
+    const exact = 'x'.repeat(LABEL_MAX_CHARS)
+    expect(sanitizeLabel(exact)).toBe(exact)
+  })
+
+  it('truncates past the bound by code point, not UTF-16 unit', () => {
+    const result = sanitizeLabel('😀'.repeat(LABEL_MAX_CHARS + 50))
     expect(codePointLength(result)).toBe(LABEL_MAX_CHARS)
     expect(result.endsWith('…')).toBe(true)
   })
 })
 
 describe('renderFoldStub', () => {
-  it('reports the elided size, stays one line, and names no id', () => {
-    const stub = renderFoldStub('read a.txt', 4096)
-    expect(stub).toContain('read a.txt')
-    expect(stub).toContain('4096 chars elided')
-    expect(stub).not.toContain('(')
-    expect(stub.includes('\n')).toBe(false)
+  it('renders the exact one-line stub naming no id', () => {
+    expect(renderFoldStub('read a.txt', 4096))
+      .toBe('[folded: read a.txt — identical content shown earlier; 4096 chars elided]')
   })
 
   it('sanitizes the label it embeds', () => {
@@ -108,8 +111,9 @@ describe('foldRepeated', () => {
     expect(result.foldedIds).toEqual([])
   })
 
-  it('never folds a repeated payload below minChars', () => {
-    const result = foldRepeated([unit('a', 'k', 50), unit('b', 'k', 50)], config)
+  it('never folds a repeated payload below minChars even when a stub would shrink it', () => {
+    // 99 chars exceeds the ~62-char stub, so only the minChars gate keeps it full.
+    const result = foldRepeated([unit('a', 'k', 99), unit('b', 'k', 99)], config)
     expect(result.foldedIds).toEqual([])
   })
 
@@ -122,13 +126,6 @@ describe('foldRepeated', () => {
   it('folds a duplicate whose size equals minChars exactly', () => {
     const result = foldRepeated([unit('a', 'k', 100), unit('b', 'k', 100)], config)
     expect(result.foldedIds).toEqual(['b'])
-  })
-
-  it('keeps an eligible canonical but not a below-min sibling of the same key', () => {
-    const result = foldRepeated([unit('a', 'k', 500), unit('b', 'k', 50)], config)
-    expect(result.foldedIds).toEqual([])
-    expect(keptAt(result.units, 0).id).toBe('a')
-    expect(keptAt(result.units, 1).id).toBe('b')
   })
 
   it('keeps the first occurrence and folds a later duplicate pointing back to it', () => {
@@ -171,7 +168,7 @@ describe('foldRepeated', () => {
     expect(foldedAt(result.units, 3).canonicalId).toBe('q')
   })
 
-  it('restores every unit of a key through the unfolded set (reversibility)', () => {
+  it('restores every duplicate of a key through the unfolded set (reversibility)', () => {
     const units = [unit('a', 'k', 500), unit('c', 'k', 500)]
     expect(foldRepeated(units, config).foldedIds).toEqual(['c'])
     const restored = foldRepeated(units, config, new Set(['c']))
@@ -187,11 +184,22 @@ describe('foldRepeated', () => {
     expect(foldedAt(restored.units, 2).canonicalId).toBe('a')
   })
 
-  it('keeps a duplicate in full when its stub would not be smaller than the payload', () => {
+  it('restoring the canonical changes no other decision', () => {
+    const units = [unit('a', 'k', 500), unit('b', 'k', 500), unit('c', 'k', 500)]
+    expect(foldRepeated(units, config, new Set(['a']))).toEqual(foldRepeated(units, config))
+  })
+
+  it('folds only when the stub is strictly smaller than the payload', () => {
     const tiny = resolveFoldConfig({ minChars: 1 })
-    const result = foldRepeated([unit('a', 'k', 5), unit('b', 'k', 5)], tiny)
-    expect(result.foldedIds).toEqual([])
-    expect(result.charsSaved).toBe(0)
+    // The stub for a one-char label at a two-digit size is 62 code points, so a
+    // 62-char payload breaks even (not folded) and a 63-char one saves one.
+    const equal = 62
+    expect(codePointLength(renderFoldStub('b', equal))).toBe(equal)
+    const atEqual = foldRepeated([unit('a', 'k', equal, 'b'), unit('b', 'k', equal, 'b')], tiny)
+    expect(atEqual.foldedIds).toEqual([])
+    const over = foldRepeated([unit('a', 'k', equal + 1, 'b'), unit('b', 'k', equal + 1, 'b')], tiny)
+    expect(over.foldedIds).toEqual(['b'])
+    expect(foldedAt(over.units, 1).charsSaved).toBe(1)
   })
 
   it('never mutates its inputs and returns deeply frozen output', () => {
@@ -203,6 +211,7 @@ describe('foldRepeated', () => {
     const result = foldRepeated(units, config, unfolded)
 
     expect(units).toEqual([unit('a', 'k', 500), unit('b', 'k', 500)])
+    expect(unfolded.size).toBe(0)
     expect(Object.isFrozen(result)).toBe(true)
     expect(Object.isFrozen(result.units)).toBe(true)
     expect(Object.isFrozen(result.foldedIds)).toBe(true)

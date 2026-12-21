@@ -3,9 +3,11 @@
 /**
  * A unit of model-visible content that may be folded when a later turn repeats
  * it. Preconditions the caller owns: `id` is unique across the input (it is the
- * stable identity of this one occurrence), and `foldKey`, when present, is
- * non-empty (an empty key would group unrelated payloads and is treated as
- * ineligible).
+ * stable identity of this one occurrence); `foldKey`, when present, is non-empty
+ * (an empty key would group unrelated payloads and is treated as ineligible);
+ * and `foldKey` must be derived from the currently model-visible content, not
+ * the durable record, so the stub's "shown earlier" claim stays true even after
+ * another reducer (such as the tool-result pruner) has trimmed a copy.
  */
 export interface FoldableUnit {
   /** Stable identity of this occurrence; unique within the input. */

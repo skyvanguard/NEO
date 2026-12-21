@@ -20,14 +20,15 @@ export function codePointLength(text: string): number {
 }
 
 /**
- * Normalize a label for a single-line stub: collapse every whitespace run
- * (newlines included, so a label cannot break the stub onto another line or
- * smuggle stray text) to one space, trim, and truncate to {@link LABEL_MAX_CHARS}.
+ * Normalize a label for a single-line stub: collapse every run of whitespace
+ * or control characters (newlines and NUL included, so a label cannot break
+ * the stub onto another line or smuggle stray/terminal-hostile bytes) to one
+ * space, trim, and truncate to {@link LABEL_MAX_CHARS}.
  * @param label - raw label.
  * @returns the sanitized, bounded label.
  */
 export function sanitizeLabel(label: string): string {
-  const collapsed = label.replace(/\s+/g, ' ').trim()
+  const collapsed = label.replace(/[\s\p{Cc}]+/gu, ' ').trim()
   const points = Array.from(collapsed)
   if (points.length <= LABEL_MAX_CHARS) return collapsed
   return `${points.slice(0, LABEL_MAX_CHARS - 1).join('')}…`
