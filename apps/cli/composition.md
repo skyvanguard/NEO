@@ -80,6 +80,8 @@ flowchart LR
   cfg --> plugin_dsh_base_tool_fs_search
   plugin_dsh_base_agent_instructions["agent-instructions<br/>@neo/agent-instructions"]
   cfg --> plugin_dsh_base_agent_instructions
+  plugin_dsh_base_progress_updates["progress-updates<br/>@neo/progress-updates"]
+  cfg --> plugin_dsh_base_progress_updates
   plugin_dsh_base_skill["skill<br/>@neo/skill"]
   cfg --> plugin_dsh_base_skill
   plugin_dsh_base_skill_filesystem["skill-filesystem<br/>@neo/skill-filesystem"]
@@ -198,6 +200,7 @@ flowchart LR
 | `tool-fs` | `@neo/tool-fs` |
 | `tool-fs-search` | `@neo/tool-fs-search` |
 | `agent-instructions` | `@neo/agent-instructions` |
+| `progress-updates` | `@neo/progress-updates` |
 | `skill` | `@neo/skill` |
 | `skill-filesystem` | `@neo/skill-filesystem` |
 | `tool-skill` | `@neo/tool-skill` |

@@ -207,6 +207,9 @@
       config:
         maxBytes: 65536
 
+    - id: progress-updates
+      name: '@neo/progress-updates'
+
     - id: skill
       name: '@neo/skill'
 

@@ -112,7 +112,8 @@
     "@neo/web-fetch-http": "workspace:^",
     "@neo/web-search-searxng": "workspace:^",
     "@neo/workflow-worker-thread": "workspace:^",
-    "@neo/agent-instructions": "workspace:^"
+    "@neo/agent-instructions": "workspace:^",
+    "@neo/progress-updates": "workspace:^"
   },
   "peerDependencies": {
     "@neo/invariants": "workspace:^",
