@@ -1869,9 +1869,15 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     methods: [
       {
         signature: 'measure(session: Session, requestHeader?: EpochHeader): TokenMeasurement',
-        description: 'Measure current request pressure and surface through the durable tail.\n\nProvider usage is reused only when the latest successful call\'s canonical request envelope matches `requestHeader` and its total is no lower than that call\'s full heuristic anchor; otherwise the complete envelope and surface are heuristically repriced.\n\n`requestHeader` affects request pressure only; surface fields always describe the current session surface. Every call clones those positional nodes, so measurement is O(surface).',
+        description: 'Measure current request pressure and surface through the durable tail.\n\n`requestHeader` affects request pressure only; surface fields always describe the current session surface. Every call clones those positional nodes, so measurement is O(surface); use pressureTokens when only the scalar total is needed.',
         parameters: [{ name: 'session', description: 'session to replay through its current durable tail.' }, { name: 'requestHeader', description: 'optional effective request envelope replacing the latest logged header.' }],
         returns: 'a detached deeply immutable pressure and surface measurement.',
+      },
+      {
+        signature: 'pressureTokens(session: Session, requestHeader?: EpochHeader): number',
+        description: 'Scalar request-and-surface pressure without detaching the surface nodes.\n\nEquivalent to `measure(session, requestHeader).totalTokens` but skips the O(surface) clone and freeze, for hot gate checks — step-boundary pressure and the prune relief loop — that only compare the total.',
+        parameters: [{ name: 'session', description: 'session to replay through its current durable tail.' }, { name: 'requestHeader', description: 'optional effective request envelope replacing the latest logged header.' }],
+        returns: 'non-negative current request-and-response pressure in tokens.',
       },
       {
         signature: 'estimateMessage(message: Message): number',

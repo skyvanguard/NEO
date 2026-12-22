@@ -344,7 +344,6 @@ export class BasicCompactionEngine extends CompactionEngine {
     if (target === undefined) return null
     const policy = resolveTargetPolicy(this.config, target)
     const meter = this.ctx.tokenMeter
-    let measurement = meter.measure(agent.session)
     switch (trigger) {
       case 'context-overflow':
         break
@@ -361,12 +360,11 @@ export class BasicCompactionEngine extends CompactionEngine {
     const prune = this.ctx.get('toolResultPruner')
 
     if (trigger === 'context-overflow') {
-      if (prune !== undefined) {
-        prune.pruneSession(agent.session)
-        measurement = meter.measure(agent.session)
-      }
+      if (prune !== undefined) prune.pruneSession(agent.session)
       // The provider just refused this surface outright, so the replay must be
-      // bounded or the recovery call is rejected the same way.
+      // bounded or the recovery call is rejected the same way. Overflow bypasses
+      // the threshold, so the full measurement (with nodes) is needed here.
+      const measurement = meter.measure(agent.session)
       const range = selectCompactableRange(
         agent.session,
         measurement,
@@ -389,7 +387,8 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
     this.resolvedContextWindows.set(targetKey, context.contextWindow)
     const spec = resolveCompactSpec(policy, context.contextWindow)
-    if (measurement.totalTokens < spec.thresholdTokens) return null
+    // Scalar gate first: the common under-threshold path never clones the surface.
+    if (meter.pressureTokens(agent.session) < spec.thresholdTokens) return null
 
     // Once pressure qualifies, land the model-free pass before choosing a
     // summary range, then remeasure through the singleton replay fold. The
@@ -398,10 +397,12 @@ export class BasicCompactionEngine extends CompactionEngine {
     // from that node on for no pressure gain.
     if (prune !== undefined) {
       prune.pruneSession(agent.session, {
-        relieved: () => meter.measure(agent.session).totalTokens < spec.thresholdTokens,
+        relieved: () => meter.pressureTokens(agent.session) < spec.thresholdTokens,
       })
-      measurement = meter.measure(agent.session)
     }
+    // Materialize the full measurement (with nodes) only now that compaction is
+    // actually going to run; its nodes drive summary-range selection below.
+    let measurement = meter.measure(agent.session)
     if (measurement.totalTokens < spec.thresholdTokens) return null
 
     const regionCeiling = summarizationRegionBudget(spec.contextWindow, spec.maxTokens)

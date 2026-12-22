@@ -10,9 +10,10 @@ The estimator has no settings. It intentionally uses one fixed heuristic: four c
 
 ## Measurement contract
 
-`ctx.tokenMeter` directly exposes two operations:
+`ctx.tokenMeter` directly exposes three operations:
 
 - `measure(session, requestHeader?)` returns request pressure and the current priced surface at one consumed-log revision.
+- `pressureTokens(session, requestHeader?)` returns only the scalar `measure().totalTokens` without detaching the surface nodes, for hot gate checks (step-boundary pressure, the prune-relief loop) that compare the total alone.
 - `estimateMessage(message)` prices one message with the fixed heuristic.
 
 `measure()` synchronizes once and returns one detached, deeply immutable snapshot. `totalTokens` is request-and-response pressure, while `surfaceTokens` is the surface-only heuristic total and equals the sum of `nodes[].tokens`. A `requestHeader` override affects pressure fields only; the surface fields still describe the current session. Every call clones the positional nodes, so measurement is O(surface).
@@ -39,7 +40,7 @@ All three units use the standard projection baseline, live frame, higher-seq-win
 
 The occupancy fields are independent last-wins records and are **not** one atomic observation of a single request. Switching models pairs the fresh capacity with the previous route's sample until the next request reports usage, and `pressureTokens` describes the last request rather than the surface as it stands right now — `projectedTokens` carries that sample forward over the surface's movement, but its anchor is still the older request.
 
-This is deliberate. An occupancy percentage is a user-facing reference figure, not a billing record or a gating input — nothing in the harness makes decisions from it, and compaction reads `measure()` instead. A UI computes occupancy by dividing measured pressure by the separately resolved capacity for the selected model.
+This is deliberate. An occupancy percentage is a user-facing reference figure, not a billing record or a gating input — nothing in the harness makes decisions from it, and compaction reads `measure()` (and its scalar `pressureTokens()` for threshold gates) instead. A UI computes occupancy by dividing measured pressure by the separately resolved capacity for the selected model.
 
 The [Agent Note](../../../.agents/notes/implemented/architecture/2026-07-29-projected-token-usage-and-request-context.md) records the rejected atomic-pair comparison. Consumers that need an exact same-boundary figure should call `measure()` at their own request boundary rather than read this projection.
 

@@ -66,10 +66,10 @@ type JsonWalkTask =
   | { kind: 'visit'; value: unknown; destination?: SnapshotDestination }
   | { kind: 'array-item'; source: unknown[]; index: number; target?: JsonValue[] }
   | { kind: 'object-property'; source: Record<string, unknown>; key: string; target?: { [key: string]: JsonValue } }
-  | { kind: 'leave'; source: object }
+  | { kind: 'leave'; source: object; freezeTarget?: object }
 
-/** Validate lossless JSON iteratively, optionally materializing a detached snapshot. */
-function walkJsonValue(value: unknown, detach: boolean): JsonValue | true | undefined {
+/** Validate lossless JSON iteratively, optionally materializing a detached (optionally frozen) snapshot. */
+function walkJsonValue(value: unknown, detach: boolean, freeze: boolean): JsonValue | true | undefined {
   const ancestors = new Set<object>()
   let root: JsonValue | undefined
   const assign = (destination: SnapshotDestination | undefined, item: JsonValue): void => {
@@ -96,6 +96,10 @@ function walkJsonValue(value: unknown, detach: boolean): JsonValue | true | unde
   for (let task = tasks.pop(); task !== undefined; task = tasks.pop()) {
     if (task.kind === 'leave') {
       ancestors.delete(task.source)
+      // Children are assigned before their container's leave (LIFO), so the
+      // container is fully materialized here: freezing it yields a deeply
+      // frozen snapshot in the same single pass, with no second walk.
+      if (task.freezeTarget !== undefined) Object.freeze(task.freezeTarget)
       continue
     }
     if (task.kind === 'array-item') {
@@ -140,7 +144,7 @@ function walkJsonValue(value: unknown, detach: boolean): JsonValue | true | unde
       const target = detach ? [] as JsonValue[] : undefined
       if (target !== undefined) assign(task.destination, target)
       ancestors.add(current)
-      tasks.push({ kind: 'leave', source: current })
+      tasks.push({ kind: 'leave', source: current, ...(freeze && target !== undefined ? { freezeTarget: target } : {}) })
       for (let index = length - 1; index >= 0; index--) {
         tasks.push({ kind: 'array-item', source: current, index, ...(target === undefined ? {} : { target }) })
       }
@@ -153,7 +157,7 @@ function walkJsonValue(value: unknown, detach: boolean): JsonValue | true | unde
     const target = detach ? {} as { [key: string]: JsonValue } : undefined
     if (target !== undefined) assign(task.destination, target)
     ancestors.add(current)
-    tasks.push({ kind: 'leave', source: current })
+    tasks.push({ kind: 'leave', source: current, ...(freeze && target !== undefined ? { freezeTarget: target } : {}) })
     for (let index = keys.length - 1; index >= 0; index--) {
       const key = keys[index]
       /* v8 ignore next -- the loop is bounded by the captured key count. */
@@ -167,10 +171,12 @@ function walkJsonValue(value: unknown, detach: boolean): JsonValue | true | unde
 /**
  * Validate and detach lossless JSON in one read per property.
  * @param value - candidate value to validate and detach.
+ * @param freeze - when true, deep-freeze the detached snapshot in the same
+ *   pass (like `deepFreeze(snapshotJsonValue(value))` without a second walk).
  * @returns the detached snapshot, or `undefined` when the value is not losslessly JSON-serializable.
  */
-export function snapshotJsonValue<T>(value: T): T | undefined {
-  return walkJsonValue(value, true) as T | undefined
+export function snapshotJsonValue<T>(value: T, freeze = false): T | undefined {
+  return walkJsonValue(value, true, freeze) as T | undefined
 }
 
 /**
@@ -179,7 +185,7 @@ export function snapshotJsonValue<T>(value: T): T | undefined {
  * @returns whether the value survives a JSON round trip without loss.
  */
 export function isJsonValue(value: unknown): boolean {
-  return walkJsonValue(value, false) === true
+  return walkJsonValue(value, false, false) === true
 }
 
 /**

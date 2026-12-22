@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertNever, deepEqualJson } from '../src/index.ts'
+import { assertNever, deepEqualJson, snapshotJsonValue } from '../src/index.ts'
 
 describe('assertNever', () => {
   it('throws with the JSON rendering of the escaped value', () => {
@@ -67,5 +67,35 @@ describe('deepEqualJson', () => {
     expect(deepEqualJson({ a: 1, b: 2 }, { a: 1 })).toBe(false)
     expect(deepEqualJson({ a: 1 }, { b: 1 })).toBe(false)
     expect(deepEqualJson({ a: { b: 1 } }, { a: { b: 2 } })).toBe(false)
+  })
+})
+
+describe('snapshotJsonValue', () => {
+  it('detaches without freezing by default', () => {
+    const source = { a: 1, nested: { b: [2, 3] } }
+    const snapshot = snapshotJsonValue(source)
+    expect(snapshot).toEqual(source)
+    expect(snapshot).not.toBe(source)
+    expect(Object.isFrozen(snapshot)).toBe(false)
+    expect(Object.isFrozen(snapshot?.nested)).toBe(false)
+  })
+
+  it('deep-freezes the detached snapshot in one pass when asked', () => {
+    const source = { a: 1, nested: { b: [2, 3] }, list: [{ c: 4 }] }
+    const snapshot = snapshotJsonValue(source, true)
+    expect(snapshot).toEqual(source)
+    expect(snapshot).not.toBe(source)
+    expect(Object.isFrozen(snapshot)).toBe(true)
+    expect(Object.isFrozen(snapshot?.nested)).toBe(true)
+    expect(Object.isFrozen(snapshot?.nested.b)).toBe(true)
+    expect(Object.isFrozen(snapshot?.list)).toBe(true)
+    expect(Object.isFrozen(snapshot?.list[0])).toBe(true)
+    // The source graph is left untouched.
+    expect(Object.isFrozen(source)).toBe(false)
+    expect(() => { snapshot!.nested.b.push(9) }).toThrow(TypeError)
+  })
+
+  it('returns undefined for non-JSON input regardless of freeze', () => {
+    expect(snapshotJsonValue((() => 1) as unknown as number, true)).toBeUndefined()
   })
 })

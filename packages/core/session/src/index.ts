@@ -623,12 +623,20 @@ export class Session {
       ...surfaceOpts?.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: surfaceOpts.sourceEventSeqs },
       ...surfaceOpts?.surfaceOp === undefined ? {} : { surfaceOp: surfaceOpts.surfaceOp },
     }
-    const dataSnapshot = snapshotJsonValue(data)
+    const dataSnapshot = snapshotJsonValue(data, true)
     if (dataSnapshot === undefined) {
       throw new Error(`session event "${type}" carries non-JSON-serializable data`)
     }
     assertSupportedRequestHeader(type, dataSnapshot, `session event "${type}"`)
-    const surfaceMetadataSnapshot = snapshotJsonValue(surfaceMetadata)
+    // Surface metadata is empty for the vast majority of events — every
+    // assistant/chunk among them — so snapshot it only when a surface op or
+    // source seqs are actually present; the empty record adds no properties to
+    // the spread below and never needs its own deep walk.
+    // Derive the flag from the already-built record, not a second read of the
+    // intent getters, so a stateful getter cannot smuggle an unsnapshotted
+    // value into the log between the two reads.
+    const hasSurfaceMetadata = Object.keys(surfaceMetadata).length > 0
+    const surfaceMetadataSnapshot = hasSurfaceMetadata ? snapshotJsonValue(surfaceMetadata, true) : surfaceMetadata
     if (surfaceMetadataSnapshot === undefined) {
       throw new Error(`session event "${type}" carries non-JSON-serializable surface metadata`)
     }
@@ -636,13 +644,16 @@ export class Session {
     if (entry?.appending) {
       throw new Error('session append cannot reenter while another append is being published')
     }
-    const event = deepFreeze({
+    // Both snapshots above are already deeply frozen in their own single pass,
+    // and the remaining fields are immutable primitives, so a shallow freeze of
+    // the wrapper yields a deeply immutable event without a third deep walk.
+    const event = Object.freeze({
       type,
       seq: this.log.length,
       time: Date.now(),
       data: dataSnapshot,
       ...(surfaceMetadataSnapshot as { surfaceOp?: unknown; sourceEventSeqs?: unknown }),
-    } as unknown as SessionEvent<T>)
+    }) as unknown as SessionEvent<T>
     this.surfaceManager.validateNext(event as SessionEvent)
 
     if (entry !== undefined) entry.appending = true

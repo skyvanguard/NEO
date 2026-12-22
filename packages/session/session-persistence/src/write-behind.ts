@@ -65,14 +65,19 @@ export class SessionWriteBehind {
   }
 
   /**
-   * Copy one event into the persistence-owned queue and start a fixed deadline
-   * when the automatic path is idle.
-   * @param event - frozen live event to retain independently of its producer.
+   * Queue one event for persistence and start a fixed deadline when the
+   * automatic path is idle. A deeply frozen, append-only live event is retained
+   * by reference; any other event is defensively deep-copied.
+   * @param event - frozen live event to retain, or any event to copy.
    */
   enqueue(event: SessionEvent): void {
     if (this._suspended) return
     const wasEmpty = this.pending.length === 0
-    this.pending.push(structuredClone(event))
+    // Live events arrive deeply frozen from Session.append and the log is
+    // append-only, so a frozen event never mutates under us: retaining the
+    // reference is safe and skips a deep clone on every event (every chunk and
+    // every large tool result). A non-frozen event still gets a defensive copy.
+    this.pending.push(Object.isFrozen(event) ? event : structuredClone(event))
     if (this.barrier !== undefined) return
     if (this.automaticPaused) {
       this.automaticPaused = false

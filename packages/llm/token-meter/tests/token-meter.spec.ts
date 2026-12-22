@@ -734,3 +734,35 @@ describe('malformed replay and listener lifecycle', () => {
     await secondFiber.dispose()
   })
 })
+
+describe('pressureTokens scalar accessor', () => {
+  it('matches measure().totalTokens across empty, estimated, and usage baselines', () => {
+    const service = meter()
+
+    // 'none' baseline: an empty session prices to zero either way.
+    const empty = Session.create(SessionId('pressure-empty'))
+    expect(service.pressureTokens(empty)).toBe(service.measure(empty).totalTokens)
+    expect(service.pressureTokens(empty)).toBe(0)
+
+    // 'estimated' baseline: a header plus surface with no provider usage.
+    const estimated = Session.create(SessionId('pressure-estimated'))
+    appendHeader(estimated, header('neo-default-model', { system: 'system context' }))
+    estimated.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'hello world' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    expect(service.pressureTokens(estimated)).toBe(service.measure(estimated).totalTokens)
+    expect(service.pressureTokens(estimated)).toBeGreaterThan(0)
+
+    // 'usage' anchor: a successful call reuses provider usage.
+    const anchored = Session.create(SessionId('pressure-usage'))
+    appendSuccessfulCall(anchored, header('neo-default-model'), {
+      usage: { inputTokens: 20, cacheReadTokens: 3, cacheWriteTokens: 4, outputTokens: 7 },
+    })
+    expect(service.pressureTokens(anchored)).toBe(service.measure(anchored).totalTokens)
+
+    // A requestHeader override reprices identically through both paths.
+    expect(service.pressureTokens(anchored, header('different-model')))
+      .toBe(service.measure(anchored, header('different-model')).totalTokens)
+  })
+})

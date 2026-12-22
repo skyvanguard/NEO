@@ -98,16 +98,43 @@ export class TokenMeter extends Service {
   }
 
   /**
-   * Measure current request pressure and surface through the durable tail.
+   * Price current request-and-surface pressure from a synced replay state.
    *
    * Provider usage is reused only when the latest successful call's canonical
    * request envelope matches `requestHeader` and its total is no lower than
    * that call's full heuristic anchor; otherwise the complete envelope and
    * surface are heuristically repriced.
+   * @param state - synced replay state for the measured session.
+   * @param requestHeader - optional effective request envelope replacing the latest logged header.
+   * @returns the pricing baseline and the signed surface delta against it.
+   */
+  private _priceRequest(
+    state: ReplayState,
+    requestHeader: EpochHeader | undefined,
+  ): { baseline: TokenMeasurementBaseline; surfaceDeltaTokens: number } {
+    const header = requestHeader === undefined
+      ? state.header
+      : canonicalHeader(requestHeader)
+    const anchor = state.anchor
+    if (anchor !== undefined && optionalHeaderEquals(anchor.header, header)) {
+      return { baseline: anchor.baseline, surfaceDeltaTokens: state.surfaceTokens - anchor.surfaceTokens }
+    }
+    if (header === undefined && state.surfaceTokens === 0) {
+      return { baseline: { kind: 'none', tokens: 0 }, surfaceDeltaTokens: 0 }
+    }
+    return {
+      baseline: { kind: 'estimated', tokens: estimateHeader(header) + state.surfaceTokens },
+      surfaceDeltaTokens: 0,
+    }
+  }
+
+  /**
+   * Measure current request pressure and surface through the durable tail.
    *
    * `requestHeader` affects request pressure only; surface fields always
    * describe the current session surface. Every call clones those positional
-   * nodes, so measurement is O(surface).
+   * nodes, so measurement is O(surface); use {@link pressureTokens} when only
+   * the scalar total is needed.
    *
    * @param session - session to replay through its current durable tail.
    * @param requestHeader - optional effective request envelope replacing the latest logged header.
@@ -115,27 +142,7 @@ export class TokenMeter extends Service {
    */
   measure(session: Session, requestHeader?: EpochHeader): TokenMeasurement {
     const state = this._sync(session)
-    const header = requestHeader === undefined
-      ? state.header
-      : canonicalHeader(requestHeader)
-    const anchor = state.anchor
-
-    let baseline: TokenMeasurementBaseline
-    let surfaceDeltaTokens: number
-    if (anchor !== undefined && optionalHeaderEquals(anchor.header, header)) {
-      baseline = anchor.baseline
-      surfaceDeltaTokens = state.surfaceTokens - anchor.surfaceTokens
-    } else if (header === undefined && state.surfaceTokens === 0) {
-      baseline = { kind: 'none', tokens: 0 }
-      surfaceDeltaTokens = 0
-    } else {
-      baseline = {
-        kind: 'estimated',
-        tokens: estimateHeader(header) + state.surfaceTokens,
-      }
-      surfaceDeltaTokens = 0
-    }
-
+    const { baseline, surfaceDeltaTokens } = this._priceRequest(state, requestHeader)
     return deepFreeze(structuredClone({
       logRevision: state.consumedEvents,
       baseline,
@@ -144,6 +151,22 @@ export class TokenMeter extends Service {
       surfaceTokens: state.surfaceTokens,
       nodes: state.surface,
     }))
+  }
+
+  /**
+   * Scalar request-and-surface pressure without detaching the surface nodes.
+   *
+   * Equivalent to `measure(session, requestHeader).totalTokens` but skips the
+   * O(surface) clone and freeze, for hot gate checks — step-boundary pressure
+   * and the prune relief loop — that only compare the total.
+   * @param session - session to replay through its current durable tail.
+   * @param requestHeader - optional effective request envelope replacing the latest logged header.
+   * @returns non-negative current request-and-response pressure in tokens.
+   */
+  pressureTokens(session: Session, requestHeader?: EpochHeader): number {
+    const state = this._sync(session)
+    const { baseline, surfaceDeltaTokens } = this._priceRequest(state, requestHeader)
+    return Math.max(0, baseline.tokens + surfaceDeltaTokens)
   }
 
   /**
