@@ -33,6 +33,25 @@ export interface CompactionPolicyConfig {
    * unchanged. Set per deployment or per exact model via `modelPolicies`.
    */
   checkpointGuidance?: string
+  /**
+   * Fraction of the context window a pressure-driven tool-result pruning pass
+   * must leave free below the threshold. A pass that would leave less is not
+   * run and the surface is summarized as it stands, because every replacement
+   * makes the provider re-read the request from the rewritten node on. `0`
+   * accepts any pass that clears the threshold; a ratio at or above
+   * `thresholdRatio` never prunes ahead of a summary. The pass still runs
+   * when no summary lands and it alone clears the threshold, and
+   * context-overflow recovery always prunes. Defaults to `0.1`.
+   */
+  pruneHeadroomRatio?: number
+  /**
+   * Replay the retained tail after the summarized head span, so the
+   * summarization request extends everything the provider last read and a
+   * provider prefix cache serves all of it. Applied only when the routed
+   * conversation model writes the summary and that request and its output cap
+   * fit the context window. Defaults to `true`.
+   */
+  replayRetainedTail?: boolean
 }
 
 /** Exact provider/model override merged over the default compaction policy. */
@@ -65,6 +84,8 @@ interface ResolvedPolicyFields {
   readonly compactionRetries: number
   readonly maxOverflowRetries: number
   readonly checkpointGuidance: string
+  readonly pruneHeadroomRatio: number
+  readonly replayRetainedTail: boolean
 }
 
 /** Validated immutable config whose target-specific defaults remain unresolved. */
@@ -83,4 +104,6 @@ export type ResolvedCompactSpec = Omit<ResolvedTargetPolicy, 'retainRatio' | 're
   readonly contextWindow: number
   readonly thresholdTokens: number
   readonly retainTokens: number
+  /** Room below the threshold a pressure-driven pruning pass must restore. */
+  readonly pruneHeadroomTokens: number
 }

@@ -29,11 +29,12 @@ import {
   inspectCompactionEntryState,
   selectCompactableRange,
 } from './region.ts'
-import { summarizeWithLlm } from './summarizer.ts'
+import { compactionInstructionMessage, summarizeWithLlm } from './summarizer.ts'
 import type { SummarizationInput, SummaryResult } from './summarizer.ts'
 import type {
   BasicCompactionConfig,
   ModelCompactPolicyConfig,
+  ResolvedCompactSpec,
   ResolvedConfig,
 } from './types.ts'
 
@@ -106,6 +107,8 @@ const maxTokensSchema = z.number().step(1).min(1)
 const compactionRetriesSchema = z.number().step(1).min(0)
 const maxOverflowRetriesSchema = z.number().step(1).min(0)
 const checkpointGuidanceSchema = z.string()
+const pruneHeadroomRatioSchema = z.number()
+const replayRetainedTailSchema = z.boolean()
 
 const modelPolicy: z<ModelCompactPolicyConfig> = z.object({
   provider: z.string().required(),
@@ -119,6 +122,8 @@ const modelPolicy: z<ModelCompactPolicyConfig> = z.object({
   compactionRetries: compactionRetriesSchema,
   maxOverflowRetries: maxOverflowRetriesSchema,
   checkpointGuidance: checkpointGuidanceSchema,
+  pruneHeadroomRatio: pruneHeadroomRatioSchema,
+  replayRetainedTail: replayRetainedTailSchema,
 })
 
 /**
@@ -142,6 +147,8 @@ export class BasicCompactionEngine extends CompactionEngine {
     compactionRetries: compactionRetriesSchema,
     maxOverflowRetries: maxOverflowRetriesSchema,
     checkpointGuidance: checkpointGuidanceSchema,
+    pruneHeadroomRatio: pruneHeadroomRatioSchema,
+    replayRetainedTail: replayRetainedTailSchema,
     modelPolicies: z.array(modelPolicy),
     auto: z.boolean(),
   })
@@ -388,17 +395,20 @@ export class BasicCompactionEngine extends CompactionEngine {
     this.resolvedContextWindows.set(targetKey, context.contextWindow)
     const spec = resolveCompactSpec(policy, context.contextWindow)
     // Scalar gate first: the common under-threshold path never clones the surface.
-    if (meter.pressureTokens(agent.session) < spec.thresholdTokens) return null
+    const pressure = meter.pressureTokens(agent.session)
+    if (pressure < spec.thresholdTokens) return null
 
-    // Once pressure qualifies, land the model-free pass before choosing a
-    // summary range, then remeasure through the singleton replay fold. The
-    // pass stops as soon as the remeasured surface is back under the
-    // threshold: every extra replacement breaks the cached request prefix
-    // from that node on for no pressure gain.
+    // A replacement makes the provider re-read the request from the rewritten
+    // node on, and the oldest over-budget result sets that cost for the whole
+    // pass. So the model-free pass runs complete or not at all: only when it
+    // alone restores the configured room below the threshold. Otherwise the
+    // surface is summarized as it stands, which keeps the summarization
+    // request aligned with the provider's prefix cache.
     if (prune !== undefined) {
-      prune.pruneSession(agent.session, {
-        relieved: () => meter.pressureTokens(agent.session) < spec.thresholdTokens,
-      })
+      const relief = prune.previewSession(agent.session).tokensRemoved
+      if (relief > 0 && pressure - relief < spec.thresholdTokens - spec.pruneHeadroomTokens) {
+        prune.pruneSession(agent.session)
+      }
     }
     // Materialize the full measurement (with nodes) only now that compaction is
     // actually going to run; its nodes drive summary-range selection below.
@@ -416,13 +426,38 @@ export class BasicCompactionEngine extends CompactionEngine {
       )
       if (range === null) {
         /* v8 ignore else -- concrete replacement preserves a compactable checkpoint; subclass hooks cannot mutate it. */
-        if (result === null) return null
+        if (result === null) {
+          // Nothing can be summarized, so the model-free pass is the only
+          // reduction left, whatever room it restores.
+          if (prune !== undefined) prune.pruneSession(agent.session)
+          return null
+        }
         /* v8 ignore next -- paired with the defensive post-success branch above. */
         break
       }
-      result = await this.compactAutomaticRegion(range.start, range.end, agent, signal)
+      // Only the first request can extend what the provider last read: a
+      // later attempt follows a checkpoint that already rewrote the head.
+      const tailReplayBudget = attempt === 0 ? this.tailReplayBudget(spec) : undefined
+      try {
+        result = await this.compactAutomaticRegion(range.start, range.end, agent, signal, tailReplayBudget)
+      } catch (error: unknown) {
+        // No checkpoint landed on the unpruned surface. The model-free pass
+        // is the reduction left for this step when it alone clears the threshold.
+        if (result === null && prune !== undefined && !signal.aborted) {
+          const relief = prune.previewSession(agent.session).tokensRemoved
+          if (meter.pressureTokens(agent.session) - relief < spec.thresholdTokens) prune.pruneSession(agent.session)
+        }
+        throw error
+      }
       measurement = meter.measure(agent.session)
       if (measurement.totalTokens < spec.thresholdTokens) return result
+      // The checkpoint just replaced the head of the request, so the provider
+      // re-reads everything after it anyway: pruning the retained surface now
+      // adds no re-read of its own, and is tried before another summary.
+      if (prune !== undefined && prune.pruneSession(agent.session).pruned.length > 0) {
+        measurement = meter.measure(agent.session)
+        if (measurement.totalTokens < spec.thresholdTokens) return result
+      }
     }
 
     throw new Error(
@@ -439,6 +474,7 @@ export class BasicCompactionEngine extends CompactionEngine {
    * @param end - inclusive last surface-node seq of the selected span.
    * @param agent - owner of the target session, used by the summarizer.
    * @param signal - live turn cancellation signal forwarded to summarization.
+   * @param tailReplayBudget - largest priced request that also replays the retained surface; absent replays the span alone.
    * @returns the successful durable compaction result over the summarized span.
    */
   private compactAutomaticRegion(
@@ -446,6 +482,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     end: number,
     agent: Agent,
     signal: AbortSignal,
+    tailReplayBudget?: number,
   ): Promise<CompactionResult> {
     return compactSurfaceRegion(
       this.regionDependencies(),
@@ -453,9 +490,31 @@ export class BasicCompactionEngine extends CompactionEngine {
       start,
       end,
       agent,
-      { owner: 'current-turn', stability: 'whole-surface', allowSmallerPrefix: true },
+      {
+        owner: 'current-turn',
+        stability: 'whole-surface',
+        allowSmallerPrefix: true,
+        ...tailReplayBudget === undefined ? {} : { tailReplayBudget },
+      },
       signal,
     )
+  }
+
+  /**
+   * Largest priced request whose summarization call can replay the retained
+   * tail as well: the context window less the checkpoint's output cap and the
+   * instruction appended after the replay. A summary routed to another
+   * provider/model shares no cache with the conversation, so the tail would
+   * only add input there.
+   * @param spec - the routed model's resolved compaction budgets.
+   * @returns the budget, or `undefined` when the span is replayed alone.
+   */
+  private tailReplayBudget(spec: ResolvedCompactSpec): number | undefined {
+    const summarizedElsewhere = spec.summarizationProvider.length > 0
+      && (spec.summarizationProvider !== spec.target.provider || spec.summarizationModel !== spec.target.model)
+    if (!spec.replayRetainedTail || summarizedElsewhere) return undefined
+    const instruction = compactionInstructionMessage(spec.checkpointGuidance, 1)
+    return spec.contextWindow - spec.maxTokens - this.ctx.tokenMeter.estimateMessage(instruction)
   }
 
   /**

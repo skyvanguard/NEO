@@ -1910,6 +1910,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'pruned content, or `null` when the text is within the service budget.',
       },
       {
+        signature: 'previewSession(session: Session, options: Pick<PruneOptions, \'ageMask\'> = {}): PrunePreview',
+        description: 'Size what pruneSession would remove from the current surface without appending anything, so a caller can decide whether a pass is worth the cached request prefix it breaks. The token figure is the amount by which the injected token meter\'s request pressure drops after the pass.',
+        parameters: [{ name: 'session', description: 'session whose current surface is read.' }, { name: 'options', description: 'the `ageMask` the pass would run with, if any.' }],
+        returns: 'the number of replacements and their character and token savings.',
+      },
+      {
         signature: 'pruneSession(session: Session, options: PruneOptions = {}): PruneResult',
         description: 'Prune every over-budget tool result from one stable current-surface snapshot. Each replacement preserves the complete event data except for `content`, cites the shadowed node so replay can recover the replacement input, and is immediately preceded by a `compaction/prune` shadow-price event pricing the shadowed node through the injected token meter, so pure consumers can subtract it without per-node state.',
         parameters: [{ name: 'session', description: 'session whose current surface is rewritten.' }, { name: 'options', description: 'optional `relieved` check consulted after each landed replacement; the pass stops at the first `true`.' }],
@@ -3633,6 +3639,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PruneOptions',
     declaration: 'export interface PruneOptions {\n    readonly relieved?: () => boolean;\n    readonly ageMask?: AgeMaskPolicy;\n}',
+  },
+  {
+    name: 'PrunePreview',
+    declaration: 'export interface PrunePreview {\n    readonly replacements: number;\n    readonly charsRemoved: number;\n    readonly tokensRemoved: number;\n}',
   },
   {
     name: 'PruneResult',

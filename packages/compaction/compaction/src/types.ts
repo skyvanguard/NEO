@@ -37,6 +37,13 @@ declare module '@neo/session/types' {
       shadowedRange: { start: number; end: number }
       shadowedSeqs: number[]
       shadowedTokenCount: number
+      /**
+       * Surface nodes after the shadowed range, in order, that the
+       * summarization request also carried so it extended everything the
+       * provider last read; they stay on the surface. Absent when the
+       * request carried the shadowed range alone.
+       */
+      retainedSeqs?: number[]
       /** The provider route that wrote the summary. */
       provider: string
       /**

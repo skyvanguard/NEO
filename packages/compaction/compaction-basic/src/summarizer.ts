@@ -83,15 +83,36 @@ const COMPACTION_INSTRUCTION = [
  * preservation rule so, e.g., a pentest deployment keeps target hosts,
  * services, credentials, confirmed findings, and flags across compaction
  * without the generic coding template having to carry those sections.
+ * When the request also replays messages that stay in the conversation, a
+ * closing note says so: the checkpoint still covers the whole conversation,
+ * without transcribing what the resumed model will read verbatim anyway.
  * @param guidance - deployment-configured domain guidance; blank yields the base instruction.
+ * @param retainedMessages - replayed messages that remain after the checkpoint; `0` omits the note.
  * @returns the instruction text delivered as the final user message.
  */
-export function compactionInstruction(guidance: string): string {
+export function compactionInstruction(guidance: string, retainedMessages = 0): string {
   const trimmed = guidance.trim()
-  if (trimmed.length === 0) return COMPACTION_INSTRUCTION
-  return `${COMPACTION_INSTRUCTION}\n\n`
-    + 'Domain-specific preservation — in addition to every section above, fold the following facts into whichever sections fit best, keep them verbatim where exactness matters, and never drop them when merging a prior checkpoint:\n'
-    + trimmed
+  const domain = trimmed.length === 0
+    ? ''
+    : '\n\nDomain-specific preservation — in addition to every section above, fold the following facts into whichever sections fit best, keep them verbatim where exactness matters, and never drop them when merging a prior checkpoint:\n'
+      + trimmed
+  const retained = retainedMessages === 0
+    ? ''
+    : `\n\nThe most recent messages above (${retainedMessages} in total) stay in the conversation verbatim, right after this checkpoint. Still fill in every section so the checkpoint is complete on its own, but do not copy long excerpts (code, file contents, command output) from those retained messages.`
+  return `${COMPACTION_INSTRUCTION}${domain}${retained}`
+}
+
+/**
+ * The instruction as the final user message of a summarization request.
+ * @param guidance - deployment-configured domain guidance.
+ * @param retainedMessages - replayed messages that remain after the checkpoint.
+ * @returns the user message appended after the replayed conversation.
+ */
+export function compactionInstructionMessage(guidance: string, retainedMessages = 0): Message {
+  return createUserMessage({
+    content: [{ type: 'text', text: compactionInstruction(guidance, retainedMessages) }],
+    source: { kind: 'plugin', plugin: 'dsh-compaction-basic' },
+  })
 }
 
 /** Appended inside the checkpoint when the token cap ended the summary early. */
@@ -115,6 +136,15 @@ export interface SummarizationInput {
   readonly tools?: readonly ToolSchema[]
   /** The shadowed region, in surface order, that precedes the compaction instruction. */
   readonly messages: readonly Message[]
+  /**
+   * The surface after the shadowed region, in order, which stays in the
+   * conversation. Replaying it between the region and the instruction makes
+   * the request extend everything the provider last read, so a provider that
+   * can only resume its prefix cache from the end of the previous request
+   * still serves all of it. A summarizer that sends it reports
+   * `retainedSent`. Absent when only the region is replayed.
+   */
+  readonly retained?: readonly Message[]
 }
 
 /** Safe summary content plus the exact auxiliary call envelope recorded with it. */
@@ -132,6 +162,12 @@ export type SummaryResult = {
   truncated?: boolean
   /** Provider-reported usage for this summarization request. */
   usage?: TokenUsage
+  /**
+   * The request carried `input.retained` after `input.messages`. Only then
+   * are the retained nodes logged with the summary, so a summarizer that
+   * condenses the region alone leaves this unset.
+   */
+  retainedSent?: true
 } & (
   | {
     /** Complete provider output before the text-only summary projection. */
@@ -183,12 +219,11 @@ export async function summarizeWithLlm(
   }
 
   const assembler = new BlockAssembler()
+  const retained = input.retained ?? []
   const messages: Message[] = [
     ...input.messages,
-    createUserMessage({
-      content: [{ type: 'text', text: compactionInstruction(config.checkpointGuidance) }],
-      source: { kind: 'plugin', plugin: 'dsh-compaction-basic' },
-    }),
+    ...retained,
+    compactionInstructionMessage(config.checkpointGuidance, retained.length),
   ]
   const options: GenerateOptions = {
     provider: target.provider,
@@ -224,6 +259,7 @@ export async function summarizeWithLlm(
     maxTokens: config.maxTokens,
     ...(truncated ? { truncated } : {}),
     ...(assembler.usage === undefined ? {} : { usage: assembler.usage }),
+    ...(retained.length === 0 ? {} : { retainedSent: true as const }),
   }
 }
 

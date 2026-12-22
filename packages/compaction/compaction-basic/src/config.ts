@@ -30,6 +30,9 @@ const DEFAULT_RETAIN_RATIO = 0.16
  */
 const DEFAULT_MAX_TOKENS = 32_768
 
+/** Default share of the context window a pressure-driven pruning pass must free below the threshold. */
+const DEFAULT_PRUNE_HEADROOM_RATIO = 0.1
+
 /** Fields shared by top-level defaults and exact-target overrides. */
 const POLICY_CONFIG_KEYS = [
   'thresholdRatio',
@@ -41,6 +44,8 @@ const POLICY_CONFIG_KEYS = [
   'compactionRetries',
   'maxOverflowRetries',
   'checkpointGuidance',
+  'pruneHeadroomRatio',
+  'replayRetainedTail',
 ] as const
 
 /** Complete public top-level configuration key set. */
@@ -101,6 +106,8 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     compactionRetries: config.compactionRetries ?? 1,
     maxOverflowRetries: config.maxOverflowRetries ?? 1,
     checkpointGuidance: config.checkpointGuidance ?? '',
+    pruneHeadroomRatio: config.pruneHeadroomRatio ?? DEFAULT_PRUNE_HEADROOM_RATIO,
+    replayRetainedTail: config.replayRetainedTail ?? true,
     modelPolicies,
     auto: config.auto ?? true,
   })
@@ -132,6 +139,8 @@ export function resolveTargetPolicy(
     compactionRetries: override?.compactionRetries ?? config.compactionRetries,
     maxOverflowRetries: override?.maxOverflowRetries ?? config.maxOverflowRetries,
     checkpointGuidance: override?.checkpointGuidance ?? config.checkpointGuidance,
+    pruneHeadroomRatio: override?.pruneHeadroomRatio ?? config.pruneHeadroomRatio,
+    replayRetainedTail: override?.replayRetainedTail ?? config.replayRetainedTail,
   })
 }
 
@@ -169,6 +178,9 @@ export function resolveCompactSpec(
     thresholdRatio: policy.thresholdRatio,
     thresholdTokens,
     retainTokens,
+    pruneHeadroomTokens: Math.floor(contextWindow * policy.pruneHeadroomRatio),
+    pruneHeadroomRatio: policy.pruneHeadroomRatio,
+    replayRetainedTail: policy.replayRetainedTail,
     summarizationProvider: policy.summarizationProvider,
     summarizationModel: policy.summarizationModel,
     maxTokens: policy.maxTokens,
@@ -262,6 +274,12 @@ function validatePolicy(
   if (config.checkpointGuidance !== undefined && typeof config.checkpointGuidance !== 'string') {
     throw new Error(`${name}.checkpointGuidance must be a string`)
   }
+  if (config.pruneHeadroomRatio !== undefined) {
+    assertUnitInterval(`${name}.pruneHeadroomRatio`, config.pruneHeadroomRatio)
+  }
+  if (config.replayRetainedTail !== undefined && typeof config.replayRetainedTail !== 'boolean') {
+    throw new Error(`${name}.replayRetainedTail must be a boolean`)
+  }
 
   validateSummarizationPair(config, name)
 }
@@ -315,6 +333,13 @@ function assertPositiveInteger(name: string, value: unknown): asserts value is n
 function assertNonNegativeInteger(name: string, value: unknown): asserts value is number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
     throw new Error(`${name} (${String(value)}) must be a non-negative integer`)
+  }
+}
+
+function assertUnitInterval(name: string, value: unknown): asserts value is number {
+  // The negated range also rejects NaN.
+  if (typeof value !== 'number' || !(value >= 0 && value <= 1)) {
+    throw new Error(`${name} (${String(value)}) must be a number in [0, 1]`)
   }
 }
 

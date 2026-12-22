@@ -43,6 +43,8 @@ interface PreparedCompaction extends SurfaceSelection {
   readonly measurement: TokenMeasurement
   readonly selectedNodes: TokenMeasurement['nodes']
   readonly shadowedTokenCount: number
+  /** Surface nodes after the selection that the input offers for replay; empty when it carries the selection alone. */
+  readonly retainedSeqs: readonly number[]
   readonly input: SummarizationInput
 }
 
@@ -64,6 +66,13 @@ interface CompactionTransactionOptions {
    * summary request exceeds the model context window; absent keeps the exact range.
    */
   readonly allowSmallerPrefix?: true
+  /**
+   * Largest priced request for which the summarization input also replays the
+   * surface after the span; absent replays the span alone. Only for a span
+   * that starts at the surface head, where the replay extends everything the
+   * provider last read.
+   */
+  readonly tailReplayBudget?: number
 }
 
 interface CompactionEntryState {
@@ -232,7 +241,7 @@ export async function compactSurfaceRegion(
   let stage: TransactionFailure['stage'] = 'summary'
 
   try {
-    const prepared = prepareCompaction(dependencies, session, selection)
+    const prepared = prepareCompaction(dependencies, session, selection, options.tailReplayBudget)
     const summarized = await summarizeCompaction(
       dependencies,
       session,
@@ -370,11 +379,35 @@ function validateSurfaceRegion(session: Session, start: number, end: number): Su
   return { start, end, startIdx, endIdx, shadowedSeqs: nodes.slice(startIdx, endIdx + 1) }
 }
 
-/** Snapshot pricing and replay input for a validated surface range. */
+/**
+ * The surface after a head span, when replaying it makes the summarization
+ * request the whole current conversation plus the instruction: the remainder
+ * must end with every tool call answered, and the whole priced request must
+ * stay within budget.
+ * @returns the retained surface seqs to replay, or none.
+ */
+function replayableTail(
+  session: Session,
+  selection: SurfaceSelection,
+  measurement: TokenMeasurement,
+  budget: number | undefined,
+): readonly number[] {
+  if (budget === undefined || measurement.totalTokens > budget) return []
+  const nodes = session.surface.nodes
+  // The validated selection lies on this surface, so it has a last node.
+  // oxlint-disable-next-line typescript/no-non-null-assertion
+  return toolPairingBalancedAfter(session, nodes.at(-1)!) ? nodes.slice(selection.endIdx + 1) : []
+}
+
+/**
+ * Snapshot pricing and replay input for a validated surface range.
+ * @param tailReplayBudget - largest priced request that also replays the surface after the range.
+ */
 function prepareCompaction(
   dependencies: RegionDependencies,
   session: Session,
   selection: SurfaceSelection,
+  tailReplayBudget?: number,
 ): PreparedCompaction {
   const measurement = dependencies.meter.measure(session)
   const selectedNodes = measurement.nodes.slice(selection.startIdx, selection.endIdx + 1)
@@ -382,12 +415,14 @@ function prepareCompaction(
     || selectedNodes.some((node, index) => node.seq !== selection.shadowedSeqs[index])) {
     throw new SurfaceChangedError('compaction: selected surface changed before summarization began')
   }
+  const retainedSeqs = replayableTail(session, selection, measurement, tailReplayBudget)
   return {
     ...selection,
     measurement,
     selectedNodes,
     shadowedTokenCount: selectedNodes.reduce((total, node) => total + node.tokens, 0),
-    input: buildSummarizationInput(session, selection.shadowedSeqs),
+    retainedSeqs,
+    input: buildSummarizationInput(session, selection.shadowedSeqs, retainedSeqs),
   }
 }
 
@@ -408,8 +443,9 @@ interface SummaryRetryPolicy {
 /**
  * Run the summarizer and frame its replacement checkpoint. When the policy
  * allows it, a summary request rejected for exceeding the context window is
- * retried over the first half of the span's tool-balanced units until it fits
- * or only one unit remains; the returned span is the one actually summarized.
+ * retried: first over the same span without the replayed retained surface,
+ * then over the first half of the span's tool-balanced units until it fits or
+ * only one unit remains; the returned span is the one actually summarized.
  */
 async function summarizeCompaction(
   dependencies: RegionDependencies,
@@ -428,7 +464,7 @@ async function summarizeCompaction(
     } catch (error: unknown) {
       if (!retry.allowSmallerPrefix || signal?.aborted === true || !isContextWindowOverflow(error)) throw error
       retry.assertStable(dependencies, session, prepared)
-      const smaller = smallerBalancedPrefix(session, prepared)
+      const smaller = prepared.retainedSeqs.length > 0 ? prepared : smallerBalancedPrefix(session, prepared)
       if (smaller === null) throw error
       prepared = prepareCompaction(dependencies, session, smaller)
     }
@@ -527,6 +563,7 @@ function commitCompactionBody(
     end,
     shadowedSeqs,
     shadowedTokenCount,
+    retainedSeqs,
     summary,
     provider,
     model,
@@ -547,6 +584,7 @@ function commitCompactionBody(
     shadowedRange: { start, end },
     shadowedSeqs: [...shadowedSeqs],
     shadowedTokenCount,
+    ...summarized.retainedSent === true ? { retainedSeqs: [...retainedSeqs] } : {},
     provider,
     model,
     ...maxTokens === undefined ? {} : { maxTokens },
@@ -579,30 +617,34 @@ function completeCompaction(
 }
 
 /**
- * Reconstruct the last routed request's cacheable prefix for the shadowed
- * region: its system prompt and tool schemas, then the region's own derived
- * messages in surface order. The summarizer appends only the compaction
- * instruction after this, so the call is a genuine prefix of the conversation
- * and reuses the provider's KV cache.
+ * Reconstruct the last routed request for the shadowed region: its system
+ * prompt and tool schemas, then the region's own derived messages in surface
+ * order, then the retained surface after it when that is replayed too. The
+ * summarizer appends only the compaction instruction after this. With the
+ * retained surface the call extends everything the provider last read;
+ * without it the call shares that prefix up to the end of the region.
  * @param session - session supplying the request header and per-node projection.
  * @param shadowedSeqs - the surface-node seqs, in order, being compacted.
- * @returns the replayed conversation prefix to condense.
+ * @param retainedSeqs - the surface-node seqs after them to replay, possibly none.
+ * @returns the replayed conversation to condense.
  */
 function buildSummarizationInput(
   session: Session,
   shadowedSeqs: readonly number[],
+  retainedSeqs: readonly number[],
 ): SummarizationInput {
   const header = session.requestHeader()
   const events = session.events
-  const regionMessages = shadowedSeqs
-    // shadowedSeqs are current surface seqs, so each is a valid log index.
+  const derive = (seqs: readonly number[]): Message[] => seqs
+    // Current surface seqs are valid log indexes.
     // oxlint-disable-next-line typescript/no-non-null-assertion
     .map(seq => session.deriveEventMessage(events[seq]!))
     .filter((message): message is Message => message !== null)
   return {
     ...header?.system === undefined ? {} : { system: header.system },
     ...header?.tools === undefined ? {} : { tools: header.tools },
-    messages: regionMessages,
+    messages: derive(shadowedSeqs),
+    ...retainedSeqs.length === 0 ? {} : { retained: derive(retainedSeqs) },
   }
 }
 
