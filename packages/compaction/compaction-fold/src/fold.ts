@@ -47,7 +47,7 @@ export function foldRepeated(
   const canonicalIdByKey = new Map<string, string>()
   let charsSaved = 0
   const foldedIds: string[] = []
-  const decided: FoldDecision[] = units.map(unit => {
+  const decided: FoldDecision[] = units.map((unit) => {
     if (!isEligible(unit, config.minChars)) return keep(unit.id)
 
     const canonicalId = canonicalIdByKey.get(unit.foldKey)
