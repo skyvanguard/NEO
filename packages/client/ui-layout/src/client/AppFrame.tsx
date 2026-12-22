@@ -2,7 +2,8 @@
  * Three-column shell frame, registered into the built-in 'root' slot (the web
  * shell renders only 'root'). Owns the grid tracks (sidebar | center |
  * details), the drag handles (pointer capture + rAF throttle), the concession
- * chain (columns.ts), and the child-slot render decisions: the sidebar slot
+ * chain (columns.ts), the floating sidebar a phone-width frame gets in place
+ * of a track, and the child-slot render decisions: the sidebar slot
  * renders HERE with live parameters from the concession solve, and the
  * session-aware occupants render in fixed column positions; strict entries
  * gate themselves on current-session availability while session-maybe
@@ -13,7 +14,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { PropsRenderSlots, PropsRuntime, PropsStore } from '@neo/client-ui-slots'
-import { computeColumns, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT } from './columns.ts'
+import { computeColumns, floatingSidebarWidth, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_DEFAULT } from './columns.ts'
 import type { createLayoutStore } from './stores.ts'
 import css from './AppFrame.module.css'
 
@@ -95,6 +96,7 @@ export function AppFrame({
     const current = s.current
     return current !== undefined && s.byId[current]?.blank === false ? current : undefined
   })
+  const currentSession = useSessions(s => s.current)
   const frameRef = useRef<HTMLDivElement | null>(null)
   const [viewport, setViewport] = useState(() => window.innerWidth)
 
@@ -136,12 +138,41 @@ export function AppFrame({
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE
   useEffect(() => { actions.setNarrow(narrow) }, [actions, narrow])
   const sidebarCollapsed = narrow ? !panels.narrowExpanded : panels.sidebar === 0
-  const sidebarPreference = sidebarCollapsed
-    ? 0
-    : panels.sidebar === 0 ? SIDEBAR_DEFAULT : panels.sidebar
-  const cols = computeColumns(viewport, sidebarPreference, detailsSession === undefined ? 0 : panels.details)
+  const expandedPreference = panels.sidebar === 0 ? SIDEBAR_DEFAULT : panels.sidebar
+  // A frame too narrow to seat the sidebar beside a usable center floats it
+  // instead: the track stays at the rail (the center never moves) and the
+  // column itself widens over the conversation. Floating is a property of
+  // the frame width alone — not of the open state, so the column's width can
+  // ease both ways, and not of the drag preference, so a drag cannot change
+  // the mode under its own pointer.
+  const floatingWidth = narrow ? floatingSidebarWidth(viewport, expandedPreference) : undefined
+  const sidebarFloating = floatingWidth !== undefined
+  const sidebarOverCenter = sidebarFloating && !sidebarCollapsed
+  const cols = computeColumns(
+    viewport,
+    sidebarCollapsed || sidebarFloating ? 0 : expandedPreference,
+    detailsSession === undefined ? 0 : panels.details,
+  )
+  const sidebarWidth = sidebarOverCenter ? floatingWidth : cols.sidebar
   const colsRef = useRef(cols)
   colsRef.current = cols
+  // Store mirror, like setNarrow: dismissSidebar acts only on a floating sidebar.
+  useEffect(() => { actions.setFloating(sidebarFloating) }, [actions, sidebarFloating])
+
+  // A floating sidebar covers the conversation, so moving to another Session
+  // must hand the screen back: the navigation the user asked for is
+  // underneath it (the store keeps a sidebar beside the conversation open).
+  // Unselected states are ignored, like the details rule above: the current
+  // Session dropping out of the list for a moment and returning is not a
+  // move. This catches every source of a move — commands, forks, links; a
+  // gesture that lands on the Session already current changes nothing here,
+  // which is why the sidebar's own controls also call ctx.layout.dismissSidebar.
+  const lastCurrentSession = useRef(currentSession)
+  useEffect(() => {
+    if (currentSession === undefined || lastCurrentSession.current === currentSession) return
+    lastCurrentSession.current = currentSession
+    actions.dismissSidebar()
+  }, [actions, currentSession])
 
   // The drag base is the rendered width captured at drag start (grabbing a
   // concession-clamped panel must not jump back to the stored preference);
@@ -167,10 +198,14 @@ export function AppFrame({
       className={css.frame}
       style={{ gridTemplateColumns: `${cols.sidebar}px minmax(0, 1fr) ${cols.details}px` }}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
+      data-sidebar-floating={sidebarFloating || undefined}
       data-details-collapsed={cols.details === 0 || undefined}
       data-dragging={dragging || undefined}
     >
-      <div className={css.sidebarCol}>
+      {/* Pointer-only dismissal behind the floating sidebar (same shape as the
+          Modal mask); the sidebar's own toggle is the named control. */}
+      {sidebarOverCenter && <div className={css.scrim} aria-hidden="true" onClick={() => { actions.dismissSidebar() }} />}
+      <div className={css.sidebarCol} style={sidebarFloating ? { width: sidebarWidth } : undefined}>
         {/* Render-site slot call with live concession output: a closed
             sidebar keeps the mounted slot at the compact-rail width, and the
             component sees its rendered state as owner params decided here
@@ -178,7 +213,7 @@ export function AppFrame({
             renders the rail UI too). */}
         {renderSlot('sidebar', {
           collapsed: sidebarCollapsed,
-          width: cols.sidebar,
+          width: sidebarWidth,
         })}
       </div>
       <>
@@ -193,8 +228,9 @@ export function AppFrame({
       <div className={css.overlayLayer} data-shell-overlay>
         {renderSlot('shell.overlay', {})}
       </div>
-      {/* The collapsed rail is fixed-width: no resize handle while closed. */}
-      {!sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
+      {/* The collapsed rail is fixed-width and a floating sidebar is sized by
+          the frame: no resize handle for either. */}
+      {!sidebarCollapsed && !sidebarFloating && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
       {cols.details > 0 && <DragHandle side="details" left={viewport - cols.details} onStart={onDetailsStart} onDrag={onDetailsDrag} onEnd={onDragEnd} />}
     </div>
   )

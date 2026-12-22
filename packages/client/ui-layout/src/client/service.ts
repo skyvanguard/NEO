@@ -4,8 +4,8 @@
  * the current-session selection lives with the runtime sessions service, and
  * the per-session active view dissolved into ui-conversation's session store
  * (its only consumer). What remains here is the contract other plugins'
- * apply worlds reach for panel transitions (sidebar toggle from ui-sidebar,
- * details open/close from ui-conversation) — writes stay inside the store's
+ * apply worlds reach for panel transitions (sidebar toggle and navigation
+ * dismissal from ui-sidebar, details open/close from ui-conversation) — writes stay inside the store's
  * declared action set, delivered as the registration's bound actions.
  */
 import type { BoundActions } from '@neo/client-ui-slots'
@@ -23,6 +23,14 @@ export type PanelActions = BoundActions<ReturnType<typeof createLayoutStore>>
 export interface ILayout {
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
   toggleSidebar(): void
+  /**
+   * Hand the screen back after a navigation gesture: closes the sidebar while
+   * it floats over the conversation (a phone-width frame), and does nothing
+   * while it keeps its track. Call it from the gesture, not from the state
+   * change — a gesture that lands on the Session already current changes no
+   * state the frame could react to.
+   */
+  dismissSidebar(): void
   /** Open the details panel (no-op when already open). */
   openDetails(): void
   /** Close the details panel. */
@@ -47,6 +55,11 @@ export class LayoutController implements ILayout {
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
   toggleSidebar(): void {
     this.#require().toggleSidebar()
+  }
+
+  /** Close the sidebar while it floats over the conversation; a no-op otherwise. */
+  dismissSidebar(): void {
+    this.#require().dismissSidebar()
   }
 
   /** Open the details panel (no-op when already open). */

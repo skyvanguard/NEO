@@ -98,6 +98,13 @@ export const COMMON_NS = 'common'
 /** Namespace owning this feature's settings-row copy. */
 export const SETTINGS_NS = 'settings.locale'
 
+/**
+ * BCP 47 tag each locale writes to `<html lang>`. `zh` names its script: the
+ * shipped dictionary is Simplified Chinese, and the bare tag leaves the glyph
+ * variant to the reader's fonts.
+ */
+const DOCUMENT_LANGUAGE: Readonly<Record<LocaleId, string>> = Object.freeze({ zh: 'zh-Hans', en: 'en', es: 'es' })
+
 /** The shipped locales, in selector display order (product default first). */
 const LOCALES: readonly LocaleDefinition[] = Object.freeze([
   { id: 'es', label: 'Español' },
@@ -365,6 +372,25 @@ export function apply(ctx: ClientContext): void {
   // The service IS the LocaleFace (bind + getSnapshot/subscribe): install it
   // so the render machinery can synthesize the `t` standard seat.
   ctx.slots.installLocale(locale)
+
+  // The document language follows the active locale: assistive technology
+  // picks its voice from <html lang>, and the browser its hyphenation and
+  // spellcheck dictionary. The page's own value returns on dispose. Skipped
+  // where there is no page to label — node e2e boots the client tree without
+  // a DOM (the same runs detectBrowserLocale keeps on the product default).
+  if (typeof document !== 'undefined') {
+    ctx.effect(() => {
+      const root = document.documentElement
+      const initial = root.lang
+      const present = (snapshot: LocaleSnapshot): void => { root.lang = DOCUMENT_LANGUAGE[snapshot.active] }
+      present(locale.getLocale())
+      const off = ctx.on('locale/change', present)
+      return () => {
+        off()
+        root.lang = initial
+      }
+    }, 'locale: document language')
+  }
 
   const store = createLanguageRowStore()
   let bound: BoundActions<typeof store> | undefined

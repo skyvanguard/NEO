@@ -27,10 +27,17 @@ describe('chrome content', () => {
     expect(screen.getByText('Settings')).toBeTruthy()
   })
 
-  it('TriggerContent drops the label in the rail state', () => {
-    const { container } = render(<TriggerContent {...kit} wide={false} t={t} />)
+  it('TriggerContent keeps the label as the hidden accessible name in the rail state', () => {
+    const { container } = render(<button type="button"><TriggerContent {...kit} wide={false} t={t} /></button>)
     expect(container.querySelector('svg')).toBeTruthy()
-    expect(screen.queryByText('Settings')).toBeNull()
+    // Icon-only to the eye, still named: the rail button would otherwise have no name at all.
+    expect(screen.getByRole('button', { name: 'Settings' })).toBeTruthy()
+    expect(screen.getByText('Settings').className).toMatch(/triggerLabelHidden/)
+  })
+
+  it('TriggerContent shows the label in the wide column with the visible class', () => {
+    render(<TriggerContent {...kit} wide t={t} />)
+    expect(screen.getByText('Settings').className).toMatch(/triggerLabel(?!Hidden)/)
   })
 
   it('HeaderContent and CloseLabel render their translated text', () => {

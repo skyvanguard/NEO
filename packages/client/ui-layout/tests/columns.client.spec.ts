@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  CENTER_MIN, clampWidth, computeColumns,
-  DETAILS_DEFAULT, DETAILS_MIN, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT, SIDEBAR_MIN,
+  CENTER_FLOAT_MIN, CENTER_MIN, clampWidth, computeColumns,
+  DETAILS_DEFAULT, DETAILS_MIN, floatingSidebarWidth,
+  SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT, SIDEBAR_FLOAT_GUTTER, SIDEBAR_MAX, SIDEBAR_MIN,
 } from '@neo/client-ui-layout/src/client/columns.ts'
 
 // Numeric preference form (0 = closed); helpers keep the scenario names readable.
@@ -91,5 +92,40 @@ describe('computeColumns — degenerate viewports', () => {
     // Reaches step 3's auto-close with the compact rail sidebar.
     expect(computeColumns(500, closed(300), open(DETAILS_DEFAULT)))
       .toEqual({ sidebar: SIDEBAR_COLLAPSED, center: 500 - SIDEBAR_COLLAPSED, details: 0 })
+  })
+})
+
+describe('floatingSidebarWidth', () => {
+  it('keeps the track on a frame that seats the default sidebar beside a usable center', () => {
+    expect(floatingSidebarWidth(1024, SIDEBAR_DEFAULT)).toBeUndefined()
+    // Boundary: the center lands exactly on the floor.
+    expect(floatingSidebarWidth(SIDEBAR_DEFAULT + CENTER_FLOAT_MIN, SIDEBAR_DEFAULT)).toBeUndefined()
+  })
+
+  it('floats at the preference on a narrower frame', () => {
+    expect(floatingSidebarWidth(SIDEBAR_DEFAULT + CENTER_FLOAT_MIN - 1, SIDEBAR_DEFAULT)).toBe(SIDEBAR_DEFAULT)
+    expect(floatingSidebarWidth(390, SIDEBAR_DEFAULT)).toBe(SIDEBAR_DEFAULT)
+    expect(floatingSidebarWidth(700, SIDEBAR_MAX)).toBe(SIDEBAR_MAX)
+  })
+
+  it('the frame alone decides: no drag preference can move a track-width frame into floating', () => {
+    for (const preference of [SIDEBAR_MIN, SIDEBAR_DEFAULT, SIDEBAR_MAX, 9_999]) {
+      expect(floatingSidebarWidth(SIDEBAR_DEFAULT + CENTER_FLOAT_MIN, preference)).toBeUndefined()
+      expect(floatingSidebarWidth(820, preference)).toBeUndefined()
+    }
+  })
+
+  it('never covers the dismiss gutter', () => {
+    expect(floatingSidebarWidth(320, SIDEBAR_DEFAULT)).toBe(320 - SIDEBAR_FLOAT_GUTTER)
+    expect(floatingSidebarWidth(390, SIDEBAR_MAX)).toBe(390 - SIDEBAR_FLOAT_GUTTER)
+  })
+
+  it('re-clamps a preference that crossed the store boundary out of range', () => {
+    expect(floatingSidebarWidth(390, 9_999)).toBe(390 - SIDEBAR_FLOAT_GUTTER)
+    expect(floatingSidebarWidth(600, 10)).toBe(SIDEBAR_MIN)
+  })
+
+  it('never resolves under the rail on a degenerate frame', () => {
+    expect(floatingSidebarWidth(80, SIDEBAR_DEFAULT)).toBe(SIDEBAR_COLLAPSED)
   })
 })

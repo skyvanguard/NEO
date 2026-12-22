@@ -6,7 +6,7 @@ import type { SessionId } from '@neo/client-runtime/client'
 import { SessionLogDownloadController } from '../src/client/controller.ts'
 import { SessionLogDownloadHeaderAction } from '../src/client/HeaderAction.tsx'
 import type { SessionLogDownloadDialogProps } from '../src/client/Dialog.tsx'
-import { en } from '../src/client/locales.ts'
+import { en, es } from '../src/client/locales.ts'
 
 const SID = 'session-export-header' as SessionId
 
@@ -19,7 +19,7 @@ function bindSessionExport(controller: SessionLogDownloadController) {
   }
 }
 
-function bench() {
+function bench(dictionary: typeof en = en) {
   const controller = new SessionLogDownloadController(async () => new Response('zip'), vi.fn())
   const request = vi.fn((sessionId: SessionId) => controller.download(sessionId))
   const dismiss = vi.fn((sessionId: SessionId) => { controller.dismiss(sessionId) })
@@ -29,7 +29,7 @@ function bench() {
     useSessionLogDownload,
     request,
     dismiss,
-    t: (key: keyof typeof en): string => en[key],
+    t: (key: keyof typeof en): string => dictionary[key],
   } as unknown as SessionLogDownloadDialogProps
   const view = render(<SessionLogDownloadHeaderAction {...props} />)
   return { controller, request, view }
@@ -42,9 +42,20 @@ describe('Session export Header action', () => {
     const b = bench()
     const button = b.view.getByRole('button', { name: 'Session log' })
     expect(button.querySelector('svg')).not.toBeNull()
+    // The name rides the button, not only the text: a phone-width header hides the span.
+    expect(button.getAttribute('aria-label')).toBe('Session log')
+    expect(button.querySelector('span')!.textContent).toBe('Session log')
     fireEvent.click(button)
     await waitFor(() => { expect(b.request).toHaveBeenCalledWith(SID) })
     expect(await b.view.findByRole('dialog', { name: 'Session download started' })).toBeTruthy()
+  })
+
+  it('takes its label and its name from the locale seat', () => {
+    const b = bench(es)
+    const button = b.view.getByRole('button', { name: 'Registro de sesión' })
+    expect(button.getAttribute('aria-label')).toBe('Registro de sesión')
+    expect(button.querySelector('span')!.textContent).toBe('Registro de sesión')
+    expect(b.view.queryByText('Session log')).toBeNull()
   })
 
   it('disables the capsule while either entry path downloads this Session', async () => {

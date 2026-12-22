@@ -46,6 +46,7 @@ export function SidebarRoot({
   width,
   startSession,
   toggleSidebar,
+  dismissSidebar,
   t,
   renderSlot,
 }: SidebarRootComponentProps) {
@@ -58,6 +59,14 @@ export function SidebarRoot({
     return () => { window.clearTimeout(timer) }
   }, [collapsed])
   const wide = !collapsed || !settled
+  // New Session is a navigation: on a phone-width frame the sidebar floats
+  // over the conversation it opens, and a blank Session that is already
+  // current changes no state the frame could react to — so the gesture
+  // itself hands the screen back.
+  const newSession = (): void => {
+    startSession()
+    dismissSidebar()
+  }
 
   // Freeze the content at its expanded width while it fades out (collapsed
   // && wide): the sliding column then clips it instead of reflowing it. The
@@ -135,7 +144,7 @@ export function SidebarRoot({
             type="button"
             className={clsx(css.brand, css.wide)}
             aria-label={t('session.new.label')}
-            onClick={() => { startSession() }}
+            onClick={newSession}
           >
             <BrandWordmark />
           </button>
@@ -178,7 +187,7 @@ export function SidebarRoot({
           type="button"
           className={css.newSession}
           aria-label={t('session.new.label')}
-          onClick={() => { startSession() }}
+          onClick={newSession}
         >
           <IconNewChatOutline16 size={wide ? 14 : 18} />
           {wide && <span className={clsx(css.newSessionLabel, css.wide)}>{t('session.new')}</span>}
@@ -191,6 +200,7 @@ export function SidebarRoot({
         {renderSlot('sidebar.workspaces', {
           wide,
           expandSidebar: () => { if (collapsed) toggleSidebar() },
+          dismissSidebar,
         })}
       </div>
 

@@ -9,7 +9,7 @@
  * menu in between; the flow and its error dialog live in WorkspacePicker
  * (same package — direct composition, no slot between them).
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
   Button, IconCloseFill14, IconPersonalizationOutline16,
@@ -746,12 +746,13 @@ function SearchResults({
 export function WorkspaceBrowser({
   wide,
   expandSidebar,
+  dismissSidebar,
   useSessions,
   useWorkspaces,
   useStore,
   actions,
-  startSession,
-  open,
+  startSession: startSessionAction,
+  open: openAction,
   renameSession,
   forkSession,
   renameWorkspace,
@@ -767,6 +768,18 @@ export function WorkspaceBrowser({
   renderSlot,
   t,
 }: WorkspaceBrowserProps) {
+  // Opening or starting a Session is a navigation: on a phone-width frame the
+  // sidebar floats over the conversation, and a row that is already current
+  // changes no state the frame could react to — so the gesture itself hands
+  // the screen back (a no-op while the sidebar keeps its track).
+  const open: typeof openAction = useCallback((sessionId) => {
+    openAction(sessionId)
+    dismissSidebar()
+  }, [openAction, dismissSidebar])
+  const startSession: typeof startSessionAction = useCallback((workspaceId) => {
+    startSessionAction(workspaceId)
+    dismissSidebar()
+  }, [startSessionAction, dismissSidebar])
   const workspaces = useWorkspaces(state => state.items)
   const workspacePhase = useWorkspaces(state => state.phase)
   const archivedSessionIds = useWorkspaces(state => state.archivedSessionIds)

@@ -18,9 +18,12 @@ import {
  * narrow-viewport pair — `narrow` mirrors AppFrame's breakpoint reading
  * (viewport < SIDEBAR_AUTO_COLLAPSE) so toggleSidebar can pick semantics, and
  * `narrowExpanded` is the manual override that re-expands the auto-collapsed
- * sidebar over the squeezed center without rewriting the width preference.
+ * sidebar (beside a squeezed center, or floating over it on a frame too narrow
+ * for both) without rewriting the width preference. `floating` mirrors the
+ * frame's other reading (columns.ts floatingSidebarWidth) so dismissSidebar
+ * can tell a sidebar that covers the conversation from one beside it.
  */
-type LayoutState = { sidebar: number; details: number; narrow: boolean; narrowExpanded: boolean }
+type LayoutState = { sidebar: number; details: number; narrow: boolean; narrowExpanded: boolean; floating: boolean }
 
 /**
  * Annotation twin of the actions literal below (the export needs a declared
@@ -31,6 +34,8 @@ type LayoutActions = {
   setDetails: (draft: LayoutState, px: number) => void
   toggleSidebar: (draft: LayoutState) => void
   setNarrow: (draft: LayoutState, narrow: boolean) => void
+  setFloating: (draft: LayoutState, floating: boolean) => void
+  dismissSidebar: (draft: LayoutState) => void
   openDetails: (draft: LayoutState) => void
   closeDetails: (draft: LayoutState) => void
 }
@@ -42,12 +47,15 @@ type LayoutActions = {
  * into the panel's contract range and never cross the open/closed line;
  * open/close transitions write 0 / the default explicitly. Below the
  * auto-collapse breakpoint (AppFrame feeds setNarrow) the sidebar toggle
- * flips the narrowExpanded override instead of the preference.
+ * flips the narrowExpanded override instead of the preference, and
+ * dismissSidebar drops that override only while the sidebar floats over the
+ * conversation (AppFrame feeds setFloating) — the idempotent close a scrim
+ * tap or a navigation needs, and a no-op for a sidebar that keeps its track.
  * @returns the store handle (spec + type + identity + factory in one).
  */
 export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutActions>  {
   const handle = defineStore({
-    init: (): LayoutState => ({ sidebar: SIDEBAR_DEFAULT, details: 0, narrow: false, narrowExpanded: false }),
+    init: (): LayoutState => ({ sidebar: SIDEBAR_DEFAULT, details: 0, narrow: false, narrowExpanded: false, floating: false }),
     actions: {
       setSidebar: (d, px: number) => { d.sidebar = clampWidth(px, SIDEBAR_MIN, SIDEBAR_MAX) },
       setDetails: (d, px: number) => { d.details = clampWidth(px, DETAILS_MIN, DETAILS_MAX) },
@@ -64,6 +72,11 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         d.narrow = narrow
         d.narrowExpanded = false
       },
+      setFloating: (d, floating: boolean) => { d.floating = floating },
+      // Only the override of a sidebar that covers the conversation: one
+      // beside it stays open across navigation, and a wide sidebar is a
+      // preference the user closes deliberately, never one a dismissal rewrites.
+      dismissSidebar: (d) => { if (d.floating) d.narrowExpanded = false },
       openDetails: (d) => { if (d.details === 0) d.details = DETAILS_DEFAULT },
       closeDetails: (d) => { d.details = 0 },
     },

@@ -36,6 +36,7 @@ export function apply(ctx: ClientContext): void {
     // (current Session Workspace, then recent Workspace).
     startSession: (workspaceId) => { ctx.workspaces.startSession(workspaceId) },
     toggleSidebar: () => { ctx.layout.toggleSidebar() },
+    dismissSidebar: () => { ctx.layout.dismissSidebar() },
   })
   ctx.effect(
     () => ctx.slots.register({

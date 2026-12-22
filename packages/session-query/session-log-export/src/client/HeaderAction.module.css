@@ -2,6 +2,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  /* Floor of the English label; longer locales grow the capsule. */
   min-width: 111px;
   height: 32px;
   padding: 6px 12px;
@@ -33,4 +34,18 @@
 
 .sessionLogButton span {
   white-space: nowrap;
+}
+
+/* Phone-width screens: the header keeps its room for the session title, so
+   the capsule folds to its icon (the button carries the name as aria-label). */
+@media (max-width: 640px) {
+  .sessionLogButton {
+    min-width: 0;
+    width: 32px;
+    padding: 0;
+  }
+
+  .sessionLogButton span {
+    display: none;
+  }
 }

@@ -19,7 +19,30 @@
   overflow-wrap: break-word;
 }
 
+/* A group moves to the next line whole instead of splitting a figure from its
+   label ("Cache hit" / "99%"); it still wraps inside when wider than the row. */
+.group {
+  display: inline-block;
+}
+
 .sep {
   color: var(--neo-alias-separator-primary);
   margin: 0 10px; /* carries the former flex gap */
+}
+
+/* Phone-width screens: five wrapped lines would take the room of two
+   messages, so the strip is one line the reader swipes sideways. Content that
+   fits stays centered; overflowing content starts at the left edge and fades
+   under the right padding as the cue that more follows. */
+@media (max-width: 640px) {
+  .root {
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
+    mask-image: linear-gradient(to right, #000 calc(100% - var(--neo-composer-side-clearance) - 16px), transparent);
+  }
+
+  .sep {
+    margin: 0 6px;
+  }
 }

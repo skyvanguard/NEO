@@ -62,9 +62,12 @@
 
 .sectionLabel {
   flex: none;
-  max-width: 45%;
+  /* Room for the longest shipped heading ("Espacios de trabajo") at the
+     sidebar's minimum width, beside the search and action buttons. */
+  max-width: 60%;
   min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   line-height: 20px;
   opacity: 1;

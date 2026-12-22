@@ -22,14 +22,65 @@
   }
 }
 
+/* Columns name their track: the floating sidebar below leaves the flow, and
+   auto-placement would otherwise slide the center into the first track. */
 .sidebarCol {
+  grid-column: 1;
+  grid-row: 1;
   min-width: 0;
   overflow: hidden;
   background: var(--neo-specific-sidebar-fill);
   border-right: 1px solid var(--neo-alias-border-l1);
 }
 
+/* Floating sidebar (AppFrame, columns.ts floatingSidebarWidth): on a frame too
+   narrow for sidebar and conversation side by side, the first track stays at
+   the rail and the column itself — rail and expanded alike — is positioned
+   over it at an inline width, so opening widens it across the center instead
+   of squeezing the center. Below the shell overlay layer (z 20). */
+.frame[data-sidebar-floating] .sidebarCol {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 11;
+  box-sizing: border-box;
+  transition:
+    width var(--ds-transition-duration-slow) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+.frame[data-sidebar-floating]:not([data-sidebar-collapsed]) .sidebarCol {
+  box-shadow: var(--neo-shadow-lv3);
+}
+
+/* Dims the conversation under the open floating sidebar and takes the tap
+   that dismisses it. */
+.scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  background: var(--neo-alias-bg-mask-1);
+  animation: scrimIn var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+@keyframes scrimIn {
+  from { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame[data-sidebar-floating] .sidebarCol {
+    transition: none;
+  }
+
+  .scrim {
+    animation: none;
+  }
+}
+
 .centerCol {
+  grid-column: 2;
+  grid-row: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -37,6 +88,8 @@
 }
 
 .detailsCol {
+  grid-column: 3;
+  grid-row: 1;
   min-width: 0;
   overflow: hidden;
   border-left: 1px solid var(--neo-alias-border-l2);

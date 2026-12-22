@@ -204,8 +204,9 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, t 
     }))
   }
   const line = groups.join(' | ')
-  // The row elides with ellipsis when overlong; a delayed hover tooltip carries
-  // the full line, enabled only while content is actually clipped.
+  // The row wraps between groups; on a phone-width screen it is one line the
+  // reader swipes (StatsLine.module.css). A delayed tooltip carries the full
+  // line, enabled only while content is actually clipped.
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [truncated, setTruncated] = useState(false)
   useLayoutEffect(() => {
@@ -225,7 +226,7 @@ export const StatsLine = memo(function StatsLine({ useSession, useProjection, t 
         {groups.map((group, i) => (
           <Fragment key={group}>
             {i > 0 && <><span className={css.sep} aria-hidden>|</span>{' '}</>}
-            <span>{group}</span>
+            <span className={css.group}>{group}</span>
           </Fragment>
         ))}
       </div>
