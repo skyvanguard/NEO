@@ -2137,6 +2137,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the disposer removing the transform.',
       },
       {
+        signature: 'async send( req: IncomingMessage, res: ServerResponse, status: number, headers: Readonly<Record<string, string>>, body: Buffer, ): Promise<void>',
+        description: 'Write one complete response on behalf of an owner that holds the whole body (a file, a rendered page, a JSON document). Streaming responses do not come through here: their owners write to `res` directly.\n\nThe body goes out gzip-coded when the deployment allows compression, the owner has not coded it already, its media type is one of the text formats, it is large enough to gain, and a GET\'s Accept-Encoding admits gzip; otherwise it goes out as given. A compressible body always answers with `Vary: Accept-Encoding`, coded or not, because the same URL now has two representations and a cache must key on the request header. A HEAD describes the uncoded representation: coding a body only to discard it would cost what the GET costs.\n\nAn owner that passes an `etag` makes a 200 to a GET or HEAD conditional: a request whose If-None-Match names that validator is answered 304 with the headers alone, before any coding. Any other status or method ignores the condition (RFC 9110 §13.2.1).',
+        parameters: [{ name: 'req', description: 'the request being answered (method, Accept-Encoding, If-None-Match).' }, { name: 'res', description: 'the response to write and end.' }, { name: 'status', description: 'HTTP status code.' }, { name: 'headers', description: 'response headers, lower-case names; `content-type` selects compressibility, `etag` the validator.' }, { name: 'body', description: 'the complete response body.' }],
+      },
+      {
         signature: 'applyIndexTaps(html: string): string',
         description: 'Run an index.html body through the registered taps in registration order — called by the fallback owner on every index response it renders.',
         parameters: [{ name: 'html', description: 'the raw index.html body.' }],

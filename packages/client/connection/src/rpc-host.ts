@@ -105,7 +105,7 @@ export class HostConnectionService extends Service implements HostConnectionHand
           res.end('forbidden')
           return
         }
-        await bridge(req, res, fetchHandler)
+        await bridge(req, res, fetchHandler, owner.webServer)
       },
     }
     return owner.effect(

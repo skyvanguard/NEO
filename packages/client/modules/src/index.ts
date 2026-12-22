@@ -442,18 +442,26 @@ export class ClientModuleRegistry extends Service {
       res.end()
       return
     }
+    let body: Buffer
     try {
-      const body = await readFile(path)
-      res.writeHead(200, {
-        'content-type': isSourceMap ? 'application/json; charset=utf-8' : 'text/javascript; charset=utf-8',
-        'cache-control': 'no-cache',
-      })
-      res.end(body)
+      body = await readFile(path)
     } catch {
       // Registered but unreadable (bundle not built yet): loud 404 beats a silent SPA-fallback HTML page.
       res.writeHead(404)
       res.end()
+      return
     }
+    // Still `no-cache`: hot reload asks again for the URL it already loaded
+    // and must get what is on disk now, so a bundle can never be pinned to its
+    // URL. The validator — the hash of the bytes in hand, not the row's rev,
+    // which a rebuild can outrun — is what lets a browser that asks again keep
+    // the copy it has. Weak, because the webserver may send these same bytes
+    // gzip-coded or not.
+    await this.ctx.webServer.send(req, res, 200, {
+      'content-type': isSourceMap ? 'application/json; charset=utf-8' : 'text/javascript; charset=utf-8',
+      'cache-control': 'no-cache',
+      'etag': `W/"${shortHash(body)}"`,
+    }, body)
   }
 }
 

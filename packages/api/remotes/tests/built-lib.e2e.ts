@@ -65,6 +65,7 @@ describe.skipIf(!requiredArtifacts)('Goal Remote built LIB chain', () => {
           return () => { routes.splice(routes.indexOf(route), 1) }
         },
         tapIndex() { return () => {} },
+        async send(_req, res, status, headers, body) { res.writeHead(status, headers); res.end(body) },
         port: 0,
       })
       await host.plugin({ inject: connectionHost.inject, apply: connectionHost.apply })

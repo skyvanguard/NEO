@@ -7,9 +7,12 @@
  */
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { get } from 'node:http'
+import type { IncomingHttpHeaders } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { gunzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@neo/cordis'
 import Loader from '@neo/cordis-plugin-loader'
@@ -19,6 +22,10 @@ import * as FrontendStatic from '../src/index.ts'
 
 let root: string | undefined
 let context: Context | undefined
+
+/** A bundle large enough to be worth coding, and a binary of the same size that is not. */
+const LARGE_SCRIPT = 'export const value = 1\n'.repeat(200)
+const LARGE_BINARY = Buffer.alloc(LARGE_SCRIPT.length, 7)
 
 afterEach(async () => {
   await context?.fiber.dispose()
@@ -39,6 +46,8 @@ async function loadComposition(): Promise<Context> {
   await writeFile(join(dist, 'manifest.webmanifest'), '{}')
   await mkdir(join(dist, 'assets'))
   await writeFile(join(dist, 'assets', 'index-B4dC0ffe.js'), 'export const hashed = true')
+  await writeFile(join(dist, 'assets', 'vendor-A1b2C3d4.js'), LARGE_SCRIPT)
+  await writeFile(join(dist, 'assets', 'photo-A1b2C3d4.bin'), LARGE_BINARY)
   const configPath = join(root, 'cordis.yml')
   await writeFile(configPath, [
     "- name: '@neo/host-webserver'",
@@ -147,5 +156,60 @@ describe('real Loader composition', () => {
     // An unhashed asset and the SPA index would go stale across a redeploy.
     expect(await request(port, '/app.js')).toMatchObject({ status: 200, cache: 'no-cache' })
     expect(await request(port, '/')).toMatchObject({ status: 200, cache: 'no-cache' })
+  })
+})
+
+/**
+ * One raw GET. node:http adds no Accept-Encoding of its own and decodes
+ * nothing, so the test sees the bytes and headers the server actually sent.
+ */
+function wire(port: number, path: string, acceptEncoding?: string): Promise<{ headers: IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    get({
+      host: '127.0.0.1', port, path,
+      headers: acceptEncoding === undefined ? {} : { 'accept-encoding': acceptEncoding },
+    }, (response) => {
+      const chunks: Buffer[] = []
+      response.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+      response.on('end', () => { resolve({ headers: response.headers, body: Buffer.concat(chunks) }) })
+    }).on('error', reject)
+  })
+}
+
+describe('compressed carriage', () => {
+  it('sends the text assets gzip-coded to a request that admits it, and the same bytes otherwise', { timeout: 60_000 }, async () => {
+    const server = (await loadComposition()).webServer
+    const port = server.port
+
+    const coded = await wire(port, '/assets/vendor-A1b2C3d4.js', 'gzip, deflate, br')
+    expect(coded.headers['content-encoding']).toBe('gzip')
+    expect(coded.headers.vary).toBe('accept-encoding')
+    // Coding changes the carriage, not the caching contract.
+    expect(coded.headers['cache-control']).toBe('public, max-age=31536000, immutable')
+    expect(coded.headers['content-type']).toBe('text/javascript; charset=utf-8')
+    expect(coded.body.byteLength).toBeLessThan(LARGE_SCRIPT.length / 2)
+    expect(gunzipSync(coded.body).toString()).toBe(LARGE_SCRIPT)
+
+    const plain = await wire(port, '/assets/vendor-A1b2C3d4.js')
+    expect(plain.headers['content-encoding']).toBeUndefined()
+    expect(plain.body.toString()).toBe(LARGE_SCRIPT)
+
+    // A binary of the same size is not text: it goes out untouched.
+    const binary = await wire(port, '/assets/photo-A1b2C3d4.bin', 'gzip')
+    expect(binary.headers['content-encoding']).toBeUndefined()
+    expect(binary.body.equals(LARGE_BINARY)).toBe(true)
+
+    // The index is coded once the taps have made it large enough to gain —
+    // the boot manifest is the bulk of the real one — and still revalidates.
+    const small = await wire(port, '/', 'gzip')
+    expect(small.headers['content-encoding']).toBeUndefined()
+    const manifest = `<script>window.__BOOT__=${JSON.stringify(Array.from({ length: 80 }, (_, index) => `/plugins/p${String(index)}/client.js`))}</script>`
+    server.tapIndex(html => html.replace('<head>', `<head>${manifest}`))
+    for (const path of ['/', '/some/spa/route']) {
+      const index = await wire(port, path, 'gzip')
+      expect(index.headers['content-encoding'], path).toBe('gzip')
+      expect(index.headers['cache-control'], path).toBe('no-cache')
+      expect(gunzipSync(index.body).toString(), path).toContain('__BOOT__')
+    }
   })
 })

@@ -504,18 +504,21 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   TypertSchemaRecord: 'invariants.md',
 }
 
-/** TypeScript lib and pinned framework types with no repository-owned data page. */
+/** TypeScript lib, Node, and pinned framework types with no repository-owned data page. */
 export const FOUNDATION_TYPE_NAMES: ReadonlySet<string> = new Set([
   'AbortSignal',
   'AsyncIterable',
+  'Buffer',
   'Context',
   'Error',
+  'IncomingMessage',
   'Map',
   'Partial',
   'Pick',
   'Promise',
   'Record',
   'Readonly',
+  'ServerResponse',
   'Uint8Array',
 ])
 
