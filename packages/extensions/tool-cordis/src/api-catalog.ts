@@ -1901,7 +1901,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         signature: 'pruneContent(blocks: readonly ContentBlock[]): ContentBlock[] | null',
         description: 'Replace an over-budget text middle while retaining rich-block order. Text slicing is by Unicode code point, not UTF-16 code unit, so a retained boundary cannot split a surrogate pair. Grapheme clusters may still split.',
         parameters: [{ name: 'blocks', description: 'original tool-result content.' }],
-        returns: 'pruned content, or `null` when the text is within budget.',
+        returns: 'pruned content, or `null` when the text is within the service budget.',
       },
       {
         signature: 'pruneSession(session: Session, options: PruneOptions = {}): PruneResult',
@@ -4507,6 +4507,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ToolResultMessage',
     declaration: 'export interface ToolResultMessage extends Message {\n    readonly role: \'user\';\n    readonly content: [\n        ToolResultBlock\n    ];\n    readonly source: ToolMessageSource;\n}',
+  },
+  {
+    name: 'ToolResultPruneConfig',
+    declaration: 'export interface ToolResultPruneConfig {\n    thresholdChars?: number;\n    headChars?: number;\n    tailChars?: number;\n}',
   },
   {
     name: 'ToolResultView',
