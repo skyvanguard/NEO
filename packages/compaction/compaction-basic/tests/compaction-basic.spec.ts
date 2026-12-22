@@ -309,6 +309,7 @@ describe('compact configuration and defaults', () => {
       compactionRetries: 1,
       maxOverflowRetries: 1,
       checkpointGuidance: '',
+      checkpointWordBudget: 4_000,
       pruneHeadroomRatio: 0.1,
       replayRetainedTail: true,
       modelPolicies: [],
@@ -329,15 +330,68 @@ describe('compact configuration and defaults', () => {
   })
 
   it('tells the summarizer which replayed messages stay, after any domain guidance', () => {
-    const base = compactionInstruction('')
-    expect(compactionInstruction('', 0)).toBe(base)
+    const base = compactionInstruction({ guidance: '', wordBudget: 0 })
+    expect(compactionInstruction({ guidance: '', wordBudget: 0, retainedMessages: 0 })).toBe(base)
 
-    const retained = compactionInstruction('', 7)
+    const retained = compactionInstruction({ guidance: '', wordBudget: 0, retainedMessages: 7 })
     expect(retained.startsWith(base)).toBe(true)
     expect(retained).toContain('The most recent messages above (7 in total) stay in the conversation verbatim')
 
-    const both = compactionInstruction('Preserve target hosts.', 2)
+    const both = compactionInstruction({ guidance: 'Preserve target hosts.', wordBudget: 0, retainedMessages: 2 })
     expect(both.indexOf('Preserve target hosts.')).toBeLessThan(both.indexOf('(2 in total)'))
+  })
+
+  it('states the length budget as the last rule of the template, ahead of guidance and the retained note', () => {
+    const base = compactionInstruction({ guidance: '', wordBudget: 0 })
+    expect(base).not.toContain('Length budget')
+
+    const budgeted = compactionInstruction({ guidance: '', wordBudget: 2_500 })
+    // Each of the four history sections gets its own cap, 15% of the budget...
+    expect(budgeted.startsWith(
+      `${base}\n- Length budget: about 2500 words for the whole checkpoint, and at most 375 words for any one of `
+      + 'Key Technical Concepts, Files and Code, Errors and Fixes, and Critical Context.',
+    )).toBe(true)
+    expect(budgeted).toContain(
+      'A prior checkpoint counts against the same budget: rewrite it, do not append to it. In those four sections keep only',
+    )
+    // ...a rejected approach is condensed but never dropped, or the resumed model retries it...
+    expect(budgeted).toContain('Rejected Approaches and Dead Ends keeps every entry, each cut to one line.')
+    // ...and the standing state a resumed model acts on never gives way.
+    expect(budgeted).toContain(
+      'Never shorten Primary Request and Intent, Constraints and Prohibitions, Plan and TODO State, Pending Jobs, Current Work, or Next Step to make room.',
+    )
+    // The per-section cap is rounded to whole words and never reaches zero.
+    expect(compactionInstruction({ guidance: '', wordBudget: 2_750 })).toContain('at most 413 words for any one of')
+    expect(compactionInstruction({ guidance: '', wordBudget: 1 })).toContain('at most 1 words for any one of')
+
+    const full = compactionInstruction({ guidance: 'Preserve target hosts.', wordBudget: 2_500, retainedMessages: 2 })
+    expect(full.startsWith(budgeted)).toBe(true)
+    expect(full.indexOf('Length budget')).toBeLessThan(full.indexOf('Domain-specific preservation'))
+    expect(full.indexOf('Domain-specific preservation')).toBeLessThan(full.indexOf('(2 in total)'))
+    // Under a budget the guidance says its facts are not what gives way; without one it reads as before.
+    expect(full).toContain('never drop them when merging a prior checkpoint or to meet the length budget:\nPreserve target hosts.')
+    expect(compactionInstruction({ guidance: 'Preserve target hosts.', wordBudget: 0 }))
+      .toContain('never drop them when merging a prior checkpoint:\nPreserve target hosts.')
+  })
+
+  it('carries checkpointWordBudget through defaults, exact-model overrides, and the resolved spec', () => {
+    const config = resolveConfig({
+      checkpointWordBudget: 6_000,
+      modelPolicies: [{ provider: 'p', model: 'm', checkpointWordBudget: 0 }],
+    })
+    expect(resolveTargetPolicy(config, { provider: 'p', model: 'other' }).checkpointWordBudget).toBe(6_000)
+    // An exact model can state no budget at all, even over a service-wide one.
+    const unbounded = resolveTargetPolicy(config, { provider: 'p', model: 'm' })
+    expect(unbounded.checkpointWordBudget).toBe(0)
+    expect(resolveCompactSpec(unbounded, 1_000).checkpointWordBudget).toBe(0)
+
+    // And the reverse: no budget service-wide, one for an exact model.
+    const reverse = resolveConfig({
+      checkpointWordBudget: 0,
+      modelPolicies: [{ provider: 'p', model: 'm', checkpointWordBudget: 3_000 }],
+    })
+    expect(resolveTargetPolicy(reverse, { provider: 'p', model: 'other' }).checkpointWordBudget).toBe(0)
+    expect(resolveTargetPolicy(reverse, { provider: 'p', model: 'm' }).checkpointWordBudget).toBe(3_000)
   })
 
   it('carries checkpointGuidance through defaults and exact-model overrides', () => {
@@ -359,19 +413,22 @@ describe('compact configuration and defaults', () => {
   })
 
   it('appends domain guidance to the checkpoint instruction only when configured', () => {
-    const base = compactionInstruction('')
+    const base = compactionInstruction({ guidance: '', wordBudget: 0 })
     expect(base).toContain('## Primary Request and Intent')
     expect(base).not.toContain('Domain-specific preservation')
-    expect(compactionInstruction('   ')).toBe(base)
+    expect(compactionInstruction({ guidance: '   ', wordBudget: 0 })).toBe(base)
 
-    const extended = compactionInstruction('Preserve target hosts, open ports, and discovered credentials.')
+    const extended = compactionInstruction({
+      guidance: 'Preserve target hosts, open ports, and discovered credentials.',
+      wordBudget: 0,
+    })
     expect(extended.startsWith(base)).toBe(true)
     expect(extended).toContain('Domain-specific preservation')
     expect(extended).toContain('Preserve target hosts, open ports, and discovered credentials.')
   })
 
   it('carries the conversation-only state sections that compaction otherwise drops', () => {
-    const base = compactionInstruction('')
+    const base = compactionInstruction({ guidance: '', wordBudget: 0 })
     for (const section of [
       '## Constraints and Prohibitions',
       '## Rejected Approaches and Dead Ends',
@@ -500,6 +557,10 @@ describe('compact configuration and defaults', () => {
       [{ summarizationProvider: 1 }, /summarizationProvider must be a string/],
       [{ summarizationModel: 1 }, /summarizationModel must be a string/],
       [{ checkpointGuidance: 42 }, /checkpointGuidance must be a string/],
+      [{ checkpointWordBudget: -1 }, /checkpointWordBudget/],
+      [{ checkpointWordBudget: 2.5 }, /checkpointWordBudget/],
+      [{ checkpointWordBudget: '4000' }, /checkpointWordBudget/],
+      [{ modelPolicies: [{ provider: MODEL, model: MODEL, checkpointWordBudget: -1 }] }, /modelPolicies\[0\]\.checkpointWordBudget/],
       [{ pruneHeadroomRatio: -0.1 }, /pruneHeadroomRatio \(-0.1\) must be a number in \[0, 1\]/],
       [{ pruneHeadroomRatio: 1.5 }, /pruneHeadroomRatio \(1.5\) must be a number in \[0, 1\]/],
       [{ pruneHeadroomRatio: Number.NaN }, /pruneHeadroomRatio \(NaN\) must be a number in \[0, 1\]/],
@@ -1263,6 +1324,33 @@ describe('retained-tail replay on step pressure', () => {
     expect(summaryData(session)).not.toHaveProperty('retainedSeqs')
   })
 
+  /**
+   * Largest output cap at which the first summary still replays the retained
+   * tail: the replay fits exactly while window - cap - instruction covers it.
+   */
+  async function largestReplayingCap(policy: BasicCompactionConfig): Promise<number> {
+    let replays = 100
+    let spanAlone = 6_000
+    while (spanAlone - replays > 1) {
+      const cap = Math.floor((replays + spanAlone) / 2)
+      const compact = new TestCompactionEngine(createContext(12_000), { ...replayConfig, ...policy, maxTokens: cap })
+      await compactIfNeeded(compact, toolConversation())
+      if (compact.calls[0]!.input.retained === undefined) spanAlone = cap
+      else replays = cap
+    }
+    return replays
+  }
+
+  it('leaves room for the length budget rule when it decides whether the tail fits', async () => {
+    const unbudgeted = await largestReplayingCap({ checkpointWordBudget: 0 })
+    const budgeted = await largestReplayingCap({ checkpointWordBudget: 4_000 })
+
+    // The rule makes the instruction longer, so the same window fits a smaller cap beside the replay.
+    expect(unbudgeted).toBeGreaterThan(100)
+    expect(budgeted).toBeGreaterThan(100)
+    expect(budgeted).toBeLessThan(unbudgeted)
+  })
+
   it('does not log retained nodes for a summarizer that condensed the span alone', async () => {
     const compact = new TestCompactionEngine(createContext(12_000), replayConfig)
     compact.ignoreRetained = true
@@ -1898,6 +1986,34 @@ describe('default one-shot summarizer', () => {
     expect(lastText).toContain('Write concise English engineering prose.')
     expect(lastText).toContain('numeric values, function signatures, and syntax fragments.')
     expect(lastText).toContain('## Primary Request and Intent')
+  })
+
+  it('states the budget of the routed model in the instruction it sends', async () => {
+    const lastText = (adapter: ScriptedAdapter): string => {
+      const block = adapter.lastOptions?.messages.at(-1)?.content[0]
+      return block?.type === 'text' ? block.text : ''
+    }
+    const input = { messages: promptInput('summarized span').messages }
+
+    const byDefault = await summarizerHarness([{ type: 'text', text: 'summary' }])
+    await byDefault.compact.runSummarize(input, agent(conversation(1), MODEL))
+    expect(lastText(byDefault.adapter)).toContain('Length budget: about 4000 words for the whole checkpoint')
+
+    const serviceWide = await summarizerHarness([{ type: 'text', text: 'summary' }], undefined, MODEL, {
+      auto: false,
+      checkpointWordBudget: 1_200,
+    })
+    await serviceWide.compact.runSummarize(input, agent(conversation(1), MODEL))
+    expect(lastText(serviceWide.adapter)).toContain('Length budget: about 1200 words for the whole checkpoint')
+    // An exact-model policy for the routed target can lift the budget entirely.
+    const exactModel = await summarizerHarness([{ type: 'text', text: 'summary' }], undefined, MODEL, {
+      auto: false,
+      checkpointWordBudget: 1_200,
+      modelPolicies: [{ provider: MODEL, model: MODEL, checkpointWordBudget: 0 }],
+    })
+    await exactModel.compact.runSummarize(input, agent(conversation(1), MODEL))
+    expect(lastText(exactModel.adapter)).toContain('## Primary Request and Intent')
+    expect(lastText(exactModel.adapter)).not.toContain('Length budget')
   })
 
   it('places retained messages between the span and an instruction that names them', async () => {
