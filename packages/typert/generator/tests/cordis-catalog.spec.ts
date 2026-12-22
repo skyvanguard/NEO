@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { projectCordisCatalog } from '../src/cordis-catalog.ts'
 import { CORDIS_CATALOG_POLICY } from '../../../../scripts/gen-cordis-catalog.ts'
+import { CLIENT_OUT, renderClientApiCatalog } from '../../../../scripts/gen-cordis-inspect-catalog.ts'
 
 const workspaceRoot = resolve(import.meta.dirname, '../../../..')
 
@@ -22,6 +23,11 @@ describe('Typert-backed Cordis catalog', () => {
     expect(projector.renderRuntimeApi(model)).toBe(
       expected('packages/extensions/tool-cordis/src/api-catalog.ts'),
     )
+  })
+
+  it('reproduces the committed client inspect catalog byte for byte', { timeout: 480_000 }, () => {
+    // A stale module means `pnpm run gen-api-catalogs` was not run after a client Service or Event change.
+    expect(renderClientApiCatalog()).toBe(readFileSync(join(workspaceRoot, CLIENT_OUT), 'utf8'))
   })
 
   it('resolves each key to the declaration a caller meets, and drops keys no plugin provides', { timeout: 480_000 }, () => {

@@ -10,7 +10,8 @@ import type { CordisCatalogModel, ServiceMethodEntry } from '@neo/typert-generat
 import { CORDIS_CATALOG_POLICY } from './gen-cordis-catalog.ts'
 
 const root = resolve(import.meta.dirname, '..')
-const CLIENT_OUT = 'packages/extensions/cordis-client-runner/src/client/api-catalog.ts'
+/** Repo-relative path of the generated client inspect catalog module. */
+export const CLIENT_OUT = 'packages/extensions/cordis-client-runner/src/client/api-catalog.ts'
 
 const CLIENT_SERVICES: Readonly<Record<string, readonly string[]>> = {
   layout: ['toggleSidebar', 'openDetails', 'closeDetails'],
@@ -47,11 +48,19 @@ function clientModel(model: CordisCatalogModel): CordisCatalogModel {
   }
 }
 
-function main(): void {
+/**
+ * Render the client inspect catalog module from the client-face projection.
+ * @returns the exact content of the generated module.
+ */
+export function renderClientApiCatalog(): string {
   const { projector, model } = projectCordisCatalog(root, CORDIS_CATALOG_POLICY, 'client')
-  const destination = resolve(root, CLIENT_OUT)
-  const source = projector.renderRuntimeApi(clientModel(model))
+  return projector.renderRuntimeApi(clientModel(model))
     .replaceAll('@neo/tool-cordis/api-catalog', '@neo/cordis-client-runner/client/api-catalog')
+}
+
+function main(): void {
+  const destination = resolve(root, CLIENT_OUT)
+  const source = renderClientApiCatalog()
   if (process.argv.includes('--check')) {
     let committed: string | null = null
     try {
@@ -72,4 +81,7 @@ function main(): void {
   console.log(`gen-cordis-inspect-catalog: wrote ${CLIENT_OUT}`)
 }
 
-main()
+// Run only when invoked as a script, not when imported by a test.
+if (process.argv[1] && import.meta.filename === resolve(process.argv[1])) {
+  main()
+}
