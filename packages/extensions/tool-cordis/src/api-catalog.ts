@@ -2653,6 +2653,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface AdapterRegistrationHandle {\n    (): void;\n    replace(providers: string[]): void;\n}',
   },
   {
+    name: 'AgeMaskPolicy',
+    declaration: 'export interface AgeMaskPolicy {\n    readonly keepRecent: number;\n    readonly oldBudget: ToolResultPruneConfig;\n}',
+  },
+  {
     name: 'Agent',
     declaration: 'export interface Agent {\n    readonly id: SessionId;\n    readonly options: AgentOptions;\n    readonly session: Session;\n    readonly inbox: Inbox;\n    readonly status: AgentStatus;\n    readonly ctx: Context;\n    cancel(cause: AgentCancelCause, options?: CancelOptions): void;\n    whenIdle(): Promise<void>;\n    runMaintenance<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T>;\n    send(message: UserMessage, target: InboxTarget, wakeup: boolean): void;\n    followup(message: UserMessage): void;\n    steer(message: UserMessage): void;\n    inject(message: UserMessage): void;\n}',
   },
@@ -3622,7 +3626,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PruneOptions',
-    declaration: 'export interface PruneOptions {\n    readonly relieved?: () => boolean;\n}',
+    declaration: 'export interface PruneOptions {\n    readonly relieved?: () => boolean;\n    readonly ageMask?: AgeMaskPolicy;\n}',
   },
   {
     name: 'PruneResult',
