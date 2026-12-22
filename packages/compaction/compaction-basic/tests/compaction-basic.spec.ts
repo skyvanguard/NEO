@@ -248,6 +248,8 @@ class TestCompactionEngine extends BasicCompactionEngine {
   summaryModel = 'summary-model'
   error: unknown
   mutateDuringSummary: (() => void) | undefined
+  /** Condense the region alone, like a summarizer written before the retained replay existed. */
+  ignoreRetained = false
   calls: Array<{ input: SummarizationInput; signal: AbortSignal | undefined }> = []
 
   override async summarize(
@@ -261,6 +263,7 @@ class TestCompactionEngine extends BasicCompactionEngine {
     model: string
     maxTokens?: number
     usage?: TokenUsage
+    retainedSent?: true
   }> {
     this.calls.push({ input, signal })
     this.mutateDuringSummary?.()
@@ -272,6 +275,7 @@ class TestCompactionEngine extends BasicCompactionEngine {
       model: this.summaryModel,
       maxTokens: 123,
       ...this.usage === undefined ? {} : { usage: this.usage },
+      ...input.retained === undefined || this.ignoreRetained ? {} : { retainedSent: true as const },
     }
   }
 }
@@ -305,10 +309,35 @@ describe('compact configuration and defaults', () => {
       compactionRetries: 1,
       maxOverflowRetries: 1,
       checkpointGuidance: '',
+      pruneHeadroomRatio: 0.1,
+      replayRetainedTail: true,
       modelPolicies: [],
       auto: true,
     })
     expect(Object.isFrozen(resolved)).toBe(true)
+  })
+
+  it('scales the pruning headroom per model and lets an exact model override both cache policies', () => {
+    const config = resolveConfig({
+      pruneHeadroomRatio: 0.25,
+      modelPolicies: [{ provider: 'p', model: 'm', pruneHeadroomRatio: 0, replayRetainedTail: false }],
+    })
+    expect(resolveCompactSpec(resolveTargetPolicy(config, { provider: 'p', model: 'other' }), 1_001))
+      .toMatchObject({ pruneHeadroomRatio: 0.25, pruneHeadroomTokens: 250, replayRetainedTail: true })
+    expect(resolveCompactSpec(resolveTargetPolicy(config, { provider: 'p', model: 'm' }), 1_001))
+      .toMatchObject({ pruneHeadroomRatio: 0, pruneHeadroomTokens: 0, replayRetainedTail: false })
+  })
+
+  it('tells the summarizer which replayed messages stay, after any domain guidance', () => {
+    const base = compactionInstruction('')
+    expect(compactionInstruction('', 0)).toBe(base)
+
+    const retained = compactionInstruction('', 7)
+    expect(retained.startsWith(base)).toBe(true)
+    expect(retained).toContain('The most recent messages above (7 in total) stay in the conversation verbatim')
+
+    const both = compactionInstruction('Preserve target hosts.', 2)
+    expect(both.indexOf('Preserve target hosts.')).toBeLessThan(both.indexOf('(2 in total)'))
   })
 
   it('carries checkpointGuidance through defaults and exact-model overrides', () => {
@@ -471,6 +500,12 @@ describe('compact configuration and defaults', () => {
       [{ summarizationProvider: 1 }, /summarizationProvider must be a string/],
       [{ summarizationModel: 1 }, /summarizationModel must be a string/],
       [{ checkpointGuidance: 42 }, /checkpointGuidance must be a string/],
+      [{ pruneHeadroomRatio: -0.1 }, /pruneHeadroomRatio \(-0.1\) must be a number in \[0, 1\]/],
+      [{ pruneHeadroomRatio: 1.5 }, /pruneHeadroomRatio \(1.5\) must be a number in \[0, 1\]/],
+      [{ pruneHeadroomRatio: Number.NaN }, /pruneHeadroomRatio \(NaN\) must be a number in \[0, 1\]/],
+      [{ pruneHeadroomRatio: '0.5' }, /pruneHeadroomRatio \(0.5\) must be a number in \[0, 1\]/],
+      [{ replayRetainedTail: 'yes' }, /replayRetainedTail must be a boolean/],
+      [{ modelPolicies: [{ provider: MODEL, model: MODEL, pruneHeadroomRatio: 2 }] }, /modelPolicies\[0\]\.pruneHeadroomRatio/],
       [{ summarizationProvider: MODEL }, /must be set together/],
       [{ summarizationModel: MODEL }, /must be set together/],
       [{ summarizationProvider: '' }, /must be set together/],
@@ -953,27 +988,165 @@ describe('optional model-free tool-result pruning', () => {
     expect(session.surface.replaceGeneration).toBe(1)
   })
 
-  it('stops pruning as soon as the surface is back under the threshold', async () => {
-    // Every replacement breaks the cached request prefix from that node on;
-    // with three oversized results and a budget one prune satisfies, the
-    // other two stay intact (one replacement = one surface generation).
+  it('prunes every over-budget result in one pass when that restores the headroom', async () => {
+    // The oldest replacement already makes the provider re-read the request
+    // from that node on, so a pass that runs at all takes every result: three
+    // replacements, three surface generations, and no summary.
     const ctx = createContext(12_000)
-    void new ToolResultPruner(ctx, pruneConfig)
+    const prune = new ToolResultPruner(ctx, pruneConfig)
     const compact = new TestCompactionEngine(ctx, {
       auto: false,
       thresholdRatio: 0.5,
       retainTokens: 50,
     })
     const session = toolConversation()
-    expect(ctx.tokenMeter.measure(session).totalTokens).toBeGreaterThanOrEqual(6_000)
+    const before = ctx.tokenMeter.measure(session).totalTokens
+    const preview = prune.previewSession(session)
+    expect(before).toBeGreaterThanOrEqual(6_000)
+    expect(before - preview.tokensRemoved).toBeLessThan(6_000 - 1_200)
 
     expect(await compactIfNeeded(compact, session)).toBeNull()
     expect(compact.calls).toHaveLength(0)
-    expect(ctx.tokenMeter.measure(session).totalTokens).toBeLessThan(6_000)
-    expect(session.surface.replaceGeneration).toBe(1)
+    expect(ctx.tokenMeter.measure(session).totalTokens).toBe(before - preview.tokensRemoved)
+    expect(session.surface.replaceGeneration).toBe(3)
   })
 
-  it('summarizes the pruned surface when pruning is insufficient', async () => {
+  it('summarizes the surface as it stands when pruning cannot restore the headroom', async () => {
+    // Same session, but the pass must now free a third of the window below the
+    // threshold, which three small results cannot: no result is rewritten, and
+    // the summarizer reads them in full.
+    const ctx = createContext(12_000)
+    void new ToolResultPruner(ctx, pruneConfig)
+    const compact = new TestCompactionEngine(ctx, {
+      auto: false,
+      thresholdRatio: 0.5,
+      retainTokens: 50,
+      pruneHeadroomRatio: 1 / 3,
+    })
+    const session = toolConversation()
+
+    expect(await compactIfNeeded(compact, session)).not.toBeNull()
+    expect(compact.calls).toHaveLength(1)
+    expect(summarizedText(compact.calls[0]!.input)).toContain('result 1 '.repeat(300))
+    expect(summarizedText(compact.calls[0]!.input)).not.toContain('tool result middle pruned')
+    expect(session.events.some(event => event.type === 'compaction/prune')).toBe(false)
+  })
+
+  it('never prunes on pressure at headroom ratio 1 and accepts any clearing pass at 0', async () => {
+    const never = createContext(12_000)
+    void new ToolResultPruner(never, pruneConfig)
+    const summarizing = new TestCompactionEngine(never, {
+      auto: false, thresholdRatio: 0.5, retainTokens: 50, pruneHeadroomRatio: 1,
+    })
+    const summarized = toolConversation()
+    expect(await compactIfNeeded(summarizing, summarized)).not.toBeNull()
+    expect(summarized.events.some(event => event.type === 'compaction/prune')).toBe(false)
+
+    // One token under the threshold after the pass is enough at ratio 0.
+    const session = toolConversation()
+    const relief = new ToolResultPruner(createContext(), pruneConfig).previewSession(session).tokensRemoved
+    const total = createContext().tokenMeter.measure(session).totalTokens
+    const any = createContext(total - relief + 1)
+    void new ToolResultPruner(any, pruneConfig)
+    const pruning = new TestCompactionEngine(any, {
+      auto: false, thresholdRatio: 1, retainTokens: 50, pruneHeadroomRatio: 0,
+    })
+    expect(await compactIfNeeded(pruning, session)).toBeNull()
+    expect(pruning.calls).toHaveLength(0)
+    expect(session.surface.replaceGeneration).toBe(3)
+  })
+
+  it('prunes as the only reduction left when nothing can be summarized', async () => {
+    // One indivisible tool unit: no range to summarize, and a headroom the
+    // pass cannot restore, so it does not run ahead of the range selection.
+    const ctx = createContext(1_000)
+    void new ToolResultPruner(ctx, pruneConfig)
+    const compact = new TestCompactionEngine(ctx, {
+      auto: false,
+      thresholdRatio: 0.5,
+      retainTokens: 50,
+      pruneHeadroomRatio: 0.5,
+    })
+    const session = oversizedToolResult()
+    expect(ctx.tokenMeter.measure(session).totalTokens).toBeGreaterThanOrEqual(500)
+
+    expect(await compactIfNeeded(compact, session)).toBeNull()
+    expect(compact.calls).toHaveLength(0)
+    expect(session.surface.replaceGeneration).toBe(1)
+    expect(ctx.tokenMeter.measure(session).totalTokens).toBeLessThan(500)
+  })
+
+  describe('when the summary fails on the untouched surface', () => {
+    /** A window whose threshold the pass clears by 100 tokens without restoring the headroom. */
+    function clearable(session: Session): { ctx: Context; thresholdTokens: number } {
+      const probe = createContext()
+      const total = probe.tokenMeter.measure(session).totalTokens
+      const relief = new ToolResultPruner(probe, pruneConfig).previewSession(session).tokensRemoved
+      const thresholdTokens = total - relief + 100
+      const ctx = createContext(2 * thresholdTokens)
+      void new ToolResultPruner(ctx, pruneConfig)
+      return { ctx, thresholdTokens }
+    }
+    const failing: BasicCompactionConfig = { auto: false, thresholdRatio: 0.5, retainTokens: 50, pruneHeadroomRatio: 0.4 }
+    const pruned = (session: Session): boolean => session.events.some(event => event.type === 'compaction/prune')
+
+    it('prunes when that alone clears the threshold, and still reports the failure', async () => {
+      const session = toolConversation()
+      const { ctx, thresholdTokens } = clearable(session)
+      const compact = new TestCompactionEngine(ctx, failing)
+      compact.error = new Error('summary unavailable')
+
+      await expect(compactIfNeeded(compact, session)).rejects.toThrow('summary unavailable')
+      expect(compact.calls).toHaveLength(1)
+      expect(pruned(session)).toBe(true)
+      expect(ctx.tokenMeter.measure(session).totalTokens).toBe(thresholdTokens - 100)
+    })
+
+    it('leaves the surface alone when pruning would not clear the threshold', async () => {
+      const ctx = createContext(2_000)
+      void new ToolResultPruner(ctx, pruneConfig)
+      const compact = new TestCompactionEngine(ctx, failing)
+      compact.error = new Error('summary unavailable')
+      const session = toolConversation()
+
+      await expect(compactIfNeeded(compact, session)).rejects.toThrow('summary unavailable')
+      expect(pruned(session)).toBe(false)
+    })
+
+    it('leaves the surface alone when the step was cancelled', async () => {
+      const session = toolConversation()
+      const compact = new TestCompactionEngine(clearable(session).ctx, failing)
+      const controller = new AbortController()
+      compact.mutateDuringSummary = () => {
+        controller.abort()
+        throw new Error('cancelled mid-summary')
+      }
+
+      await expect(compact.compactIfNeeded(agent(session, MODEL), 'pressure', controller.signal))
+        .rejects.toThrow('cancelled mid-summary')
+      expect(pruned(session)).toBe(false)
+    })
+  })
+
+  it('reports a second summary that fails without pruning again', async () => {
+    // The first checkpoint lands and the retained result is pruned after it;
+    // the second summary is as large as the checkpoint it would replace.
+    const ctx = createContext(2_000)
+    void new ToolResultPruner(ctx, pruneConfig)
+    const compact = new TestCompactionEngine(ctx, { auto: false, thresholdRatio: 0.5, retainTokens: 50 })
+    compact.summary = [{ type: 'text', text: 'large checkpoint '.repeat(260) }]
+    const session = toolConversation()
+
+    await expect(compactIfNeeded(compact, session)).rejects.toThrow(/summary is not smaller/)
+    expect(compact.calls).toHaveLength(2)
+    expect(session.events.filter(event => event.type === 'compaction/prune')).toHaveLength(1)
+  })
+
+  it('prunes the retained surface after the checkpoint when the summary alone leaves pressure', async () => {
+    // Pruning cannot clear this window by itself, so the summary runs over the
+    // untouched surface. The retained tail still holds an over-budget result
+    // that keeps pressure above the threshold; it is pruned once the checkpoint
+    // has replaced the head, instead of spending a second summary.
     const ctx = createContext(2_000)
     void new ToolResultPruner(ctx, pruneConfig)
     const compact = new TestCompactionEngine(ctx, {
@@ -985,8 +1158,51 @@ describe('optional model-free tool-result pruning', () => {
 
     expect(await compactIfNeeded(compact, session)).not.toBeNull()
     expect(compact.calls).toHaveLength(1)
-    expect(summarizedText(compact.calls[0]!.input)).toContain('tool result middle pruned')
-    expect(summarizedText(compact.calls[0]!.input)).not.toContain('result 1 '.repeat(300))
+    expect(summarizedText(compact.calls[0]!.input)).not.toContain('tool result middle pruned')
+    const kinds = session.events.map(event => event.type)
+    expect(kinds.indexOf('compaction/prune')).toBeGreaterThan(kinds.indexOf('compaction/end'))
+    expect(ctx.tokenMeter.measure(session).totalTokens).toBeLessThan(1_000)
+  })
+
+  it('spends another summary when pruning the retained surface is not enough', async () => {
+    // The first checkpoint is too large to clear pressure even once the
+    // retained result is pruned; the second one is small enough.
+    const ctx = createContext(2_000)
+    void new ToolResultPruner(ctx, pruneConfig)
+    const compact = new TestCompactionEngine(ctx, {
+      auto: false,
+      thresholdRatio: 0.5,
+      retainTokens: 50,
+    })
+    compact.summary = [{ type: 'text', text: 'large checkpoint '.repeat(260) }]
+    compact.mutateDuringSummary = () => {
+      if (compact.calls.length === 2) compact.summary = [{ type: 'text', text: 'small checkpoint' }]
+    }
+    const session = toolConversation()
+
+    expect(await compactIfNeeded(compact, session)).not.toBeNull()
+    expect(compact.calls).toHaveLength(2)
+    expect(session.events.filter(event => event.type === 'compaction/prune')).toHaveLength(1)
+  })
+
+  it('goes straight to another summary when the retained surface has nothing over budget', async () => {
+    const ctx = createContext()
+    void new ToolResultPruner(ctx, pruneConfig)
+    const compact = new TestCompactionEngine(ctx, {
+      auto: false,
+      compactionRetries: 1,
+      thresholdRatio: 0.3,
+      retainTokens: 180,
+    })
+    compact.summary = Array.from({ length: 7 }, (_, index) => ({ type: 'text', text: `summary ${index}` }))
+    compact.mutateDuringSummary = () => {
+      if (compact.calls.length === 2) compact.summary = [{ type: 'text', text: 'small checkpoint' }]
+    }
+    const session = conversation(4)
+
+    expect(await compactIfNeeded(compact, session)).not.toBeNull()
+    expect(compact.calls).toHaveLength(2)
+    expect(session.events.some(event => event.type === 'compaction/prune')).toBe(false)
   })
 
   it('retains the original compaction-basic behavior without the optional plugin', async () => {
@@ -1005,6 +1221,119 @@ describe('optional model-free tool-result pruning', () => {
       .toEqual({ type: 'text', text: 'X'.repeat(3_000) })
     expect(session.events.filter(event =>
       event.type === 'tool/result' && event.surfaceOp !== 'append')).toHaveLength(0)
+  })
+})
+
+describe('retained-tail replay on step pressure', () => {
+  // A window that fits the pressured surface, a small output cap and the instruction.
+  const replayConfig: BasicCompactionConfig = { auto: false, thresholdRatio: 0.5, retainTokens: 900, maxTokens: 100 }
+
+  /** The summary event of the only compaction in a session. */
+  function summaryData(session: Session): unknown {
+    return session.events.findLast(event => event.type === 'compaction/summary')?.data
+  }
+
+  it('replays the retained tail after the span, so the request is the last one plus the instruction', async () => {
+    const compact = new TestCompactionEngine(createContext(12_000), replayConfig)
+    const session = toolConversation()
+    const before = [...session.surface.nodes]
+    const conversationMessages = session.deriveMessages()
+
+    const result = await compactIfNeeded(compact, session)
+
+    const retainedSeqs = before.slice(result!.shadowedSeqs.length)
+    expect(retainedSeqs.length).toBeGreaterThan(0)
+    const { input } = compact.calls[0]!
+    expect(input.retained).toHaveLength(retainedSeqs.length)
+    expect([...input.messages, ...input.retained!]).toEqual(conversationMessages)
+    expect(summaryData(session)).toMatchObject({ shadowedSeqs: result!.shadowedSeqs, retainedSeqs })
+  })
+
+  it.each([
+    ['the policy turns it off', { ...replayConfig, replayRetainedTail: false }],
+    ['the request and its output cap exceed the window', { ...replayConfig, maxTokens: 6_000 }],
+    ['another provider writes the summary', { ...replayConfig, summarizationProvider: 'other', summarizationModel: MODEL }],
+    ['another model writes the summary', { ...replayConfig, summarizationProvider: MODEL, summarizationModel: 'other' }],
+  ])('replays the span alone when %s', async (_label, config) => {
+    const compact = new TestCompactionEngine(createContext(12_000), config)
+    const session = toolConversation()
+
+    expect(await compactIfNeeded(compact, session)).not.toBeNull()
+    expect(compact.calls[0]!.input).not.toHaveProperty('retained')
+    expect(summaryData(session)).not.toHaveProperty('retainedSeqs')
+  })
+
+  it('does not log retained nodes for a summarizer that condensed the span alone', async () => {
+    const compact = new TestCompactionEngine(createContext(12_000), replayConfig)
+    compact.ignoreRetained = true
+    const session = toolConversation()
+
+    expect(await compactIfNeeded(compact, session)).not.toBeNull()
+    expect(compact.calls[0]!.input.retained).toBeDefined()
+    expect(summaryData(session)).not.toHaveProperty('retainedSeqs')
+  })
+
+  it('replays the retained tail on the first summary only', async () => {
+    // A first checkpoint too large to clear pressure forces a second summary,
+    // whose request follows a rewritten head and so replays the span alone.
+    const compact = new TestCompactionEngine(createContext(12_000), replayConfig)
+    compact.summary = [{ type: 'text', text: 'large checkpoint '.repeat(1_180) }]
+    compact.mutateDuringSummary = () => {
+      if (compact.calls.length === 2) compact.summary = [{ type: 'text', text: 'small checkpoint' }]
+    }
+    const session = toolConversation()
+
+    expect(await compactIfNeeded(compact, session)).not.toBeNull()
+    expect(compact.calls).toHaveLength(2)
+    expect(compact.calls[0]!.input.retained).toBeDefined()
+    expect(compact.calls[1]!.input).not.toHaveProperty('retained')
+  })
+
+  it('replays the retained tail when the policy names the routed model as the summarizer', async () => {
+    const compact = new TestCompactionEngine(createContext(12_000), {
+      ...replayConfig,
+      summarizationProvider: MODEL,
+      summarizationModel: MODEL,
+    })
+    const session = toolConversation()
+
+    expect(await compactIfNeeded(compact, session)).not.toBeNull()
+    expect(compact.calls[0]!.input.retained).toBeDefined()
+  })
+
+  it('replays the span alone when the retained surface ends on an unanswered tool call', async () => {
+    const compact = new TestCompactionEngine(createContext(12_000), replayConfig)
+    const session = toolConversation()
+    session.append('step/start', { turn: 4, step: 1 })
+    session.append('assistant/message', {
+      turn: 4,
+      step: 1,
+      message: createMessage({
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: CallId('unanswered'), name: 'read', arguments: '{}' }],
+        source: { kind: 'model', provider: MODEL, model: MODEL },
+      }),
+    }, { surfaceOp: 'append' })
+
+    expect(await compactIfNeeded(compact, session)).not.toBeNull()
+    expect(compact.calls[0]!.input).not.toHaveProperty('retained')
+  })
+
+  it('drops the retained tail before shrinking the span when the summary request overflows', async () => {
+    const compact = new TestCompactionEngine(createContext(12_000), replayConfig)
+    compact.mutateDuringSummary = () => {
+      if (compact.calls.length === 1) {
+        throw Object.assign(new Error('request exceeds the context window'), { code: CONTEXT_WINDOW_EXCEEDED_CODE })
+      }
+    }
+    const session = toolConversation()
+
+    expect(await compactIfNeeded(compact, session)).not.toBeNull()
+    expect(compact.calls).toHaveLength(2)
+    expect(compact.calls[0]!.input.retained).toBeDefined()
+    expect(compact.calls[1]!.input).not.toHaveProperty('retained')
+    expect(compact.calls[1]!.input.messages).toEqual(compact.calls[0]!.input.messages)
+    expect(summaryData(session)).not.toHaveProperty('retainedSeqs')
   })
 })
 
@@ -1464,6 +1793,7 @@ class ExposedCompactionEngine extends BasicCompactionEngine {
     maxTokens?: number
     truncated?: boolean
     usage?: TokenUsage
+    retainedSent?: true
   }> {
     return this.summarize(input, owner, signal)
   }
@@ -1568,6 +1898,27 @@ describe('default one-shot summarizer', () => {
     expect(lastText).toContain('Write concise English engineering prose.')
     expect(lastText).toContain('numeric values, function signatures, and syntax fragments.')
     expect(lastText).toContain('## Primary Request and Intent')
+  })
+
+  it('places retained messages between the span and an instruction that names them', async () => {
+    const { adapter, compact } = await summarizerHarness([{ type: 'text', text: 'summary' }])
+    const span = promptInput('summarized span').messages[0]!
+    const retained = promptInput('retained tail').messages[0]!
+    const lastText = (): string => {
+      const block = adapter.lastOptions?.messages.at(-1)?.content[0]
+      return block?.type === 'text' ? block.text : ''
+    }
+
+    const withTail = await compact.runSummarize({ messages: [span], retained: [retained] }, agent(conversation(1), MODEL))
+    expect(adapter.lastOptions?.messages.slice(0, 2)).toEqual([span, retained])
+    expect(adapter.lastOptions?.messages).toHaveLength(3)
+    expect(lastText()).toContain('(1 in total) stay in the conversation verbatim')
+    expect(withTail.retainedSent).toBe(true)
+
+    const spanOnly = await compact.runSummarize({ messages: [span] }, agent(conversation(1), MODEL))
+    expect(adapter.lastOptions?.messages).toHaveLength(2)
+    expect(lastText()).not.toContain('stay in the conversation verbatim')
+    expect(spanOnly).not.toHaveProperty('retainedSent')
   })
 
   it('applies the routed model policy without changing the replayed prefix', async () => {

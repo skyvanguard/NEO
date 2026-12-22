@@ -305,6 +305,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   CompactionResult: 'compaction.md',
   CompactionTrigger: 'compaction.md',
   PruneOptions: 'compaction.md',
+  PrunePreview: 'compaction.md',
   PruneResult: 'compaction.md',
   FileReadOutcome: 'filesystem.md',
   FsDirEntry: 'filesystem.md',

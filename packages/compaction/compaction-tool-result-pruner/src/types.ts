@@ -63,6 +63,16 @@ export interface PruneOptions {
   readonly ageMask?: AgeMaskPolicy
 }
 
+/** What one whole-surface pruning pass would remove, measured without appending anything. */
+export interface PrunePreview {
+  /** Tool results the pass would replace. */
+  readonly replacements: number
+  /** Total Unicode code points the replacements would remove. */
+  readonly charsRemoved: number
+  /** Drop in the token meter's request pressure once every replacement landed. */
+  readonly tokensRemoved: number
+}
+
 /** Aggregate outcome of one stable-surface pruning pass. */
 export interface PruneResult {
   /** Replacements in the snapshotted surface order. */

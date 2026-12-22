@@ -18,6 +18,7 @@ import type {
   AgeMaskPolicy,
   PrunedEntry,
   PruneOptions,
+  PrunePreview,
   PruneResult,
   ResolvedConfig,
   ToolResultPruneConfig,
@@ -28,6 +29,7 @@ export type {
   AgeMaskPolicy,
   PrunedEntry,
   PruneOptions,
+  PrunePreview,
   PruneResult,
   ResolvedConfig,
   ToolResultPruneConfig,
@@ -42,6 +44,13 @@ declare module '@neo/cordis' {
 interface SnapshotCandidate {
   readonly seq: number
   readonly event: SessionEvent<'tool/result'>
+}
+
+/** One over-budget tool result paired with the smaller message that would replace it. */
+interface PlannedReplacement extends SnapshotCandidate {
+  readonly message: ToolResultMessage
+  readonly charsBefore: number
+  readonly charsAfter: number
 }
 
 /** A validated age-mask: the recency count and the resolved tighter old budget. */
@@ -180,6 +189,72 @@ export class ToolResultPruner extends Service {
   }
 
   /**
+   * Plan the replacement of every over-budget tool result on the current
+   * surface, oldest first. The candidate list is fixed before the first
+   * replacement is yielded, so a caller that appends between iterations still
+   * walks the surface as it was when iteration began.
+   * @param session - session whose current surface is read.
+   * @param ageMask - optional tighter budget for all but the newest results.
+   * @yields each over-budget result with its replacement message and sizes.
+   */
+  private * plan(session: Session, ageMask: AgeMaskPolicy | undefined): Generator<PlannedReplacement> {
+    const candidates: SnapshotCandidate[] = []
+    for (const seq of [...session.surface.nodes]) {
+      const event = session.events[seq]
+      /* v8 ignore next -- surface seqs are validated contiguous log references. */
+      if (event?.type === 'tool/result') candidates.push({ seq, event })
+    }
+
+    // Age-masking resolves one tighter budget and the cutoff index below which
+    // candidates (oldest first in surface order) are "old". Absent, every
+    // candidate uses the single service budget, leaving the pass unchanged.
+    const age = resolveAgeMask(ageMask, this.config)
+    const oldBefore = age === undefined ? 0 : Math.max(0, candidates.length - age.keepRecent)
+
+    for (const [index, { seq, event }] of candidates.entries()) {
+      const result = event.data.message.content[0]
+      const budget = age !== undefined && index < oldBefore ? age.oldBudget : this.config
+      const content = this.pruneToBudget(result.content, budget)
+      if (content === null) continue
+      yield {
+        seq,
+        event,
+        message: freezeMessage<ToolResultMessage>({
+          ...event.data.message,
+          content: [{
+            ...result,
+            content,
+          }] as [typeof result],
+        }),
+        charsBefore: this.measureContent(result.content),
+        charsAfter: this.measureContent(content),
+      }
+    }
+  }
+
+  /**
+   * Size what {@link pruneSession} would remove from the current surface
+   * without appending anything, so a caller can decide whether a pass is worth
+   * the cached request prefix it breaks. The token figure is the amount by
+   * which the injected token meter's request pressure drops after the pass.
+   * @param session - session whose current surface is read.
+   * @param options - the `ageMask` the pass would run with, if any.
+   * @returns the number of replacements and their character and token savings.
+   */
+  previewSession(session: Session, options: Pick<PruneOptions, 'ageMask'> = {}): PrunePreview {
+    const meter = this.ctx.tokenMeter
+    let replacements = 0
+    let charsRemoved = 0
+    let tokensRemoved = 0
+    for (const planned of this.plan(session, options.ageMask)) {
+      replacements += 1
+      charsRemoved += planned.charsBefore - planned.charsAfter
+      tokensRemoved += meter.estimateMessage(planned.event.data.message) - meter.estimateMessage(planned.message)
+    }
+    return { replacements, charsRemoved, tokensRemoved }
+  }
+
+  /**
    * Prune every over-budget tool result from one stable current-surface snapshot.
    * Each replacement preserves the complete event data except for `content`,
    * cites the shadowed node so replay can recover the replacement input, and is
@@ -194,35 +269,9 @@ export class ToolResultPruner extends Service {
    * earlier in the pass remain durable.
    */
   pruneSession(session: Session, options: PruneOptions = {}): PruneResult {
-    const candidates: SnapshotCandidate[] = []
-    for (const seq of [...session.surface.nodes]) {
-      const event = session.events[seq]
-      /* v8 ignore next -- surface seqs are validated contiguous log references. */
-      if (event?.type === 'tool/result') candidates.push({ seq, event })
-    }
-
-    // Age-masking resolves one tighter budget and the cutoff index below which
-    // candidates (oldest first in surface order) are "old". Absent, every
-    // candidate uses the single service budget, leaving the pass unchanged.
-    const age = resolveAgeMask(options.ageMask, this.config)
-    const oldBefore = age === undefined ? 0 : Math.max(0, candidates.length - age.keepRecent)
-
     const pruned: PrunedEntry[] = []
     let charsRemoved = 0
-    for (const [index, { seq, event }] of candidates.entries()) {
-      const result = event.data.message.content[0]
-      const budget = age !== undefined && index < oldBefore ? age.oldBudget : this.config
-      const content = this.pruneToBudget(result.content, budget)
-      if (content === null) continue
-      const charsBefore = this.measureContent(result.content)
-      const charsAfter = this.measureContent(content)
-      const message = freezeMessage<ToolResultMessage>({
-        ...event.data.message,
-        content: [{
-          ...result,
-          content,
-        }] as [typeof result],
-      })
+    for (const { seq, event, message, charsBefore, charsAfter } of this.plan(session, options.ageMask)) {
       // Shadow-price protocol: the metering event and its replacement are
       // appended synchronously adjacent, so pure consumers subtract the
       // shadowed node's heuristic price without retaining per-node state.

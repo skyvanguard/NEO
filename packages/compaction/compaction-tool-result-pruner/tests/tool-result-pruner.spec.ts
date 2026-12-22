@@ -243,6 +243,32 @@ describe('ToolResultPruner session transaction', () => {
     expect(second).toEqual({ pruned: [], charsRemoved: 0 })
   })
 
+  it('previews exactly what a pass removes without appending anything', () => {
+    const session = Session.create(SessionId('preview'))
+    appendToolStep(session, 1, 'a', [{ type: 'text', text: 'A'.repeat(100) }])
+    appendToolStep(session, 2, 'b', [{ type: 'text', text: 'short' }])
+    appendToolStep(session, 3, 'c', [{ type: 'text', text: 'C'.repeat(80) }])
+    session.append('turn/start', {
+      turn: 4,
+    })
+    const prune = service()
+    const seq = session.seq
+    const pressure = METER.measure(session).totalTokens
+
+    const preview = prune.previewSession(session)
+    expect(session.seq).toBe(seq)
+    expect(session.surface.replaceGeneration).toBe(0)
+
+    const result = prune.pruneSession(session)
+    expect(preview).toEqual({
+      replacements: 2,
+      charsRemoved: result.charsRemoved,
+      tokensRemoved: pressure - METER.measure(session).totalTokens,
+    })
+    expect(preview.tokensRemoved).toBeGreaterThan(0)
+    expect(prune.previewSession(session)).toEqual({ replacements: 0, charsRemoved: 0, tokensRemoved: 0 })
+  })
+
   it('stops pruning once the caller reports the pressure is relieved', () => {
     // Every replacement rewrites a surface node, which breaks the cached
     // request prefix from that node on: once the budget is met, further
@@ -320,6 +346,17 @@ describe('ToolResultPruner age-aware masking (COMPACT-2)', () => {
       expect(entry.charsBefore).toBe(100)
       expect(entry.charsAfter).toBeLessThanOrEqual(50)
     }
+  })
+
+  it('previews an age-masked pass under the same policy', () => {
+    const session = threeSteps('aged-preview')
+    const prune = service(NORMAL)
+    const policy = { ageMask: { keepRecent: 1, oldBudget: SMALL } }
+    expect(prune.previewSession(session).replacements).toBe(0)
+
+    const preview = prune.previewSession(session, policy)
+    expect(preview.replacements).toBe(2)
+    expect(preview.charsRemoved).toBe(prune.pruneSession(session, policy).charsRemoved)
   })
 
   it('treats nothing as old when keepRecent covers every result', () => {
