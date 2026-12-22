@@ -15,7 +15,10 @@ export type TriggerContentProps = PropsRuntime<'settings.trigger'> & PropsLocale
 export type HeaderContentProps = PropsRuntime<'settings.header'> & PropsLocale<'settings'>
 
 /**
- * Render the trigger row content (icon; label only in the wide column).
+ * Render the trigger row content: icon plus label. The rail shows the icon
+ * alone but keeps the label in the tree, visually hidden — it is the
+ * button's only accessible name, and the rail is the default state on a
+ * narrow screen.
  * @param props - composed slot props.
  * @returns the trigger content fragment.
  */
@@ -23,7 +26,7 @@ export function TriggerContent({ wide, t }: TriggerContentProps) {
   return (
     <>
       {wide ? <IconSettingsOutline16 size={16} /> : <IconSettingsOutline14 size={18} />}
-      {wide && <span className={css.triggerLabel}>{t('trigger')}</span>}
+      <span className={wide ? css.triggerLabel : css.triggerLabelHidden}>{t('trigger')}</span>
     </>
   )
 }

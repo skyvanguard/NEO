@@ -15,7 +15,7 @@ import { act, cleanup, render } from '@testing-library/react'
 import { useSyncExternalStore } from 'react'
 import { AppFrame } from '@neo/client-ui-layout/src/client/AppFrame.tsx'
 import type { AppFrameProps } from '@neo/client-ui-layout/src/client/AppFrame.tsx'
-import { SIDEBAR_COLLAPSED } from '@neo/client-ui-layout/src/client/columns.ts'
+import { SIDEBAR_COLLAPSED, SIDEBAR_FLOAT_GUTTER } from '@neo/client-ui-layout/src/client/columns.ts'
 import { createLayoutStore } from '@neo/client-ui-layout/src/client/stores.ts'
 import type {
   SessionId, SessionListState, WorkspaceListState,
@@ -325,6 +325,150 @@ describe('AppFrame — narrow-viewport auto-collapse', () => {
     frameWidth = 1920
     act(() => { fireResize?.(); vi.advanceTimersByTime(20) })
     expect(tracks(frame)).toEqual([400, 0])
+  })
+})
+
+describe('AppFrame — floating sidebar on a phone-width frame', () => {
+  const sidebarCol = (frame: HTMLElement) => frame.querySelector<HTMLElement>('[class*="sidebarCol"]')!
+  const scrim = (frame: HTMLElement) => frame.querySelector<HTMLElement>('[class*="scrim"]')
+  const lastSidebarProps = (slotCalls: { key: string; props: unknown }[]) => slotCalls.filter(c => c.key === 'sidebar').at(-1)!.props
+
+  it('mounts as the rail: floating column at the rail width, no scrim, no handle', () => {
+    frameWidth = 390
+    const { frame, slotCalls } = mountFrame()
+    expect(tracks(frame)).toEqual([SIDEBAR_COLLAPSED, 0])
+    expect(frame.hasAttribute('data-sidebar-floating')).toBe(true)
+    expect(frame.hasAttribute('data-sidebar-collapsed')).toBe(true)
+    expect(sidebarCol(frame).style.width).toBe(`${SIDEBAR_COLLAPSED}px`)
+    expect(lastSidebarProps(slotCalls)).toEqual({ collapsed: true, width: SIDEBAR_COLLAPSED })
+    expect(scrim(frame)).toBeNull()
+    expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(0)
+  })
+
+  it('mirrors the floating reading into the store, both ways', () => {
+    frameWidth = 390
+    const { instance } = mountFrame()
+    expect(instance.getSnapshot().floating).toBe(true)
+    frameWidth = 900
+    act(() => { fireResize?.(); vi.advanceTimersByTime(20) })
+    expect(instance.getSnapshot().floating).toBe(false)
+  })
+
+  it('expanding widens the column over the center: the track stays at the rail', () => {
+    frameWidth = 390
+    const { frame, instance, slotCalls } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(tracks(frame)).toEqual([SIDEBAR_COLLAPSED, 0])
+    expect(frame.hasAttribute('data-sidebar-collapsed')).toBe(false)
+    expect(sidebarCol(frame).style.width).toBe('280px')
+    expect(lastSidebarProps(slotCalls)).toEqual({ collapsed: false, width: 280 })
+    expect(scrim(frame)).not.toBeNull()
+    // A floating sidebar is sized by the frame: no resize handle.
+    expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(0)
+  })
+
+  it('caps the expanded width so the dismiss gutter stays uncovered', () => {
+    frameWidth = 320
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(sidebarCol(frame).style.width).toBe(`${320 - SIDEBAR_FLOAT_GUTTER}px`)
+  })
+
+  it('a tap on the scrim dismisses the sidebar', () => {
+    frameWidth = 390
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    act(() => { scrim(frame)!.click() })
+    expect(instance.getSnapshot().narrowExpanded).toBe(false)
+    expect(scrim(frame)).toBeNull()
+    expect(sidebarCol(frame).style.width).toBe(`${SIDEBAR_COLLAPSED}px`)
+  })
+
+  it('picking another session hands the screen back to the conversation', () => {
+    frameWidth = 390
+    const { frame, instance, rerenderFrame } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    // Re-rendering on the same session keeps it open.
+    act(() => { rerenderFrame() })
+    expect(instance.getSnapshot().narrowExpanded).toBe(true)
+    selectedSession.current = 's-other' as SessionId
+    act(() => { rerenderFrame() })
+    expect(instance.getSnapshot().narrowExpanded).toBe(false)
+    expect(scrim(frame)).toBeNull()
+  })
+
+  it('starting a blank session dismisses it too', () => {
+    frameWidth = 390
+    const { instance, rerenderFrame } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    selectedSession.current = 's-blank' as SessionId
+    selectedSessionBlank.current = true
+    act(() => { rerenderFrame() })
+    expect(instance.getSnapshot().narrowExpanded).toBe(false)
+  })
+
+  it('a session change leaves a sidebar that keeps its track open', () => {
+    frameWidth = 980
+    const { frame, instance, rerenderFrame } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(frame.hasAttribute('data-sidebar-floating')).toBe(false)
+    expect(sidebarCol(frame).style.width).toBe('')
+    selectedSession.current = 's-other' as SessionId
+    act(() => { rerenderFrame() })
+    expect(instance.getSnapshot().narrowExpanded).toBe(true)
+    expect(tracks(frame)).toEqual([280, 0])
+  })
+
+  it('the current Session dropping out and returning is not a move: the sidebar stays open', () => {
+    frameWidth = 390
+    const { instance, rerenderFrame } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    selectedSession.current = undefined
+    act(() => { rerenderFrame() })
+    expect(instance.getSnapshot().narrowExpanded).toBe(true)
+    selectedSession.current = 's-test' as SessionId
+    act(() => { rerenderFrame() })
+    expect(instance.getSnapshot().narrowExpanded).toBe(true)
+  })
+
+  it('picking a Session from the unselected state dismisses it', () => {
+    frameWidth = 390
+    selectedSession.current = undefined
+    const { instance, rerenderFrame } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    selectedSession.current = 's-first' as SessionId
+    act(() => { rerenderFrame() })
+    expect(instance.getSnapshot().narrowExpanded).toBe(false)
+  })
+
+  it('a drag on a track-width narrow frame cannot turn the sidebar floating mid-gesture', () => {
+    // 820px seats the default sidebar beside a 540px center; dragging it to
+    // its ceiling squeezes the center to 400px and must still be a track —
+    // a mode change here would unmount the handle under the pointer.
+    frameWidth = 820
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    const handle = frame.querySelectorAll('[class*="handle"]')[0]!
+    drag(handle, 280, 600)
+    expect(instance.getSnapshot().sidebar).toBe(420)
+    expect(frame.hasAttribute('data-sidebar-floating')).toBe(false)
+    expect(tracks(frame)).toEqual([420, 0])
+    expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(1)
+    // The gesture ended through its own pointerup: track transitions are back on.
+    expect(frame.hasAttribute('data-dragging')).toBe(false)
+  })
+
+  it('widening past the float floor while open seats the sidebar back in its track', () => {
+    frameWidth = 390
+    const { frame, instance } = mountFrame()
+    act(() => { instance.actions.toggleSidebar() })
+    frameWidth = 900
+    act(() => { fireResize?.(); vi.advanceTimersByTime(20) })
+    expect(frame.hasAttribute('data-sidebar-floating')).toBe(false)
+    expect(tracks(frame)).toEqual([280, 0])
+    expect(sidebarCol(frame).style.width).toBe('')
+    expect(scrim(frame)).toBeNull()
+    expect(frame.querySelectorAll('[class*="handle"]')).toHaveLength(1)
   })
 })
 

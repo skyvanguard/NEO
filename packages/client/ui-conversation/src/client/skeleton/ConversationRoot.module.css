@@ -132,6 +132,20 @@
   display: none;
 }
 
+/* Phone-width screens (the layout seats the conversation beside the rail
+   only): desktop gutters would spend a sixth of the row, so the title gets
+   them back. */
+@media (max-width: 640px) {
+  .header {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+
+  .headerUtilities {
+    margin-left: 8px;
+  }
+}
+
 /* figma Tab_Group 34:11441: 35px strip, gap 36, pad-left 8, tabs bottom-aligned. */
 .tabs {
   position: relative;

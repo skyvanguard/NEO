@@ -10,7 +10,9 @@
  * SIDEBAR_COLLAPSED control rail while closed details resolve to zero width.
  * The SIDEBAR_AUTO_COLLAPSE breakpoint is consumed by AppFrame, which decides
  * the effective sidebar preference before solving; the solver itself stays
- * breakpoint-free.
+ * breakpoint-free. On a frame too narrow to seat an expanded sidebar beside a
+ * usable center, the sidebar stops being a track: floatingSidebarWidth
+ * resolves it as a layer over the center instead.
  */
 
 /** Resolved widths for one frame; center may drop below CENTER_MIN only at the final fallback. */
@@ -31,6 +33,13 @@ export const SIDEBAR_COLLAPSED = 56
  * LG breakpoint); a manual toggle below it re-expands over the squeezed center
  * (stores.ts narrowExpanded). */
 export const SIDEBAR_AUTO_COLLAPSE = 1024
+/** Center width a frame must keep beside the default sidebar for the sidebar to
+ * take a track; on a narrower frame it floats over the center instead. Under
+ * this the conversation header and composer no longer fit their own controls,
+ * so squeezing reads as broken. */
+export const CENTER_FLOAT_MIN = 480
+/** Strip a floating sidebar always leaves uncovered — the tap target that dismisses it. */
+export const SIDEBAR_FLOAT_GUTTER = 48
 /** Details drag clamp floor. */
 export const DETAILS_MIN = 300
 /** Details drag clamp ceiling. */
@@ -74,4 +83,21 @@ export function computeColumns(viewport: number, sidebar: number, details: numbe
   // Step 3: auto-close details (derived — preferences untouched); center
   // absorbs any remaining deficit (may drop below CENTER_MIN).
   return { sidebar: s, center: Math.max(0, viewport - s), details: 0 }
+}
+
+/**
+ * Width of a sidebar that floats over the center. A frame that can seat the
+ * default sidebar beside a CENTER_FLOAT_MIN center gives the sidebar its
+ * track; a narrower one floats it, at the preference capped so the dismiss
+ * gutter stays uncovered. Whether it floats depends on the frame alone, never
+ * on the preference: the preference is what a drag writes, and a frame that
+ * could change mode under the pointer would unmount the handle mid-gesture.
+ * @param viewport - available frame width in px.
+ * @param sidebar - expanded sidebar width preference in px.
+ * @returns the floating width, or undefined while the sidebar keeps its track.
+ */
+export function floatingSidebarWidth(viewport: number, sidebar: number): number | undefined {
+  if (viewport - SIDEBAR_DEFAULT >= CENTER_FLOAT_MIN) return undefined
+  const preferred = clampWidth(sidebar, SIDEBAR_MIN, SIDEBAR_MAX)
+  return Math.max(SIDEBAR_COLLAPSED, Math.min(preferred, viewport - SIDEBAR_FLOAT_GUTTER))
 }

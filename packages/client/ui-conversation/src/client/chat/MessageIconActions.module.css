@@ -31,6 +31,34 @@
   margin: 0 10px;
 }
 
+/* Phone-width screens: four icons plus "date · Ran for 9m 12s · TTFT 3s ·
+   40 tok/s" overrun the message column, so the row may break and the clock
+   may wrap instead of being clipped at the edge — onto the line under the
+   icons for an assistant message, above them for a user message (the clock
+   leads there). */
+@media (max-width: 640px) {
+  .actions {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 28px;
+  }
+
+  .timeStart,
+  .timeEnd {
+    font-size: 13px;
+    line-height: 20px;
+    white-space: normal;
+  }
+
+  .timeEnd {
+    padding-left: 2px;
+  }
+
+  .runTimeDot {
+    margin: 0 6px;
+  }
+}
+
 /* Message containers opt in with data-time-hover-root: the time label fades
    in on message hover (or keyboard focus within). Opacity keeps the layout
    stable, and devices without hover keep the label always visible. */

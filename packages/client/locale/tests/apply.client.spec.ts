@@ -1,6 +1,7 @@
 /** locale apply wiring: service + dictionaries provision, declaration-aware
- * Language row registration, snapshot projection into the row store, and
- * recovery after an HMR collapse of the declaring entry. */
+ * Language row registration, snapshot projection into the row store, the
+ * document language, and recovery after an HMR collapse of the declaring
+ * entry. */
 import { Context } from '@neo/cordis'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SlotRegistry } from '@neo/client-runtime/client'
@@ -147,6 +148,28 @@ describe('locale apply', () => {
     b.ctx.remote.$dispatch('settings/document-updated', [LOCALE_SETTINGS_NAMESPACE, 0])
     await vi.waitFor(() => { expect(locale.getLocale().active).toBe('en') })
     expect(b.describe).toHaveBeenCalledTimes(3)
+  })
+
+  it('writes the active locale to <html lang> and hands the page its own value back on teardown', async () => {
+    // The one DOM surface the effect touches; the other specs here run
+    // without a document, which is the node-e2e arm (no page to label).
+    const root = { lang: 'en' }
+    vi.stubGlobal('document', { documentElement: root })
+    const b = await bench()
+    const fiber = b.ctx.plugin({ inject: [...inject], apply })
+    await fiber.await()
+    const locale = b.ctx.get('locale') as LocaleRuntime
+    expect(root.lang).toBe('es') // provisional product default
+    locale.setLocale('zh')
+    expect(root.lang).toBe('zh-Hans') // the tag names the shipped script
+    locale.setLocale('en')
+    expect(root.lang).toBe('en')
+    locale.setLocale('es')
+
+    await fiber.dispose()
+    expect(root.lang).toBe('en') // what the page said before the plugin, not the last locale
+    locale.setLocale('zh')
+    expect(root.lang).toBe('en') // a disposed plugin no longer writes to the page
   })
 
   it('recovers after an HMR collapse of the declaring entry (stale disposer must not block)', async () => {

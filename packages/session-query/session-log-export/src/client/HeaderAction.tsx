@@ -9,7 +9,7 @@ import css from './HeaderAction.module.css'
  * @returns the persistent Header action and Session-scoped dialog.
  */
 export function SessionLogDownloadHeaderAction(props: SessionLogDownloadDialogProps): ReactNode {
-  const { sessionId, useSessionLogDownload, request } = props
+  const { sessionId, useSessionLogDownload, request, t } = props
   const entry = useSessionLogDownload(state => state.bySession[String(sessionId)])
   const busy = entry?.status === 'downloading'
 
@@ -20,9 +20,12 @@ export function SessionLogDownloadHeaderAction(props: SessionLogDownloadDialogPr
         className={css.sessionLogButton}
         disabled={busy}
         aria-busy={busy}
+        // The name stays on the button itself: a phone-width header hides the
+        // text and keeps the icon (HeaderAction.module.css).
+        aria-label={t('header.label')}
         onClick={() => { void request(sessionId) }}
       >
-        <span>Session log</span>
+        <span>{t('header.label')}</span>
         <IconDownloadOutline16 size={12} />
       </button>
       <SessionLogDownloadDialog {...props} />

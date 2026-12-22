@@ -63,6 +63,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
   const props: WorkspaceBrowserProps = {
     wide: true,
     expandSidebar: vi.fn(),
+    dismissSidebar: vi.fn(),
     useSessions: hook(sessionState([])),
     useWorkspaces: hook(workspaceState([])),
     useStore: bindSnapshotSelector(store),
@@ -215,14 +216,19 @@ describe('WorkspaceBrowser', () => {
 
   it('expands a group on click and opens a session row', () => {
     const open = vi.fn()
-    mount({
+    const b = mount({
       useSessions: hook(sessionState([summary('alpha-s', 1)])),
       useWorkspaces: hook(workspaceState([workspace('alpha', ['alpha-s'])])),
       open,
     })
     fireEvent.click(screen.getByText('alpha'))
+    // Expanding a group is not a navigation.
+    expect(b.props.dismissSidebar).not.toHaveBeenCalled()
     fireEvent.click(screen.getByText('alpha-s'))
     expect(open).toHaveBeenCalledWith(sid('alpha-s'))
+    // Opening a row hands the screen back — even the row already current,
+    // which changes no state the frame could react to.
+    expect(b.props.dismissSidebar).toHaveBeenCalledOnce()
     // Collapse hides the row again.
     fireEvent.click(screen.getByText('alpha'))
     expect(screen.queryByText('alpha-s')).toBeNull()
@@ -438,6 +444,8 @@ describe('WorkspaceBrowser', () => {
     expect(b.store.getSnapshot().groupExpansion).toEqual({ alpha: true })
     expect(screen.getByText('alpha-s')).toBeTruthy()
     expect(startSession).toHaveBeenCalledWith(wid('alpha'))
+    // Starting a Session is a navigation too.
+    expect(b.props.dismissSidebar).toHaveBeenCalledOnce()
   })
 
   it('auto-expands the Ungrouped bucket for a loose current session; its header has no menu and its ＋ is inert', () => {

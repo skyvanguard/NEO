@@ -14,12 +14,24 @@ function fakePanels(): PanelActions {
     setDetails: vi.fn(),
     toggleSidebar: vi.fn(),
     setNarrow: vi.fn(),
+    setFloating: vi.fn(),
+    dismissSidebar: vi.fn(),
     openDetails: vi.fn(),
     closeDetails: vi.fn(),
   }
 }
 
 describe('LayoutController', () => {
+  it('forwards the navigation dismissal to the attached set', () => {
+    const service = new LayoutController()
+    const panels = fakePanels()
+    service.attachPanels(panels)
+    service.dismissSidebar()
+    expect(panels.dismissSidebar).toHaveBeenCalledTimes(1)
+    expect(panels.toggleSidebar).not.toHaveBeenCalled()
+    expect(() => { new LayoutController().dismissSidebar() }).toThrow(/panel actions not wired/)
+  })
+
   it('forwards the three panel actions to the attached set', () => {
     const service = new LayoutController()
     const panels = fakePanels()

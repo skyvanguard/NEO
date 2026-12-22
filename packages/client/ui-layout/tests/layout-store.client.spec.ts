@@ -19,7 +19,7 @@ beforeEach(() => { localStorage.clear() })
 describe('createLayoutStore', () => {
   it('initializes the sidebar at its default width, details closed, wide viewport assumed', () => {
     const { store } = createLayoutStore().create()
-    expect(store.getSnapshot()).toEqual({ sidebar: SIDEBAR_DEFAULT, details: 0, narrow: false, narrowExpanded: false })
+    expect(store.getSnapshot()).toEqual({ sidebar: SIDEBAR_DEFAULT, details: 0, narrow: false, narrowExpanded: false, floating: false })
   })
 
   it('each create() is an independent instance (factory is not a singleton)', () => {
@@ -55,7 +55,7 @@ describe('createLayoutStore', () => {
     actions.setSidebar(400)
     actions.setNarrow(true)
     actions.toggleSidebar()
-    expect(store.getSnapshot()).toEqual({ sidebar: 400, details: 0, narrow: true, narrowExpanded: true })
+    expect(store.getSnapshot()).toEqual({ sidebar: 400, details: 0, narrow: true, narrowExpanded: true, floating: false })
     actions.toggleSidebar()
     expect(store.getSnapshot().narrowExpanded).toBe(false)
     expect(store.getSnapshot().sidebar).toBe(400)
@@ -72,6 +72,38 @@ describe('createLayoutStore', () => {
     expect(store.getSnapshot()).toMatchObject({ narrow: false, narrowExpanded: false })
     actions.setNarrow(true)
     expect(store.getSnapshot().narrowExpanded).toBe(false)
+  })
+
+  it('dismissSidebar closes a floating sidebar: only the override, idempotently', () => {
+    const { store, actions } = createLayoutStore().create()
+    actions.setSidebar(400)
+    actions.setNarrow(true)
+    actions.setFloating(true)
+    actions.toggleSidebar()
+    expect(store.getSnapshot().narrowExpanded).toBe(true)
+    actions.dismissSidebar()
+    expect(store.getSnapshot()).toMatchObject({ sidebar: 400, narrow: true, narrowExpanded: false, floating: true })
+    actions.dismissSidebar()
+    expect(store.getSnapshot()).toMatchObject({ sidebar: 400, narrow: true, narrowExpanded: false, floating: true })
+  })
+
+  it('dismissSidebar leaves a sidebar beside the conversation open', () => {
+    const { store, actions } = createLayoutStore().create()
+    // Narrow but not floating (a portrait tablet): the re-expanded sidebar keeps its track.
+    actions.setNarrow(true)
+    actions.toggleSidebar()
+    actions.dismissSidebar()
+    expect(store.getSnapshot()).toMatchObject({ narrow: true, narrowExpanded: true, floating: false })
+    // Once the frame reports floating, the same call closes it.
+    actions.setFloating(true)
+    actions.dismissSidebar()
+    expect(store.getSnapshot().narrowExpanded).toBe(false)
+  })
+
+  it('dismissSidebar leaves a wide sidebar preference alone', () => {
+    const { store, actions } = createLayoutStore().create()
+    actions.dismissSidebar()
+    expect(store.getSnapshot()).toMatchObject({ sidebar: SIDEBAR_DEFAULT, narrow: false, narrowExpanded: false, floating: false })
   })
 
   it('openDetails uses the contract default, preserves an open width, and closeDetails zeroes', () => {
@@ -98,6 +130,7 @@ describe('createLayoutStore', () => {
       details: 0,
       narrow: false,
       narrowExpanded: false,
+      floating: false,
     })
   })
 })

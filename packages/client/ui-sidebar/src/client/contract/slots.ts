@@ -45,6 +45,11 @@ export interface SidebarSectionOwnerProps {
   wide: boolean
   /** Rail icons request expansion; the browser rides the wide flip for focus. */
   expandSidebar: () => void
+  /**
+   * Navigation gestures hand the screen back: closes the sidebar while it
+   * floats over the conversation (a phone-width frame), a no-op otherwise.
+   */
+  dismissSidebar: () => void
 }
 
 /**
@@ -76,6 +81,8 @@ export type SidebarRootInjected = {
   startSession: (workspaceId?: WorkspaceId) => void
   /** Toggle the sidebar column through the layout service. */
   toggleSidebar: () => void
+  /** Close the sidebar while it floats over the conversation (layout service); a no-op otherwise. */
+  dismissSidebar: () => void
 }
 
 /**
