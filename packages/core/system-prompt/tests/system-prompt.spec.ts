@@ -332,6 +332,47 @@ describe('SystemPrompt', () => {
     expect(second.tools).toEqual([{ name: 't', description: 'tool', parameters: { type: 'object', properties: {} } }])
   })
 
+  it('reuses a stable parameter schema across assemblies without leaking mutations or corrupting the source', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SystemPrompt)
+    ctx.systemPrompt.section({ name: 'base', order: 0, text: 'base' })
+    // A real registry compiles parameters once and returns that same reference
+    // every assembly; this exercises the cache-hit clone path.
+    const parameters = { type: 'object', properties: {} as Record<string, unknown> }
+    const schema = { name: 't', description: 'tool', parameters }
+    ctx.systemPrompt.tools(() => ({ schemas: [schema] }))
+
+    const first = await ctx.systemPrompt.assemble()
+    const firstParameters = first.tools[0]!.parameters as { properties: Record<string, unknown> }
+    // Each assembly owns a fresh, mutable copy, never the provider's object.
+    expect(firstParameters).not.toBe(parameters)
+    firstParameters.properties['leak'] = { type: 'string' }
+
+    const second = await ctx.systemPrompt.assemble()
+    // A mutation of one assembly's copy never reaches the next one.
+    expect(second.tools[0]!.parameters).toEqual({ type: 'object', properties: {} })
+    expect(second.tools[0]!.parameters).not.toBe(firstParameters)
+    // The provider's stable schema object is never mutated in place.
+    expect(parameters.properties).toEqual({})
+  })
+
+  it('falls back to a structured clone for a schema outside lossless JSON', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SystemPrompt)
+    // A BigInt cannot be serialised by JSON; the clone path must still yield a
+    // faithful, deeply independent copy rather than throwing.
+    const parameters = { type: 'object', big: 1n, nested: { k: 'v' } } as unknown as Record<string, unknown>
+    ctx.systemPrompt.tools(() => ({ schemas: [{ name: 't', description: 'tool', parameters }] }))
+
+    const assembly = await ctx.systemPrompt.assemble()
+    const cloned = assembly.tools[0]!.parameters as { nested: Record<string, unknown> }
+    expect(cloned).not.toBe(parameters)
+    expect(cloned).toEqual({ type: 'object', big: 1n, nested: { k: 'v' } })
+    // Deep independence: mutating the clone must never touch the source.
+    cloned.nested['leak'] = true
+    expect((parameters as { nested: Record<string, unknown> }).nested).toEqual({ k: 'v' })
+  })
+
   it('filters out empty section text from renderPrompt', () => {
     const result = renderPrompt({
       sections: [
