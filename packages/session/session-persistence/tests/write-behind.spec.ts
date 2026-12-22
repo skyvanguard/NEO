@@ -341,4 +341,25 @@ describe('SessionWriteBehind', () => {
     expect(reportSuspended).not.toHaveBeenCalled()
     expect(controller.suspended).toBe(false)
   })
+
+  it('retains a frozen event by reference instead of deep-copying it', async () => {
+    const written: SessionEvent[] = []
+    const controller = new SessionWriteBehind({
+      maxDelayMs: 200,
+      write: async (events) => { written.push(...events) },
+      reportBackgroundFailure: vi.fn(),
+      reportSuspended: vi.fn(),
+    })
+    const frozen = Object.freeze({
+      type: 'turn/start',
+      seq: 0,
+      time: 0,
+      data: Object.freeze({ turn: 1 }),
+    }) as SessionEvent<'turn/start'>
+
+    controller.enqueue(frozen)
+    await controller.flush()
+    // A deeply frozen, append-only live event is queued by reference: no clone.
+    expect(written[0]).toBe(frozen)
+  })
 })
