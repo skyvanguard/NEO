@@ -15,9 +15,14 @@
  * failure otherwise surfaces as the "reproduces every committed catalog artifact
  * byte for byte" test failing, which reads like a snapshot regression rather than
  * a missing regeneration.
+ *
+ * The public tree ships without the documentation subsystem (`docs/cordis-api`,
+ * `docs/subsystems`). There the partition checks still run, because they also
+ * guard the model-facing catalog, and the runtime API module is the only
+ * artifact written or verified.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import {
   projectCordisCatalog,
@@ -66,6 +71,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   cordisInspect: 'extensions.md',
   credentials: 'credentials.md',
   directoryPicker: 'workspace.md',
+  documentAttach: 'document-attach.md',
   dynamicCordisRunner: 'extensions.md',
   e2b: 'subprocess.md',
   fs: 'filesystem.md',
@@ -74,6 +80,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   invariants: 'invariants.md',
   llm: 'llm-streaming.md',
   lsp: 'lsp.md',
+  mcpResources: 'mcp-resources.md',
   messageFeedback: 'feedback.md',
   permissionPresets: 'permission-presets.md',
   planMode: 'plan.md',
@@ -101,6 +108,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   tools: 'tools.md',
   typert: 'typert.md',
   typertGateway: 'typert.md',
+  usage: 'usage-stats.md',
   userQuestions: 'user-questions.md',
   web: 'web.md',
   workflowEngine: 'workflow.md',
@@ -777,6 +785,16 @@ export function walkPartitionProblems(input: WalkPartitionInput, maps: WalkParti
 }
 
 /**
+ * Whether a checkout carries the documentation subsystem the page regions and
+ * API pages are written into. The public tree ships without it.
+ * @param scanRoot - repository root to inspect.
+ * @returns true when `docs/subsystems` exists under the root.
+ */
+export function hasDocumentationTree(scanRoot: string = root): boolean {
+  return existsSync(resolve(scanRoot, SUBSYSTEMS_DIR))
+}
+
+/**
  * Compute every generated artifact: the inherited-tier page, the model-facing
  * runtime API module, plus, per mapped subsystems page, the pair's two updated
  * documents with the injected region. Fail-loud partition checks live here: an
@@ -784,6 +802,8 @@ export function walkPartitionProblems(input: WalkPartitionInput, maps: WalkParti
  * curated entry whose key/scope the projection no longer discovers, a declared
  * Context key or Events member the projection cannot see without a named walk
  * exemption, and a mapped page missing its markers are all aggregated errors.
+ * In a tree without the documentation subsystem only the runtime API module is
+ * computed, after the same partition checks.
  * @returns `[repo-relative path, exact content]` for every generated artifact.
  */
 export function computeOutputs(): [string, string][] {
@@ -814,6 +834,8 @@ export function computeOutputs(): [string, string][] {
     eventWalkExemptions: EVENT_WALK_EXEMPTIONS,
   })
   if (problems.length > 0) throw new Error(`gen-cordis-catalog: ${problems.length} partition violation(s):\n${problems.map(p => `  ${p}`).join('\n')}`)
+
+  if (!hasDocumentationTree()) return [[OUT_RUNTIME_API, projector.renderRuntimeApi(model)]]
 
   const pages = [...new Set([...Object.values(SERVICE_PAGE), ...Object.values(EVENT_SCOPE_PAGE)])].sort()
   const outputs: [string, string][] = [
@@ -902,7 +924,7 @@ export function maybeRecordPair(pageRel: string, before: Map<string, Buffer>, sc
 export function main(): void {
   const outputs: [string, string][] = [
     ...computeOutputs(),
-    ...renderCordisCoreApiPages(),
+    ...hasDocumentationTree() ? renderCordisCoreApiPages() : [],
   ]
   if (process.argv.includes('--check')) {
     const stale: string[] = []

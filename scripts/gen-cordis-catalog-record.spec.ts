@@ -10,7 +10,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { maybeRecordPair, REGION_BEGIN, REGION_END, spliceRegion } from './gen-cordis-catalog.ts'
+import { hasDocumentationTree, maybeRecordPair, REGION_BEGIN, REGION_END, spliceRegion } from './gen-cordis-catalog.ts'
 import { blobHash, renderPairMeta } from './translation-pairing.ts'
 
 const PAGE = 'docs/subsystems/fix.md'
@@ -118,6 +118,16 @@ describe('maybeRecordPair', () => {
   it('refuses when a side has no pre-write snapshot', () => {
     const { root, before } = setup({ beforeEn, beforeZh, currentEn, currentZh, omitZhSnapshot: true })
     expect(maybeRecordPair(PAGE, before, root)).toBe(false)
+  })
+})
+
+describe('hasDocumentationTree', () => {
+  it('tells a tree that carries the subsystems pages from one that ships without them', () => {
+    const root = mkdtempSync(join(tmpdir(), 'docs-tree-'))
+    roots.push(root)
+    expect(hasDocumentationTree(root)).toBe(false)
+    mkdirSync(join(root, 'docs/subsystems'), { recursive: true })
+    expect(hasDocumentationTree(root)).toBe(true)
   })
 })
 
