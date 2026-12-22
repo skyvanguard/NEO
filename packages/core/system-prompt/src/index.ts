@@ -504,7 +504,7 @@ export class SystemPrompt extends Service {
       const schemas = result.schemas.map(({ name, description, parameters }): ToolSchema => ({
         name,
         description,
-        parameters: structuredClone(parameters),
+        parameters: this.cloneToolParameters(parameters),
       }))
       const acceptedKnownNames = result.knownNames ?? schemas.map(tool => tool.name)
       collected.push(...schemas)
@@ -548,6 +548,27 @@ export class SystemPrompt extends Service {
       ...transformed,
       sections: completeSection === undefined ? transformed.sections : [completeSection],
       contexts: runtimeContextSuppressed ? [] : transformed.contexts,
+    }
+  }
+
+  /**
+   * Clone one tool's parameter schema into a fresh, deeply independent, mutable
+   * copy for this assembly, so a plugin that mutates the returned schema within
+   * one assembly cannot leak into the next. Tool parameters are expected to be
+   * lossless JSON, so a JSON round-trip is a faithful deep clone and measurably
+   * cheaper than a structured clone, while still yielding a new, writable object
+   * every assembly. Only a value JSON cannot represent at all (a BigInt or a
+   * cycle) makes the round-trip throw; such a schema falls back to a structured
+   * clone, exactly as before. Reflecting the live schema on every call (rather
+   * than caching) keeps an in-place edit of the source visible, as before.
+   * @param parameters - the provider's JSON Schema for one tool's arguments.
+   * @returns a fresh, mutable deep copy owned by this assembly.
+   */
+  private cloneToolParameters(parameters: Record<string, unknown>): Record<string, unknown> {
+    try {
+      return JSON.parse(JSON.stringify(parameters)) as Record<string, unknown>
+    } catch {
+      return structuredClone(parameters)
     }
   }
 }
