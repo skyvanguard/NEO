@@ -24,6 +24,8 @@ Publication is package opt-in, and business packages without the corresponding p
 
 The root package export includes the model-driven extraction, completeness checks, and deterministic text renderers used by this repository's Cordis catalogs. They accept a `CordisCatalogPolicy`; repository-owned type links, foundation/exemption classifications, and inherited Cordis entries remain in `scripts/gen-cordis-catalog.ts` and are passed in explicitly. The generator package therefore contains projection mechanics, not a hidden copy of this repository's documentation taxonomy.
 
+`pnpm run gen-api-catalogs` regenerates the two model-facing modules built from this projection (`packages/extensions/tool-cordis/src/api-catalog.ts` and `packages/extensions/cordis-client-runner/src/client/api-catalog.ts`), and `pnpm run verify-api-catalogs` fails when either is stale. In a tree without the documentation subsystem (`docs/cordis-api`, `docs/subsystems`), `scripts/gen-cordis-catalog.ts` still runs its partition checks and writes only the runtime API module.
+
 ## Model Experience
 
 None, as this package runs at build or test time and never contributes to a model request.

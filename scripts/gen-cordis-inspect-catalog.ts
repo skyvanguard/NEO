@@ -1,6 +1,9 @@
-/** Generate model-visible Host/Client Service and Event inspect catalogs. */
+/**
+ * Generate the model-visible Client Service and Event inspect catalog.
+ * `--check` verifies the committed module instead of writing it.
+ */
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { projectCordisCatalog } from '@neo/typert-generator'
 import type { CordisCatalogModel, ServiceMethodEntry } from '@neo/typert-generator'
@@ -49,6 +52,21 @@ function main(): void {
   const destination = resolve(root, CLIENT_OUT)
   const source = projector.renderRuntimeApi(clientModel(model))
     .replaceAll('@neo/tool-cordis/api-catalog', '@neo/cordis-client-runner/client/api-catalog')
+  if (process.argv.includes('--check')) {
+    let committed: string | null = null
+    try {
+      committed = readFileSync(destination, 'utf8')
+    } catch {
+      // Not generated yet: the remedy is the same as for a stale module.
+      committed = null
+    }
+    if (committed === source) {
+      console.log(`gen-cordis-inspect-catalog: ${CLIENT_OUT} is up to date.`)
+      return
+    }
+    console.error(`gen-cordis-inspect-catalog: stale — ${CLIENT_OUT}. Run \`pnpm run gen-api-catalogs\` and commit the result.`)
+    process.exit(1)
+  }
   mkdirSync(dirname(destination), { recursive: true })
   writeFileSync(destination, source)
   console.log(`gen-cordis-inspect-catalog: wrote ${CLIENT_OUT}`)
