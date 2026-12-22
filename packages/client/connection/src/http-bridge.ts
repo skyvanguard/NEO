@@ -4,6 +4,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { WebServer } from '@neo/host-webserver'
 
 /** Default carrier cap for all HTTP RPC bodies: sized for the default
  * aggregate image limit (100 MiB) after base64 expansion plus envelope
@@ -22,17 +23,27 @@ export interface FetchHandler {
 }
 
 /**
+ * A JSON document: the one response kind the handlers build whole
+ * (`Response.json`). Event streams and the zip download carry other types.
+ */
+const JSON_DOCUMENT = /^application\/json(?:\s*;|$)/i
+
+/**
  * Bridge one node:http request to the fetch-shaped handler (client close
- * aborts; SSE bodies stream out chunk by chunk).
+ * aborts). A JSON document is collected and handed to the webserver's
+ * `send`, which may gzip-code it; every other body — an event stream, a
+ * download — streams out chunk by chunk, untouched.
  * @param req - incoming node:http request (fully read before dispatch).
  * @param res - node:http response the bridge writes and owns to completion.
  * @param apiHandler - fetch-shaped API carrier the request is dispatched to.
+ * @param carrier - the webserver, for its complete-body `send`.
  * @param maxRequestBodyBytes - maximum body bytes buffered before dispatch.
  */
 export async function bridge(
   req: IncomingMessage,
   res: ServerResponse,
   apiHandler: FetchHandler,
+  carrier: Pick<WebServer, 'send'>,
   maxRequestBodyBytes = DEFAULT_MAX_REQUEST_BODY_BYTES,
 ): Promise<void> {
   const abort = new AbortController()
@@ -73,7 +84,12 @@ export async function bridge(
     signal: abort.signal,
   })
   const response = await apiHandler.fetch(request)
-  res.writeHead(response.status, Object.fromEntries(response.headers.entries()))
+  const headers = Object.fromEntries(response.headers.entries())
+  if (response.body !== null && JSON_DOCUMENT.test(response.headers.get('content-type') ?? '')) {
+    await carrier.send(req, res, response.status, headers, Buffer.from(await response.arrayBuffer()))
+    return
+  }
+  res.writeHead(response.status, headers)
   if (response.body === null) {
     res.end()
     return

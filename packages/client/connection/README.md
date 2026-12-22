@@ -23,4 +23,5 @@ None; this package neither assembles nor sends a provider request.
 ## Known Limitations and Deferred Work
 
 - **History resumes an unattached session** — opening history may create the host-side agent and add latency to the first open; there is no persistence-only read path.
+- **The `/api` bridge collects each JSON document before sending it** — so the webserver's `send` can gzip-code it whole. The document is already complete in memory when the handler returns it, so this is one more buffer for the duration of the write; event streams and the session-log download stream out untouched.
 - **The `/api` bridge buffers each request body in memory** — `maxRequestBodyBytes` (default 160 MiB, sized for the default 100 MiB aggregate image limit after base64 expansion plus envelope headroom) is therefore also the per-request resident bound; a streaming body path would be needed to lower it without shrinking the image limits.

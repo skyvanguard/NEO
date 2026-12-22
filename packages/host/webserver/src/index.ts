@@ -4,7 +4,10 @@
  * index transform taps, and the single fallback seat for everything no route
  * claims). Knows no harness concepts and serves no files; the composing
  * application's frontend plugin owns dist serving through the fallback hook.
- * Web shape only — Electron loads dist over file:// and carries fetch over an
+ * The one thing it does to a body is carry it: an owner that holds a complete
+ * response may hand it to `send`, which gzip-compresses text when the request
+ * admits it and answers 304 to a reader that already holds the owner's
+ * validator. Web shape only — Electron loads dist over file:// and carries fetch over an
  * IPC bridge. This package never prints: the URL line belongs to the shell.
  */
 
@@ -12,6 +15,8 @@ import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse, Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
 import { Context, Service } from '@neo/cordis'
 import z from '@neo/schemastery'
 
@@ -41,12 +46,85 @@ export interface WebUpgradeRoute {
   handler: (req: IncomingMessage, socket: Duplex, head: Buffer) => void | Promise<void>
 }
 
-/** Gateway config: the listen address. */
+/** Gateway config: the listen address and the body carriage policy. */
 export interface Config {
   /** Listen host; the two supported values are loopback and all-interfaces. */
   host: '127.0.0.1' | '0.0.0.0'
   /** Listen port; zero requests an OS-assigned port. */
   port: number
+  /**
+   * Whether {@link WebServer.send} may gzip-compress text bodies. On by
+   * default; a deployment behind a proxy that compresses, or one that would
+   * rather spend bytes than CPU, turns it off.
+   * @default true
+   */
+  compression?: boolean
+}
+
+const gzipBody = promisify(gzip)
+
+/**
+ * Media types {@link WebServer.send} compresses: the text formats this server
+ * carries. Event streams are excluded by construction as well as by name — a
+ * stream is never a complete body, and a compressed one would sit in the
+ * encoder's buffer instead of reaching the reader frame by frame.
+ */
+const COMPRESSIBLE_TYPE = /^(?:text\/(?!event-stream)|application\/(?:json|javascript|manifest\+json)|image\/svg\+xml)/i
+
+/** Bodies under this size are sent as they are: the gzip frame and the encoder round trip cost more than they save. */
+const MIN_COMPRESSED_BYTES = 1024
+
+/**
+ * zlib's fastest level. The bodies coded most often are API documents, coded
+ * anew on every call, and on those the fastest level gives up little (a
+ * 19.4 MiB history: 9.0 % of its size against 8.1 % at the default level) for
+ * less than half the CPU time. The static bundles lose more (28.5 % against
+ * 24.4 %), once per browser and build: a hashed asset is immutable and a
+ * plugin bundle revalidates to a 304.
+ */
+const GZIP_LEVEL = 1
+
+/**
+ * Output block of one coding pass. zlib's 16 KiB default sends a large
+ * document through the thread pool once per block, and those round trips cost
+ * as much as the coding itself; a block is never larger than the body, so a
+ * small response does not pay for a large buffer.
+ */
+const GZIP_BLOCK_BYTES = 256 * 1024
+
+/**
+ * Whether an Accept-Encoding header admits gzip (RFC 9110 §12.5.3). An
+ * explicit `gzip` entry decides by its weight; without one a `*` entry
+ * does; without either the request admits identity only. A weight of zero,
+ * or one that is not a number, refuses.
+ * @param header - the request's Accept-Encoding value ('' when absent).
+ * @returns true when a gzip-coded response is acceptable.
+ */
+export function acceptsGzip(header: string): boolean {
+  let wildcard = false
+  for (const entry of header.split(',')) {
+    const [coding, ...parameters] = entry.split(';').map(part => part.trim().toLowerCase())
+    const weight = parameters.find(parameter => parameter.startsWith('q='))
+    const accepted = weight === undefined || Number(weight.slice(2)) > 0
+    if (coding === 'gzip') return accepted
+    if (coding === '*') wildcard = accepted
+  }
+  return wildcard
+}
+
+/**
+ * Whether an If-None-Match header names a validator (RFC 9110 §13.1.2). The
+ * comparison is the weak one that header calls for: a `W/` prefix on either
+ * side is ignored, so the validator of a body matches whether the reader
+ * stored its gzip-coded or its uncoded representation.
+ * @param header - the request's If-None-Match value ('' when absent).
+ * @param etag - the validator of the response in hand.
+ * @returns true when the reader already holds this response.
+ */
+export function matchesEtag(header: string, etag: string): boolean {
+  const opaque = (tag: string): string => tag.trim().replace(/^W\//, '')
+  const current = opaque(etag)
+  return header.split(',').some(candidate => opaque(candidate) === current)
 }
 
 /**
@@ -60,6 +138,7 @@ export class WebServer extends Service {
   static Config: z<Config> = z.object({
     host: z.union([z.const('127.0.0.1'), z.const('0.0.0.0')]).required(),
     port: z.natural().max(65535).required(),
+    compression: z.boolean().default(true),
   })
 
   private readonly exact = new Map<string, WebRoute>()
@@ -142,6 +221,60 @@ export class WebServer extends Service {
       const at = this.indexTaps.indexOf(transform)
       if (at !== -1) this.indexTaps.splice(at, 1)
     }
+  }
+
+  /**
+   * Write one complete response on behalf of an owner that holds the whole
+   * body (a file, a rendered page, a JSON document). Streaming responses do
+   * not come through here: their owners write to `res` directly.
+   *
+   * The body goes out gzip-coded when the deployment allows compression, the
+   * owner has not coded it already, its media type is one of the text
+   * formats, it is large enough to gain, and a GET's Accept-Encoding admits
+   * gzip; otherwise it goes out as given. A compressible body always answers
+   * with `Vary: Accept-Encoding`, coded or not, because the same URL now has
+   * two representations and a cache must key on the request header. A HEAD
+   * describes the uncoded representation: coding a body only to discard it
+   * would cost what the GET costs.
+   *
+   * An owner that passes an `etag` makes a 200 to a GET or HEAD conditional:
+   * a request whose If-None-Match names that validator is answered 304 with
+   * the headers alone, before any coding. Any other status or method ignores
+   * the condition (RFC 9110 §13.2.1).
+   * @param req - the request being answered (method, Accept-Encoding, If-None-Match).
+   * @param res - the response to write and end.
+   * @param status - HTTP status code.
+   * @param headers - response headers, lower-case names; `content-type` selects compressibility, `etag` the validator.
+   * @param body - the complete response body.
+   */
+  async send(
+    req: IncomingMessage, res: ServerResponse, status: number,
+    headers: Readonly<Record<string, string>>, body: Buffer,
+  ): Promise<void> {
+    const compressible = this.config.compression !== false
+      && headers['content-encoding'] === undefined
+      && body.byteLength >= MIN_COMPRESSED_BYTES
+      && COMPRESSIBLE_TYPE.test(headers['content-type'] ?? '')
+    const described = compressible
+      ? { ...headers, vary: headers['vary'] === undefined ? 'accept-encoding' : `${headers['vary']}, accept-encoding` }
+      : headers
+    const reads = req.method === 'GET' || req.method === 'HEAD'
+    if (status === 200 && reads && headers['etag'] !== undefined && matchesEtag(req.headers['if-none-match'] ?? '', headers['etag'])) {
+      // A length the owner declared describes a body this response does not carry.
+      const { 'content-length': _declared, ...conditional } = described
+      res.writeHead(304, conditional)
+      res.end()
+      return
+    }
+    if (!compressible || req.method === 'HEAD' || !acceptsGzip(req.headers['accept-encoding'] ?? '')) {
+      res.writeHead(status, described)
+      res.end(body)
+      return
+    }
+    const coded = await gzipBody(body, { level: GZIP_LEVEL, chunkSize: Math.min(body.byteLength, GZIP_BLOCK_BYTES) })
+    // The length is stated so a stale identity length an owner passed cannot survive the coding.
+    res.writeHead(status, { ...described, 'content-encoding': 'gzip', 'content-length': String(coded.byteLength) })
+    res.end(coded)
   }
 
   /** Listen; resolves once the socket is bound (rejection = FAILED fiber). */

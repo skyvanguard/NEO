@@ -1,5 +1,6 @@
 /** Node-half composition diagnostics for package metadata and built client bundles. */
 
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -49,8 +50,10 @@ function constructWithRoute(packageNames: string[]): { service: ClientModuleRegi
     },
   })
   let route: WebRoute | undefined
-  const webServer: Pick<WebServer, 'port' | 'register' | 'tapIndex'> = {
+  const webServer: Pick<WebServer, 'port' | 'register' | 'tapIndex' | 'send'> = {
     port: 0,
+    // The carriage itself (gzip) is the webserver's own suite; here the body goes out as given.
+    send: async (_req, res, status, headers, body) => { res.writeHead(status, headers); res.end(body) },
     register: (candidate) => {
       if (candidate.path === '/plugins') route = candidate
       return () => {}
@@ -61,6 +64,36 @@ function constructWithRoute(packageNames: string[]): { service: ClientModuleRegi
   const service = new ClientModuleRegistry(ctx)
   if (route === undefined) throw new Error('client bundle route was not registered')
   return { service, route }
+}
+
+/** The validator the bundle route gives a body: a weak ETag over the sha1-12 of its bytes. */
+function validator(content: string): string {
+  return `W/"${createHash('sha1').update(content).digest('hex').slice(0, 12)}"`
+}
+
+/** What the bundle route wrote for one request. */
+interface RouteResponse {
+  status: number
+  headers: Record<string, string> | undefined
+  body: string
+}
+
+/** Run one request through the captured bundle route and collect what it wrote. */
+async function fetchRoute(route: WebRoute, url: string, method = 'GET'): Promise<RouteResponse> {
+  const written: RouteResponse = { status: 0, headers: undefined, body: '' }
+  const response = {
+    writeHead(status: number, headers?: Record<string, string>) {
+      written.status = status
+      written.headers = headers
+      return response
+    },
+    end(chunk?: Uint8Array) {
+      written.body = chunk === undefined ? '' : Buffer.from(chunk).toString('utf8')
+      return response
+    },
+  } as unknown as ServerResponse
+  await route.handler({ method, url } as IncomingMessage, response)
+  return written
 }
 
 /** Construct the node-half service over the enabled fixture entries. */
@@ -122,31 +155,57 @@ describe('client bundle activation', () => {
     const map = '{"version":3,"sources":["src/client/index.tsx"]}\n'
     writeFileSync(`${clientPath}.map`, map)
     const { route } = constructWithRoute([packageName])
-    let status = 0
-    let headers: Record<string, string> | undefined
-    let body = ''
-    const response = {
-      writeHead(nextStatus: number, nextHeaders?: Record<string, string>) {
-        status = nextStatus
-        headers = nextHeaders
-        return response
-      },
-      end(chunk?: Uint8Array) {
-        body = chunk === undefined ? '' : Buffer.from(chunk).toString('utf8')
-        return response
-      },
-    } as unknown as ServerResponse
 
-    await route.handler({
-      method: 'GET',
-      url: `/plugins/${packageName}/client.js.map`,
-    } as IncomingMessage, response)
-
-    expect(status).toBe(200)
-    expect(headers).toEqual({
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-cache',
+    expect(await fetchRoute(route, `/plugins/${packageName}/client.js.map`)).toEqual({
+      status: 200,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-cache',
+        'etag': validator(map),
+      },
+      body: map,
     })
-    expect(body).toBe(map)
+  })
+
+  it('names each bundle by the hash of the bytes it sends, and never pins it to its URL', async () => {
+    const packageName = '@fixture/validated'
+    const clientPath = writePackage(packageName)
+    mkdirSync(dirname(clientPath), { recursive: true })
+    const first = 'module.exports = { build: 1 }\n'
+    writeFileSync(clientPath, first)
+    const { route } = constructWithRoute([packageName])
+    // The URL the boot graph mints carries the rev the row was built with.
+    const minted = `/plugins/${packageName}/client.js?rev=${validator(first).slice(3, -1)}`
+
+    expect(await fetchRoute(route, minted)).toEqual({
+      status: 200,
+      headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'etag': validator(first) },
+      body: first,
+    })
+
+    // A rebuild lands on disk. Hot reload asks again for the URL it already
+    // loaded, old rev and all: it must get the new bytes, under a validator
+    // that no longer matches the copy the browser holds.
+    const second = 'module.exports = { build: 2 }\n'
+    writeFileSync(clientPath, second)
+    expect(await fetchRoute(route, minted)).toEqual({
+      status: 200,
+      headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'etag': validator(second) },
+      body: second,
+    })
+    expect(validator(second)).not.toBe(validator(first))
+  })
+
+  it('answers 404 for an unknown bundle or a registered one that cannot be read, and 405 off GET/HEAD', async () => {
+    const packageName = '@fixture/vanishing'
+    const clientPath = writePackage(packageName)
+    mkdirSync(dirname(clientPath), { recursive: true })
+    writeFileSync(clientPath, 'module.exports = {}\n')
+    const { route } = constructWithRoute([packageName])
+
+    expect((await fetchRoute(route, '/plugins/@fixture/unknown/client.js')).status).toBe(404)
+    expect((await fetchRoute(route, `/plugins/${packageName}/client.js`, 'POST')).status).toBe(405)
+    rmSync(clientPath)
+    expect((await fetchRoute(route, `/plugins/${packageName}/client.js`)).status).toBe(404)
   })
 })

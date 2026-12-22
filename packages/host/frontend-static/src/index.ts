@@ -5,13 +5,13 @@
  * miss falls back to index.html with HTTP 200 (SPA routing), unknown
  * extensions ship as octet-stream, non-GET/HEAD is 405. Every index response
  * runs through the webserver's registered index taps (boot-manifest
- * injection). The dist location is workspace knowledge of the composing
+ * injection). Bodies leave through the webserver's `send`, so the text
+ * assets go out gzip-coded to a request that admits it. The dist location is workspace knowledge of the composing
  * application, so `distIndex` is typically supplied through a `!!js`
  * expression, never hardcoded by a deployment.
  * @module @neo/host-frontend-static
  */
 
-import type { ServerResponse } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import type { Context } from '@neo/cordis'
@@ -34,8 +34,10 @@ export const Config: z<Config> = z.object({
   distIndex: z.string().required(),
 })
 
+const HTML = 'text/html; charset=utf-8'
+
 const MIME: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
+  '.html': HTML,
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
@@ -60,16 +62,24 @@ function cacheControlFor(pathname: string): string {
 }
 
 /**
+ * Writes one complete response for the request in hand — the webserver's
+ * `send` bound to that request and its response.
+ */
+export type Respond = (status: number, headers: Readonly<Record<string, string>>, body: Buffer) => Promise<void>
+
+const NO_BODY = Buffer.alloc(0)
+
+/**
  * Serve one GET/HEAD static request from the dist root.
  * @param pathname - decoded URL pathname of the request.
- * @param res - the node:http response to write.
+ * @param respond - writes the response (status, headers, complete body).
  * @param distRoot - absolute dist root directory (resolved by the caller).
  * @param distIndex - absolute path of index.html inside distRoot.
  * @param renderIndex - produces the index.html body (index-tap injection) for
  * `/` and every SPA fallback.
  */
 export async function serveStatic(
-  pathname: string, res: ServerResponse, distRoot: string, distIndex: string,
+  pathname: string, respond: Respond, distRoot: string, distIndex: string,
   renderIndex: () => Promise<string>,
 ): Promise<void> {
   const target = resolve(normalize(join(distRoot, pathname)))
@@ -77,30 +87,28 @@ export async function serveStatic(
   // it. `sep`, not '/': resolve() emits backslash paths on Windows, where a '/'
   // suffix would reject every legitimate subpath as traversal.
   if (target !== distRoot && !target.startsWith(distRoot + sep)) {
-    res.writeHead(403)
-    res.end()
+    await respond(403, {}, NO_BODY)
     return
   }
   const serveIndex = async (): Promise<void> => {
-    const body = await renderIndex()
-    res.writeHead(200, { 'content-type': MIME['.html'], 'cache-control': 'no-cache' })
-    res.end(body)
+    await respond(200, { 'content-type': HTML, 'cache-control': 'no-cache' }, Buffer.from(await renderIndex()))
   }
   if (target === distRoot || target === distIndex) {
     await serveIndex()
     return
   }
+  let body: Buffer
   try {
-    const body = await readFile(target)
-    res.writeHead(200, {
-      'content-type': MIME[extname(target)] ?? 'application/octet-stream',
-      'cache-control': cacheControlFor(pathname),
-    })
-    res.end(body)
+    body = await readFile(target)
   } catch {
     // Miss (ENOENT/EISDIR) falls back to index.html with 200 (SPA routing).
     await serveIndex()
+    return
   }
+  await respond(200, {
+    'content-type': MIME[extname(target)] ?? 'application/octet-stream',
+    'cache-control': cacheControlFor(pathname),
+  }, body)
 }
 
 /**
@@ -123,6 +131,10 @@ export function apply(ctx: Context, config: Config): void {
     }
     /* v8 ignore next -- node:http always sets url on server requests */
     const rawPath = new URL(req.url ?? '/', 'http://x').pathname
-    await serveStatic(decodeURIComponent(rawPath), res, distRoot, distIndex, renderIndex)
+    await serveStatic(
+      decodeURIComponent(rawPath),
+      (status, headers, body) => ctx.webServer.send(req, res, status, headers, body),
+      distRoot, distIndex, renderIndex,
+    )
   }), 'frontend-static: fallback seat')
 }
