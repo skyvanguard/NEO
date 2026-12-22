@@ -15,6 +15,7 @@ import type {} from '@neo/compaction'
 import type {} from '@neo/token-meter'
 import { codePointLength, DEFAULTS, PRUNE_MARKER, resolveConfig } from './config.ts'
 import type {
+  AgeMaskPolicy,
   PrunedEntry,
   PruneOptions,
   PruneResult,
@@ -24,6 +25,7 @@ import type {
 
 export { codePointLength, DEFAULTS, PRUNE_MARKER, resolveConfig } from './config.ts'
 export type {
+  AgeMaskPolicy,
   PrunedEntry,
   PruneOptions,
   PruneResult,
@@ -40,6 +42,47 @@ declare module '@neo/cordis' {
 interface SnapshotCandidate {
   readonly seq: number
   readonly event: SessionEvent<'tool/result'>
+}
+
+/** A validated age-mask: the recency count and the resolved tighter old budget. */
+interface ResolvedAgeMask {
+  readonly keepRecent: number
+  readonly oldBudget: ResolvedConfig
+}
+
+/**
+ * Validate an optional age-mask policy against the service budget, or
+ * `undefined` when masking is off. `keepRecent` must be a non-negative integer.
+ * Omitted `oldBudget` fields inherit the SERVICE budget (never the package
+ * defaults), so a partial old budget can never end up laxer than the normal one
+ * by accident; the resolved old threshold must still not exceed the service
+ * threshold, because age-masking only ever tightens older results.
+ * @param policy - caller-supplied age-mask policy, if any.
+ * @param config - the service's resolved budget, inherited for omitted fields.
+ * @returns the resolved mask, or `undefined` when no policy was given.
+ */
+function resolveAgeMask(
+  policy: AgeMaskPolicy | undefined,
+  config: ResolvedConfig,
+): ResolvedAgeMask | undefined {
+  if (policy === undefined) return undefined
+  if (!Number.isInteger(policy.keepRecent) || policy.keepRecent < 0) {
+    throw new Error(
+      `PruneOptions.ageMask.keepRecent (${policy.keepRecent}) must be a non-negative integer`,
+    )
+  }
+  const oldBudget = resolveConfig({
+    thresholdChars: policy.oldBudget.thresholdChars ?? config.thresholdChars,
+    headChars: policy.oldBudget.headChars ?? config.headChars,
+    tailChars: policy.oldBudget.tailChars ?? config.tailChars,
+  })
+  if (oldBudget.thresholdChars > config.thresholdChars) {
+    throw new Error(
+      `PruneOptions.ageMask.oldBudget.thresholdChars (${oldBudget.thresholdChars}) must not exceed `
+      + `the service thresholdChars (${config.thresholdChars}): an age mask only tightens older results`,
+    )
+  }
+  return { keepRecent: policy.keepRecent, oldBudget }
 }
 
 /** Deterministic head/middle/tail pruning for current tool-result surface nodes. */
@@ -80,14 +123,27 @@ export class ToolResultPruner extends Service {
    * Text slicing is by Unicode code point, not UTF-16 code unit, so a retained
    * boundary cannot split a surrogate pair. Grapheme clusters may still split.
    * @param blocks - original tool-result content.
-   * @returns pruned content, or `null` when the text is within budget.
+   * @returns pruned content, or `null` when the text is within the service budget.
    */
   pruneContent(blocks: readonly ContentBlock[]): ContentBlock[] | null {
-    const totalChars = this.measureContent(blocks)
-    if (totalChars <= this.config.thresholdChars) return null
+    return this.pruneToBudget(blocks, this.config)
+  }
 
-    const removedStart = this.config.headChars
-    const removedEnd = totalChars - this.config.tailChars
+  /**
+   * Prune `blocks` to an explicit character budget. Private so the public
+   * service surface never exposes the internal {@link ResolvedConfig}; the
+   * age-masking pass calls it with a budget tighter than the service config for
+   * older results.
+   * @param blocks - original tool-result content.
+   * @param budget - the character budget to hold this content to.
+   * @returns pruned content, or `null` when the text is within budget.
+   */
+  private pruneToBudget(blocks: readonly ContentBlock[], budget: ResolvedConfig): ContentBlock[] | null {
+    const totalChars = this.measureContent(blocks)
+    if (totalChars <= budget.thresholdChars) return null
+
+    const removedStart = budget.headChars
+    const removedEnd = totalChars - budget.tailChars
     const pruned: ContentBlock[] = []
     let consumed = 0
     let markerInserted = false
@@ -117,7 +173,7 @@ export class ToolResultPruner extends Service {
     if (!markerInserted) throw new Error('tool-result prune: failed to locate the removed text span')
     const charsAfter = this.measureContent(pruned)
     /* v8 ignore next -- config validation fixes the emitted head + marker + tail budget. */
-    if (charsAfter > this.config.thresholdChars || charsAfter >= totalChars) {
+    if (charsAfter > budget.thresholdChars || charsAfter >= totalChars) {
       throw new Error('tool-result prune: replacement must be smaller and within threshold')
     }
     return pruned
@@ -145,11 +201,18 @@ export class ToolResultPruner extends Service {
       if (event?.type === 'tool/result') candidates.push({ seq, event })
     }
 
+    // Age-masking resolves one tighter budget and the cutoff index below which
+    // candidates (oldest first in surface order) are "old". Absent, every
+    // candidate uses the single service budget, leaving the pass unchanged.
+    const age = resolveAgeMask(options.ageMask, this.config)
+    const oldBefore = age === undefined ? 0 : Math.max(0, candidates.length - age.keepRecent)
+
     const pruned: PrunedEntry[] = []
     let charsRemoved = 0
-    for (const { seq, event } of candidates) {
+    for (const [index, { seq, event }] of candidates.entries()) {
       const result = event.data.message.content[0]
-      const content = this.pruneContent(result.content)
+      const budget = age !== undefined && index < oldBefore ? age.oldBudget : this.config
+      const content = this.pruneToBudget(result.content, budget)
       if (content === null) continue
       const charsBefore = this.measureContent(result.content)
       const charsAfter = this.measureContent(content)

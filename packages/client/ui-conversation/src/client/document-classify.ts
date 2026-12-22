@@ -47,6 +47,11 @@ const DATA_EXTENSIONS = new Set([
   'zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'zst', '7z', 'rar',
   // web / mail
   'har', 'eml', 'mbox', 'msg', 'warc',
+  // video & audio (saved to workspace; the agent samples frames / reads metadata
+  // with ffmpeg/ffprobe and transcribes audio with its own tools — the model does
+  // not see raw media bytes). '.ts' is intentionally absent: it is TypeScript here.
+  'mp4', 'mkv', 'mov', 'webm', 'avi', 'wmv', 'flv', 'm4v', 'mpg', 'mpeg', '3gp', 'ogv',
+  'mp3', 'wav', 'flac', 'aac', 'ogg', 'oga', 'm4a', 'opus', 'wma', 'aiff',
 ])
 
 /** Thrown when an attached file is neither an image nor a supported document. */

@@ -288,3 +288,87 @@ describe('ToolResultPruner session transaction', () => {
     expect(() => prune.pruneSession(session)).not.toThrow()
   })
 })
+
+describe('ToolResultPruner age-aware masking (COMPACT-2)', () => {
+  const NORMAL: ToolResultPruneConfig = { thresholdChars: 200, headChars: 20, tailChars: 20 }
+
+  function threeSteps(id: string): Session {
+    const session = Session.create(SessionId(id))
+    appendToolStep(session, 1, 'a', [{ type: 'text', text: 'A'.repeat(100) }])
+    appendToolStep(session, 2, 'b', [{ type: 'text', text: 'B'.repeat(100) }])
+    appendToolStep(session, 3, 'c', [{ type: 'text', text: 'C'.repeat(100) }])
+    session.append('turn/start', { turn: 4 })
+    return session
+  }
+
+  it('leaves every result alone without a policy when all fit the normal budget', () => {
+    // 100 chars < 200: the default pass (no ageMask) is a no-op, proving the
+    // option is purely additive.
+    expect(service(NORMAL).pruneSession(threeSteps('none'))).toEqual({ pruned: [], charsRemoved: 0 })
+  })
+
+  it('masks older results against the tighter budget while sparing the newest', () => {
+    const session = threeSteps('aged')
+    const result = service(NORMAL).pruneSession(session, {
+      ageMask: { keepRecent: 1, oldBudget: SMALL },
+    })
+    // Oldest-first surface order: a and b are "old" and get masked to <=50; c is
+    // exempt, so it never appears in the pruned list and stays whole.
+    expect(result.pruned.map(entry => entry.callId)).toEqual([CallId('a'), CallId('b')])
+    expect(result.charsRemoved).toBeGreaterThan(0)
+    for (const entry of result.pruned) {
+      expect(entry.charsBefore).toBe(100)
+      expect(entry.charsAfter).toBeLessThanOrEqual(50)
+    }
+  })
+
+  it('treats nothing as old when keepRecent covers every result', () => {
+    // oldBefore = max(0, 3 - 5) = 0, so every candidate uses the normal budget.
+    expect(service(NORMAL).pruneSession(threeSteps('keep-all'), {
+      ageMask: { keepRecent: 5, oldBudget: SMALL },
+    })).toEqual({ pruned: [], charsRemoved: 0 })
+  })
+
+  it('rejects a non-integer or negative keepRecent', () => {
+    for (const keepRecent of [-1, 1.5]) {
+      expect(() => service(NORMAL).pruneSession(threeSteps(`bad-${keepRecent}`), {
+        ageMask: { keepRecent, oldBudget: SMALL },
+      })).toThrow(/keepRecent .* non-negative integer/)
+    }
+  })
+
+  it('treats every result as old when keepRecent is 0', () => {
+    const result = service(NORMAL).pruneSession(threeSteps('all-old'), {
+      ageMask: { keepRecent: 0, oldBudget: SMALL },
+    })
+    expect(result.pruned.map(entry => entry.callId)).toEqual([CallId('a'), CallId('b'), CallId('c')])
+    for (const entry of result.pruned) expect(entry.charsAfter).toBeLessThanOrEqual(50)
+  })
+
+  it('inherits the service budget for omitted oldBudget fields, not the package defaults', () => {
+    // Service threshold 2000 (so 100-char results never prune normally); the old
+    // budget names only thresholdChars 50 and inherits head 4 / tail 3 from the
+    // service, NOT DEFAULTS (4096/1024, which would have been laxer than 2000).
+    const result = service({ thresholdChars: 2000, headChars: 4, tailChars: 3 }).pruneSession(
+      threeSteps('inherit'),
+      { ageMask: { keepRecent: 1, oldBudget: { thresholdChars: 50 } } },
+    )
+    expect(result.pruned.map(entry => entry.callId)).toEqual([CallId('a'), CallId('b')])
+    for (const entry of result.pruned) expect(entry.charsAfter).toBeLessThanOrEqual(50)
+  })
+
+  it('inherits the service threshold when oldBudget names only head and tail', () => {
+    // threshold omitted -> inherits the service's 60; head/tail 0 mask to the marker.
+    const result = service({ thresholdChars: 60, headChars: 4, tailChars: 3 }).pruneSession(
+      threeSteps('marker-only'),
+      { ageMask: { keepRecent: 0, oldBudget: { headChars: 0, tailChars: 0 } } },
+    )
+    expect(result.pruned.map(entry => entry.callId)).toEqual([CallId('a'), CallId('b'), CallId('c')])
+  })
+
+  it('rejects an oldBudget looser than the service budget', () => {
+    expect(() => service(NORMAL).pruneSession(threeSteps('looser'), {
+      ageMask: { keepRecent: 1, oldBudget: { thresholdChars: 300 } },
+    })).toThrow(/must not exceed the service thresholdChars/)
+  })
+})

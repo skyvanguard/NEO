@@ -31,7 +31,22 @@ export interface PrunedEntry {
   readonly charsAfter: number
 }
 
-/** Caller-side stop condition for one pruning pass. */
+/**
+ * Age-aware masking policy: the newest `keepRecent` tool results keep the
+ * service's normal budget, while every older one is held to the tighter
+ * `oldBudget`. This implements the observation-masking result (old observations
+ * cost the most and matter the least) but it rewrites early surface nodes, which
+ * breaks the cached request prefix from the oldest masked node on — so it is a
+ * caller-driven, pressure-time option, never the default.
+ */
+export interface AgeMaskPolicy {
+  /** Most-recent tool results exempt from the tighter budget. Non-negative integer. */
+  readonly keepRecent: number
+  /** Tighter budget for older tool results, validated exactly like the service config. */
+  readonly oldBudget: ToolResultPruneConfig
+}
+
+/** Caller-side controls for one pruning pass. */
 export interface PruneOptions {
   /**
    * Consulted after each landed replacement; `true` ends the pass early. Each
@@ -40,6 +55,12 @@ export interface PruneOptions {
    * more than its budget demands.
    */
   readonly relieved?: () => boolean
+  /**
+   * When set, older tool results are masked more aggressively than recent ones.
+   * Absent (the default) leaves every result on the service's single budget, so
+   * the pass is byte-for-byte what it was without this option.
+   */
+  readonly ageMask?: AgeMaskPolicy
 }
 
 /** Aggregate outcome of one stable-surface pruning pass. */

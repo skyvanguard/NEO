@@ -12,6 +12,8 @@ This is a concrete companion to [`dsh-compaction-basic`](../compaction-basic/REA
 
 The method throws synchronously when the session rejects a replacement. Replacements committed earlier in the pass remain durable.
 
+`pruneSession(session, options?)` accepts an optional `relieved()` early-stop and an optional `ageMask` policy. `ageMask` is age-aware masking: the newest `keepRecent` tool results keep the service budget, while every older one is held to a tighter `oldBudget` (omitted `oldBudget` fields inherit the service budget, and its threshold may not exceed the service threshold). This implements the observation-masking result — old observations cost the most and matter the least — but because it rewrites early surface nodes it breaks the cached request prefix from the oldest masked node on, so it is a caller-driven, pressure-time option and is off by default. Without `ageMask` the pass is byte-for-byte what it was.
+
 `measureContent(blocks)` counts Unicode code points in `text` blocks. `pruneContent(blocks)` returns the bounded replacement or `null` when content is already within the threshold. Non-text blocks are retained at their original relative positions; text slicing never splits a UTF-16 surrogate pair, though it can split a multi-code-point grapheme cluster.
 
 Every emitted result has exactly the configured head budget, fixed marker, and tail budget in text code points, is no larger than `thresholdChars`, and is strictly smaller than the triggering input. A second pass therefore emits no replacement.

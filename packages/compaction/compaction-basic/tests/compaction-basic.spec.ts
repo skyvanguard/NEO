@@ -341,6 +341,19 @@ describe('compact configuration and defaults', () => {
     expect(extended).toContain('Preserve target hosts, open ports, and discovered credentials.')
   })
 
+  it('carries the conversation-only state sections that compaction otherwise drops', () => {
+    const base = compactionInstruction('')
+    for (const section of [
+      '## Constraints and Prohibitions',
+      '## Rejected Approaches and Dead Ends',
+      '## Plan and TODO State',
+    ]) expect(base).toContain(section)
+    // The latest decision and the actions that carried it out must stay together.
+    expect(base).toContain('must travel together')
+    // Merging a prior checkpoint must not silently drop a standing "do not".
+    expect(base).toContain('Never drop a constraint, prohibition, rejected approach, or plan item when merging')
+  })
+
   it('resolves threshold and retention overrides independently', () => {
     const thresholdOnly = resolveConfig({
       thresholdRatio: 0.5,
