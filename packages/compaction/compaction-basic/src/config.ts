@@ -30,6 +30,15 @@ const DEFAULT_RETAIN_RATIO = 0.16
  */
 const DEFAULT_MAX_TOKENS = 32_768
 
+/**
+ * Default word budget stated in the checkpoint instruction. Six rewrites of a
+ * long session's checkpoint against it measured 4,600 to 7,700 words and
+ * 12,600 to 19,000 output tokens with reasoning, 39% to 58% of
+ * `DEFAULT_MAX_TOKENS`, where the same rewrites with no budget took 81% and
+ * 86%: the cap stays headroom rather than the thing that ends the summary.
+ */
+const DEFAULT_CHECKPOINT_WORD_BUDGET = 4_000
+
 /** Default share of the context window a pressure-driven pruning pass must free below the threshold. */
 const DEFAULT_PRUNE_HEADROOM_RATIO = 0.1
 
@@ -44,6 +53,7 @@ const POLICY_CONFIG_KEYS = [
   'compactionRetries',
   'maxOverflowRetries',
   'checkpointGuidance',
+  'checkpointWordBudget',
   'pruneHeadroomRatio',
   'replayRetainedTail',
 ] as const
@@ -106,6 +116,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     compactionRetries: config.compactionRetries ?? 1,
     maxOverflowRetries: config.maxOverflowRetries ?? 1,
     checkpointGuidance: config.checkpointGuidance ?? '',
+    checkpointWordBudget: config.checkpointWordBudget ?? DEFAULT_CHECKPOINT_WORD_BUDGET,
     pruneHeadroomRatio: config.pruneHeadroomRatio ?? DEFAULT_PRUNE_HEADROOM_RATIO,
     replayRetainedTail: config.replayRetainedTail ?? true,
     modelPolicies,
@@ -139,6 +150,7 @@ export function resolveTargetPolicy(
     compactionRetries: override?.compactionRetries ?? config.compactionRetries,
     maxOverflowRetries: override?.maxOverflowRetries ?? config.maxOverflowRetries,
     checkpointGuidance: override?.checkpointGuidance ?? config.checkpointGuidance,
+    checkpointWordBudget: override?.checkpointWordBudget ?? config.checkpointWordBudget,
     pruneHeadroomRatio: override?.pruneHeadroomRatio ?? config.pruneHeadroomRatio,
     replayRetainedTail: override?.replayRetainedTail ?? config.replayRetainedTail,
   })
@@ -187,6 +199,7 @@ export function resolveCompactSpec(
     compactionRetries: policy.compactionRetries,
     maxOverflowRetries: policy.maxOverflowRetries,
     checkpointGuidance: policy.checkpointGuidance,
+    checkpointWordBudget: policy.checkpointWordBudget,
   })
 }
 
@@ -273,6 +286,9 @@ function validatePolicy(
   }
   if (config.checkpointGuidance !== undefined && typeof config.checkpointGuidance !== 'string') {
     throw new Error(`${name}.checkpointGuidance must be a string`)
+  }
+  if (config.checkpointWordBudget !== undefined) {
+    assertNonNegativeInteger(`${name}.checkpointWordBudget`, config.checkpointWordBudget)
   }
   if (config.pruneHeadroomRatio !== undefined) {
     assertUnitInterval(`${name}.pruneHeadroomRatio`, config.pruneHeadroomRatio)

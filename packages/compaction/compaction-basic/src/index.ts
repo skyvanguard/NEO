@@ -107,6 +107,7 @@ const maxTokensSchema = z.number().step(1).min(1)
 const compactionRetriesSchema = z.number().step(1).min(0)
 const maxOverflowRetriesSchema = z.number().step(1).min(0)
 const checkpointGuidanceSchema = z.string()
+const checkpointWordBudgetSchema = z.number().step(1).min(0)
 const pruneHeadroomRatioSchema = z.number()
 const replayRetainedTailSchema = z.boolean()
 
@@ -122,6 +123,7 @@ const modelPolicy: z<ModelCompactPolicyConfig> = z.object({
   compactionRetries: compactionRetriesSchema,
   maxOverflowRetries: maxOverflowRetriesSchema,
   checkpointGuidance: checkpointGuidanceSchema,
+  checkpointWordBudget: checkpointWordBudgetSchema,
   pruneHeadroomRatio: pruneHeadroomRatioSchema,
   replayRetainedTail: replayRetainedTailSchema,
 })
@@ -147,6 +149,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     compactionRetries: compactionRetriesSchema,
     maxOverflowRetries: maxOverflowRetriesSchema,
     checkpointGuidance: checkpointGuidanceSchema,
+    checkpointWordBudget: checkpointWordBudgetSchema,
     pruneHeadroomRatio: pruneHeadroomRatioSchema,
     replayRetainedTail: replayRetainedTailSchema,
     modelPolicies: z.array(modelPolicy),
@@ -513,7 +516,11 @@ export class BasicCompactionEngine extends CompactionEngine {
     const summarizedElsewhere = spec.summarizationProvider.length > 0
       && (spec.summarizationProvider !== spec.target.provider || spec.summarizationModel !== spec.target.model)
     if (!spec.replayRetainedTail || summarizedElsewhere) return undefined
-    const instruction = compactionInstructionMessage(spec.checkpointGuidance, 1)
+    const instruction = compactionInstructionMessage({
+      guidance: spec.checkpointGuidance,
+      wordBudget: spec.checkpointWordBudget,
+      retainedMessages: 1,
+    })
     return spec.contextWindow - spec.maxTokens - this.ctx.tokenMeter.estimateMessage(instruction)
   }
 

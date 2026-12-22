@@ -18,7 +18,7 @@ export interface CompactionPolicyConfig {
   summarizationProvider?: string
   /** Summary model; set together with `summarizationProvider`, or inherit the conversation target. */
   summarizationModel?: string
-  /** Provider generation cap for summarization. Defaults to `8192`. */
+  /** Provider generation cap for summarization. Defaults to `32768`. */
   maxTokens?: number
   /** Extra attempts after the first compaction when pressure remains above threshold. Defaults to `1`. */
   compactionRetries?: number
@@ -33,6 +33,18 @@ export interface CompactionPolicyConfig {
    * unchanged. Set per deployment or per exact model via `modelPolicies`.
    */
   checkpointGuidance?: string
+  /**
+   * Words the checkpoint instruction asks the summary to stay within, a prior
+   * checkpoint included. Each compaction otherwise carries the previous
+   * checkpoint forward and adds to it, so in a long session the summary grows
+   * toward `maxTokens` and gets cut short there. The instruction tells the
+   * model to make room by condensing history and never the standing state
+   * (the request, constraints, plan, pending jobs, current work, next step).
+   * It is a request to the model: at the default, six rewrites of a long
+   * span came out between 1.2 and 1.9 times the figure. `maxTokens` stays the
+   * hard cap. `0` states no budget. Defaults to `4000`.
+   */
+  checkpointWordBudget?: number
   /**
    * Fraction of the context window a pressure-driven tool-result pruning pass
    * must leave free below the threshold. A pass that would leave less is not
@@ -84,6 +96,7 @@ interface ResolvedPolicyFields {
   readonly compactionRetries: number
   readonly maxOverflowRetries: number
   readonly checkpointGuidance: string
+  readonly checkpointWordBudget: number
   readonly pruneHeadroomRatio: number
   readonly replayRetainedTail: boolean
 }

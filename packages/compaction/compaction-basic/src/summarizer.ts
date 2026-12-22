@@ -17,6 +17,8 @@ interface SummaryConfig {
   readonly maxTokens: number
   /** Domain-specific preservation guidance appended to the checkpoint instruction; empty for the generic checkpoint. */
   readonly checkpointGuidance: string
+  /** Words the checkpoint instruction asks the summary to stay within; `0` states no budget. */
+  readonly checkpointWordBudget: number
 }
 
 /** Tags wrapping the structured summary inside the landed checkpoint node. */
@@ -76,41 +78,79 @@ const COMPACTION_INSTRUCTION = [
   `- If the conversation already contains a ${SUMMARY_OPEN_TAG} block, it is a PRIOR checkpoint. Do not copy it forward verbatim: preserve still-true facts, drop stale ones, and merge newer information into a single consolidated summary under the same structure. Never drop a constraint, prohibition, rejected approach, or plan item when merging — carry each forward unless it is demonstrably satisfied or the user retracted it.`,
 ].join('\n')
 
+/** What shapes the checkpoint instruction beyond its fixed template. */
+interface CheckpointInstructionOptions {
+  /** Deployment-configured domain guidance; blank yields the generic checkpoint. */
+  readonly guidance: string
+  /** Words the checkpoint is asked to stay within; `0` states no budget. */
+  readonly wordBudget: number
+  /** Replayed messages that remain after the checkpoint; `0` or absent omits the note. */
+  readonly retainedMessages?: number
+}
+
 /**
- * The compaction instruction, optionally extended with deployment-specific
- * preservation guidance. The generic structured template is unchanged when no
- * guidance is configured; a non-empty guidance is appended as an extra
- * preservation rule so, e.g., a pentest deployment keeps target hosts,
- * services, credentials, confirmed findings, and flags across compaction
- * without the generic coding template having to carry those sections.
- * When the request also replays messages that stay in the conversation, a
- * closing note says so: the checkpoint still covers the whole conversation,
- * without transcribing what the resumed model will read verbatim anyway.
- * @param guidance - deployment-configured domain guidance; blank yields the base instruction.
- * @param retainedMessages - replayed messages that remain after the checkpoint; `0` omits the note.
+ * Share of the word budget any one history section may take. Four sections
+ * record how the work got here; at this share they fill three fifths of the
+ * budget between them, which leaves the rest for the standing state. It is
+ * part of the rule's wording, not a second setting: the standing state is
+ * exempt, so the budget itself is what scales how much history survives.
+ */
+const HISTORY_SECTION_SHARE = 0.15
+
+/**
+ * The closing rule that bounds the checkpoint. Without it every compaction
+ * carries the prior checkpoint forward and adds to it, so the summary of a
+ * long session grows until the output cap cuts it short. The rule names what
+ * gives way — the history sections, each with its own figure so the model
+ * knows where to cut — and what never does:
+ * the standing state a resumed model acts on, and the list of rejected
+ * approaches, which is condensed entry by entry but never thinned, or the
+ * resumed model walks back into a dead end.
+ * @param words - the stated budget; `0` states none.
+ * @returns the rule as one more bullet of the instruction's rule list, or an empty string.
+ */
+function lengthBudgetRule(words: number): string {
+  if (words === 0) return ''
+  const perSection = Math.max(1, Math.round(words * HISTORY_SECTION_SHARE))
+  return `\n- Length budget: about ${words} words for the whole checkpoint, and at most ${perSection} words for any one of Key Technical Concepts, Files and Code, Errors and Fixes, and Critical Context. A prior checkpoint counts against the same budget: rewrite it, do not append to it. In those four sections keep only what the remaining work still depends on — one line per item, each resolved error folded into the lesson learned, and no item that only records how the work got here. Rejected Approaches and Dead Ends keeps every entry, each cut to one line. Never shorten Primary Request and Intent, Constraints and Prohibitions, Plan and TODO State, Pending Jobs, Current Work, or Next Step to make room.`
+}
+
+/**
+ * The compaction instruction: the fixed structured template, then the length
+ * budget as its last rule, then any deployment-specific preservation guidance.
+ * A non-empty guidance is appended as its own paragraph so, e.g., a
+ * pentest deployment keeps target hosts, services, credentials, confirmed
+ * findings, and flags across compaction without the generic coding template
+ * having to carry those sections; under a length budget that paragraph says
+ * the budget does not justify dropping them. When the request also replays messages that
+ * stay in the conversation, a closing note says so: the checkpoint still
+ * covers the whole conversation, without transcribing what the resumed model
+ * will read verbatim anyway.
+ * @param options - the configured budget and guidance, and how many replayed messages stay.
  * @returns the instruction text delivered as the final user message.
  */
-export function compactionInstruction(guidance: string, retainedMessages = 0): string {
-  const trimmed = guidance.trim()
+export function compactionInstruction(options: CheckpointInstructionOptions): string {
+  const trimmed = options.guidance.trim()
+  const budgetExemption = options.wordBudget === 0 ? '' : ' or to meet the length budget'
   const domain = trimmed.length === 0
     ? ''
-    : '\n\nDomain-specific preservation — in addition to every section above, fold the following facts into whichever sections fit best, keep them verbatim where exactness matters, and never drop them when merging a prior checkpoint:\n'
+    : `\n\nDomain-specific preservation — in addition to every section above, fold the following facts into whichever sections fit best, keep them verbatim where exactness matters, and never drop them when merging a prior checkpoint${budgetExemption}:\n`
       + trimmed
+  const retainedMessages = options.retainedMessages ?? 0
   const retained = retainedMessages === 0
     ? ''
     : `\n\nThe most recent messages above (${retainedMessages} in total) stay in the conversation verbatim, right after this checkpoint. Still fill in every section so the checkpoint is complete on its own, but do not copy long excerpts (code, file contents, command output) from those retained messages.`
-  return `${COMPACTION_INSTRUCTION}${domain}${retained}`
+  return `${COMPACTION_INSTRUCTION}${lengthBudgetRule(options.wordBudget)}${domain}${retained}`
 }
 
 /**
  * The instruction as the final user message of a summarization request.
- * @param guidance - deployment-configured domain guidance.
- * @param retainedMessages - replayed messages that remain after the checkpoint.
+ * @param options - the configured budget and guidance, and how many replayed messages stay.
  * @returns the user message appended after the replayed conversation.
  */
-export function compactionInstructionMessage(guidance: string, retainedMessages = 0): Message {
+export function compactionInstructionMessage(options: CheckpointInstructionOptions): Message {
   return createUserMessage({
-    content: [{ type: 'text', text: compactionInstruction(guidance, retainedMessages) }],
+    content: [{ type: 'text', text: compactionInstruction(options) }],
     source: { kind: 'plugin', plugin: 'dsh-compaction-basic' },
   })
 }
@@ -223,7 +263,11 @@ export async function summarizeWithLlm(
   const messages: Message[] = [
     ...input.messages,
     ...retained,
-    compactionInstructionMessage(config.checkpointGuidance, retained.length),
+    compactionInstructionMessage({
+      guidance: config.checkpointGuidance,
+      wordBudget: config.checkpointWordBudget,
+      retainedMessages: retained.length,
+    }),
   ]
   const options: GenerateOptions = {
     provider: target.provider,
