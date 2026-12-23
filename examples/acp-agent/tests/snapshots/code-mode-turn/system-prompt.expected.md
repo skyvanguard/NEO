@@ -268,6 +268,8 @@ interface ToolOutputMap {
     path: string;
     before: string;
     after: string;
+    /** Present and true when the file had changed since it was last read and the edit was applied to its current content. */
+    changedSinceRead?: boolean;
   };
   get_goal: {
     goal: null;
