@@ -160,6 +160,8 @@ async function fetchWithin(
 ): Promise<WebFetchResult | undefined> {
   using fetching = deadline(attempt, fetchMs, SECOND_READING_TIMEOUT)
   const { signal } = fetching
+  // Already over (a cancellation that arrived as the first reading ended): the listener below would never run.
+  signal.throwIfAborted()
   const ended = Promise.withResolvers<undefined>()
   const onAbort = (): void => { ended.resolve(undefined) }
   signal.addEventListener('abort', onAbort, { once: true })

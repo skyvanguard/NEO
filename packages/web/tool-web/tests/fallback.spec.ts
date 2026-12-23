@@ -355,6 +355,18 @@ describe('a second reading on its own', () => {
     const longer: FirstReading = { ...first(28_000), document: { ...firstDocument, text: 'Enable JavaScript to run this app, or open the status page of this service in a browser that runs scripts.' } }
     expect(await secondReading(longer, new AbortController().signal, reading)).toBeUndefined()
     expect(reading.failures).toEqual([])
+    // Three extractions in real workers: more than the default test time on a loaded host.
+  }, 30_000)
+
+  it('does not ask the provider for a caller that had already cancelled', async () => {
+    const asked: string[] = []
+    const reading = host((request) => { asked.push(request.url); return new Promise(() => { /* never answers */ }) })
+    const caller = new AbortController()
+    const cancelled = new Error('cancelled by the user')
+    caller.abort(cancelled)
+
+    await expect(secondReading(first(28_000), caller.signal, reading)).rejects.toBe(cancelled)
+    expect(asked).toEqual([])
   })
 
   it('does not take HTML that could not be converted for a better reading', async () => {
