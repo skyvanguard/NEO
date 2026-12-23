@@ -130,6 +130,47 @@ describe('WorkerThreadCodeRuntime — programs and bindings (real workers)', () 
     const result = await runtime.run({ program: 'enum E { A }\nreturn 1', bindings: [] })
     expect(result.error?.kind).toBe('exception')
     expect(result.error?.message).toMatch(/enum|strip/i)
+    expect(result.error?.message).toContain('write this construct in plain JavaScript')
+  })
+
+  it('reports a syntax error on the program line it sits on, with the text around it', async () => {
+    const { runtime } = await setup()
+    const program = [
+      'const files = await tools.list({})',
+      "const text = await tools.read({ path: 'a.txt' limit: 10 })",
+      'return text',
+    ].join('\n')
+    const result = await runtime.run({ program, bindings: tools({ list: async () => [], read: async () => '' }) })
+    expect(result.logs).toEqual([])
+    expect(result.error?.kind).toBe('exception')
+    expect(result.error?.message.split('\n').slice(0, 4)).toEqual([
+      "Expected ',', got 'ident' (line 2 of the program)",
+      '1 | const files = await tools.list({})',
+      "2 | const text = await tools.read({ path: 'a.txt' limit: 10 })",
+      '  |                                               ^^^^^',
+    ])
+    expect(result.error?.message).toContain('The program did not run.')
+    // The strip wrapper is the runtime's own text: no line of it is shown.
+    expect(result.error?.message).not.toContain('__dsh_program__')
+  })
+
+  it('reports a program cut short by where it stops, not by the wrapper that closes it', async () => {
+    const { runtime } = await setup()
+    const result = await runtime.run({ program: "const out = await tools.run({ command: 'ls', description:", bindings: tools({ run: async () => '' }) })
+    expect(result.error?.kind).toBe('exception')
+    expect(result.error?.message.split('\n').slice(0, 2)).toEqual([
+      'The program ends too early: something it opens is never closed, or its last statement is unfinished (parser: Expression expected). It stops on line 1:',
+      "1 | const out = await tools.run({ command: 'ls', description:",
+    ])
+  })
+
+  it('says nothing ran when the program parses and V8 then refuses to compile it', async () => {
+    const { runtime } = await setup()
+    const result = await runtime.run({ program: 'console.log("ran")\nconst a = 1\nconst a = 2\nreturn a', bindings: [] })
+    expect(result.logs).toEqual([])
+    expect(result.error?.kind).toBe('exception')
+    expect(result.error?.message).toContain("Identifier 'a' has already been declared")
+    expect(result.error?.message).toContain('The program did not run: it parsed, and V8 then rejected it at compile time.')
   })
 
   it('reports a runtime throw as an exception with the message', async () => {
@@ -196,14 +237,39 @@ describe('WorkerThreadCodeRuntime — budgets and containment (real workers)', (
     expect(result.value).toBe('slow-done')
   }, 15_000)
 
-  it('ends an idle-forever run at the wall-clock ceiling', async () => {
-    const { runtime } = await setup({ computeMs: 30_000, maxWallMs: 400 })
+  it('ends an idle-forever run at the wall-clock ceiling, naming the call still pending', async () => {
+    // The ceiling leaves the worker time to start and make its calls, so they are pending when it expires.
+    const { runtime } = await setup({ computeMs: 30_000, maxWallMs: 3_000 })
     const result = await runtime.run({
-      program: 'await tools.never({}); return 1',
-      bindings: tools({ never: () => new Promise(() => {}) }),
+      // Calls that settled, resolved or rejected, are not reported: only what is still pending at expiry.
+      program: 'await tools.quick({}); try { await tools.fails({}) } catch {} await tools.never({}); return 1',
+      bindings: tools({ quick: async () => 'done', fails: async () => { throw new Error('no') }, never: () => new Promise(() => {}) }),
     })
     expect(result.error?.kind).toBe('timeout')
-    expect(result.error?.message).toContain('wall-clock ceiling')
+    expect(result.error?.message).toMatch(/^wall-clock ceiling reached \(3000ms\) with calls still pending: tools\.never \(\d+s\)$/)
+  }, 15_000)
+
+  it('names the oldest pending calls at the wall-clock ceiling and counts the rest', async () => {
+    const { runtime } = await setup({ computeMs: 30_000, maxWallMs: 3_000 })
+    const result = await runtime.run({
+      program: 'await Promise.all([tools.first({}), tools.second({}), tools.third({}), tools.fourth({}), tools.fifth({})]); return 1',
+      bindings: tools({
+        first: () => new Promise(() => {}),
+        second: () => new Promise(() => {}),
+        third: () => new Promise(() => {}),
+        fourth: () => new Promise(() => {}),
+        fifth: () => new Promise(() => {}),
+      }),
+    })
+    expect(result.error?.kind).toBe('timeout')
+    const named = ['first', 'second', 'third'].map(name => String.raw`tools\.${name} \(\d+s\)`).join(', ')
+    expect(result.error?.message).toMatch(new RegExp(String.raw`^wall-clock ceiling reached \(3000ms\) with calls still pending: ${named} and 2 more$`))
+  }, 15_000)
+
+  it('reports the bare wall-clock ceiling when no call is pending', async () => {
+    const { runtime } = await setup({ computeMs: 30_000, maxWallMs: 400 })
+    const result = await runtime.run({ program: 'await new Promise(() => {}); return 1', bindings: [] })
+    expect(result.error).toEqual({ kind: 'timeout', message: 'wall-clock ceiling reached (400ms)' })
   }, 15_000)
 
   it('reports an abort mid-run and stops the worker', async () => {
@@ -221,6 +287,28 @@ describe('WorkerThreadCodeRuntime — budgets and containment (real workers)', (
     const result = await runtime.run({ program: 'return 1', bindings: [], signal: controller.signal })
     expect(result.error).toEqual({ kind: 'abort', message: 'too-late' })
   })
+
+  it('renders an abort reason that carries no text of its own as a fixed phrase', async () => {
+    const { runtime } = await setup()
+    // An agent's cancellation cause is a plain object; its default string form is `[object Object]`.
+    const cause = new AbortController()
+    cause.abort({ kind: 'user' })
+    const cancelled = await runtime.run({ program: 'return 1', bindings: [], signal: cause.signal })
+    expect(cancelled.error).toEqual({ kind: 'abort', message: 'cancelled by the caller' })
+
+    const failed = new AbortController()
+    setTimeout(() => { failed.abort(new Error('client disconnected')) }, 150)
+    const midRun = await runtime.run({ program: 'await new Promise(() => {})', bindings: [], signal: failed.signal })
+    expect(midRun.error).toEqual({ kind: 'abort', message: 'Error: client disconnected' })
+
+    // A reason that throws when inspected must not leave the run unsettled.
+    const { proxy, revoke } = Proxy.revocable({}, {})
+    revoke()
+    const opaque = new AbortController()
+    opaque.abort(proxy)
+    const unreadable = await runtime.run({ program: 'return 1', bindings: [], signal: opaque.signal })
+    expect(unreadable.error).toEqual({ kind: 'abort', message: 'cancelled by the caller' })
+  }, 15_000)
 
   it('applies the outer-output cap to failures before worker startup', async () => {
     const capped = await setup({ maxOutputBytes: 64 })

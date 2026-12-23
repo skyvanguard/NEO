@@ -229,25 +229,21 @@ export function prepareException(
 }
 
 /**
- * Appended to a compile-time SyntaxError. V8's bare message ("Expected ',',
- * got ':'") names neither the location nor the cause, and in model-authored
- * programs the dominant causes are a string literal that spans lines and a
- * stray or duplicated object key, so name both and tell the model what to do.
+ * Appended to a compile-time SyntaxError. The host's type-strip parses the
+ * program first and reports nearly every syntax mistake there, with its line
+ * (see `syntax-failure.ts`); what reaches this compile is the remainder only
+ * V8 rejects, such as a name declared twice or an invalid regular expression.
+ * Those messages name their cause, so this adds only that nothing ran.
  */
-const SYNTAX_ERROR_HINT =
-  '\n\nHint: the generated program failed to parse, so it never ran. The most common causes are: ' +
-  "(1) a multi-line string — a '...' or \"...\" string cannot contain a literal newline, so use a backtick " +
-  'template literal `...` for any multi-line text such as an embedded heredoc, file body or script; ' +
-  '(2) a stray or duplicated key in a tool-arguments object (for example `description:` written twice, ' +
-  'or a leftover token like `description>`). Re-emit the whole program with valid JavaScript syntax.'
+const SYNTAX_ERROR_HINT = '\nThe program did not run: it parsed, and V8 then rejected it at compile time. Fix this and send the whole program again.'
 
 /**
  * Render a compile-time failure's message. A {@link SyntaxError} — the only
  * error `new AsyncFunction` throws, and always a native one with a string
- * message — gets the actionable {@link SYNTAX_ERROR_HINT} appended; any other
- * value is reported bare.
+ * message — gets {@link SYNTAX_ERROR_HINT} appended; any other value is
+ * reported bare.
  * @param error - the value thrown while constructing the program function.
- * @returns the model-facing message, hinted when the program failed to parse.
+ * @returns the model-facing message, saying that nothing ran when the program failed to compile.
  */
 export function compileErrorMessage(error: unknown): string {
   const base = error instanceof Error ? error.message : String(error)
@@ -459,9 +455,9 @@ export async function runWorkerMain(
   }
   const consoleShim = makeConsoleShim(logs)
 
-  // Compile the program separately from running it: a failure here is a syntax
-  // error in the generated code (it never ran), reported with an actionable
-  // hint, not the bare parser message the model cannot locate.
+  // Compile the program separately from running it: a failure here is a
+  // compile-time error in the generated code, so the report can say that
+  // nothing ran instead of reading like a failure halfway through.
   let fn: (...fnArgs: unknown[]) => Promise<unknown>
   try {
     // The async function constructor, reached through an instance because

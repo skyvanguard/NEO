@@ -18,6 +18,7 @@ import type { CodeBindingNamespace, CodeJsonValue, CodeRunFailure, CodeRunReques
 import { snapshotJsonValue } from '@neo/session'
 import type { ReplyMessage, WorkerBootData, WorkerToHost } from './protocol.ts'
 import { jsonStringBytesUpTo, jsonValueBytesUpTo, truncateJsonStringBytes } from './output-json.ts'
+import { describeStripFailure } from './syntax-failure.ts'
 import { decodeWorkerJson, encodeWorkerJson } from './worker-json.ts'
 import type { WorkerJsonWire } from './worker-json.ts'
 
@@ -83,6 +84,15 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
  */
 const STRIP_WRAP = { prefix: 'async function __dsh_program__() {\n', suffix: '\n}' } as const
 
+/** Pending binding calls a wall-clock expiry names before summarizing the rest as a count. */
+const PENDING_CALLS_NAMED = 3
+
+/** One binding call the host is still resolving: what the program called and when. */
+interface PendingBindingCall {
+  name: string
+  since: number
+}
+
 /** One in-flight run's host-side state, tracked for disposal. */
 interface LiveRun {
   worker: Worker
@@ -108,6 +118,39 @@ const WORKER_PATH = fileURLToPath(new URL(new URL(import.meta.url).pathname.ends
 /** Render an unknown thrown value as a message, `Error` or not. */
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** The abort message for a reason that carries no text of its own. */
+const ABORT_WITHOUT_TEXT = 'cancelled by the caller'
+
+/**
+ * Render an abort reason as the failure message. A caller may abort with any
+ * value: a string or an `Error` carries its own text, while a plain cause
+ * object (an agent's cancellation cause, for one) would print as
+ * `[object Object]`, so anything else gets a fixed phrase. So does a reason
+ * that cannot be inspected at all (a revoked proxy): this runs inside the
+ * abort listener, where a throw would leave the run unsettled.
+ */
+function abortMessage(reason: unknown): string {
+  try {
+    return typeof reason === 'string' || reason instanceof Error ? String(reason) : ABORT_WITHOUT_TEXT
+  } catch {
+    return ABORT_WITHOUT_TEXT
+  }
+}
+
+/**
+ * The binding calls the host had not finished resolving when the wall clock
+ * ran out, oldest first: a run that spent its whole ceiling inside one call
+ * reads differently from one that was computing or sleeping, and the model
+ * can only tell from this. Empty when no call was pending.
+ */
+function describePending(pending: Iterable<PendingBindingCall>, now: number): string {
+  const calls = [...pending]
+  if (calls.length === 0) return ''
+  const named = calls.slice(0, PENDING_CALLS_NAMED).map(call => `${call.name} (${Math.round((now - call.since) / 1000)}s)`)
+  const rest = calls.length - named.length
+  return ` with calls still pending: ${named.join(', ')}${rest > 0 ? ` and ${rest} more` : ''}`
 }
 
 /** Resolve after a worker pipe emits all queued data, or closes/errors during termination. */
@@ -294,7 +337,7 @@ export class WorkerThreadCodeRuntime extends CodeRuntime {
     if (this.disposed) throw new Error('dsh-code-runtime-worker-thread: run() after disposal')
     const bindings = this.validateBindings(request)
     if (request.signal?.aborted) {
-      return this.failureBeforeWorker({ kind: 'abort', message: String(request.signal.reason) })
+      return this.failureBeforeWorker({ kind: 'abort', message: abortMessage(request.signal.reason) })
     }
 
     let code: string
@@ -305,7 +348,9 @@ export class WorkerThreadCodeRuntime extends CodeRuntime {
       // A program that does not survive the type-strip (syntax error,
       // non-erasable syntax like `enum`) is a program failure, reported the
       // same way a thrown exception would be — and no worker ever spawns.
-      return this.failureBeforeWorker({ kind: 'exception', message: messageOf(error) })
+      // Nearly every program that fails to parse is rejected here, not in the
+      // worker, so this is where the failure gets its line and excerpt.
+      return this.failureBeforeWorker({ kind: 'exception', message: describeStripFailure(error, request.program, STRIP_WRAP) })
     }
 
     return await this.execute(request, code, bindings)
@@ -395,6 +440,7 @@ export class WorkerThreadCodeRuntime extends CodeRuntime {
     return new Promise<CodeRunResult>((resolve) => {
       let settled = false
       const answered = new Set<number>()
+      const pending = new Map<number, PendingBindingCall>()
       const logs: string[] = []
       const strayLogs: string[] = []
       const output = new OutputLedger(this.config.maxOutputBytes)
@@ -486,6 +532,7 @@ export class WorkerThreadCodeRuntime extends CodeRuntime {
           reply({ type: 'reply', id: message.id, ok: false, message: 'binding arguments must be lossless JSON' })
           return
         }
+        pending.set(message.id, { name: `${message.global}.${message.name}`, since: performance.now() })
         void (async () => {
           try {
             const resolved = await fn(args)
@@ -502,6 +549,8 @@ export class WorkerThreadCodeRuntime extends CodeRuntime {
             }
           } catch (error: unknown) {
             reply({ type: 'reply', id: message.id, ok: false, message: messageOf(error) })
+          } finally {
+            pending.delete(message.id)
           }
         })()
       }
@@ -541,10 +590,11 @@ export class WorkerThreadCodeRuntime extends CodeRuntime {
         }
       }, ELU_POLL_INTERVAL_MS)
       const wallTimer = setTimeout(() => {
-        finish(() => output.failure([...logs, ...strayLogs], { kind: 'timeout', message: `wall-clock ceiling reached (${this.config.maxWallMs}ms)` }))
+        const message = `wall-clock ceiling reached (${this.config.maxWallMs}ms)${describePending(pending.values(), performance.now())}`
+        finish(() => output.failure([...logs, ...strayLogs], { kind: 'timeout', message }))
       }, this.config.maxWallMs)
       const onAbort = (): void => {
-        finish(() => output.failure([...logs, ...strayLogs], { kind: 'abort', message: String(request.signal?.reason) }))
+        finish(() => output.failure([...logs, ...strayLogs], { kind: 'abort', message: abortMessage(request.signal?.reason) }))
       }
       request.signal?.addEventListener('abort', onAbort, { once: true })
 
