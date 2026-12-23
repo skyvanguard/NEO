@@ -908,10 +908,10 @@ describe('applyLiteralEdit', () => {
   it('points out copied read line-number prefixes only when every line carries a consecutive one', () => {
     expect(() => applyLiteralEdit('alpha\nbeta\n', '1: alpha\n2: beta', 'X', false, 'f'))
       .toThrow(/"N: " line-number prefixes/)
-    // Numeric keys that are real content: no prefix diagnosis, no false advice.
+    // Numeric keys that are real content: no advice to drop prefixes, only the closest text.
     const content = 'const m = {\n  1: one,\n  2: two,\n}\nlist = [one, two]\n'
     expect(() => applyLiteralEdit(content, '1: one,\n7: two,', 'X', false, 'f'))
-      .toThrow(/^old_string was not found in "f"$/)
+      .toThrow('old_string was not found in "f"; the closest text starts at line 2 (1 of 2 lines match); copy what the file has there:\n  1: one,\n  2: two,')
     // Consecutive prefixes whose stripped text is not in the file either: the
     // prefixes are not why it failed, so no advice to drop them.
     expect(() => applyLiteralEdit('alpha\nbeta\n', '1: gamma\n2: delta', 'X', false, 'f'))

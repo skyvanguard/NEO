@@ -13,6 +13,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { TextDecoder } from 'node:util'
 import { FsError, FsTargetKey, FsVersion } from '@neo/fs'
+import { describeNearMiss } from './near-miss.ts'
 import { copyFileDaclWin32, replaceFileWin32 } from './win32.ts'
 
 const BINARY_SAMPLE_BYTES = 8192
@@ -664,57 +665,6 @@ function detectLineEndings(raw: string): LineEndings {
  */
 function restoreLineEndings(content: string, lineEndings: LineEndings): string {
   return lineEndings === 'LF' ? content : normalizeLineEndings(content).split('\n').join('\r\n')
-}
-
-/** The `N: ` prefix `read` puts in front of every line it renders; captures the number. */
-const READ_LINE_PREFIX = /^\s*(\d+): ?/
-
-/** Line-by-window products past this size skip the whitespace diagnosis rather than stall the failure path. */
-const NEAR_MISS_SCAN_BUDGET = 2_000_000
-
-/** Collapse runs of whitespace so indentation and spacing differences do not matter. */
-function collapseWhitespace(text: string): string {
-  return text.replaceAll(/\s+/g, ' ').trim()
-}
-
-/**
- * Explain the two ways an agent most often mistypes `old_string`: it copied the
- * `N: ` line-number prefixes from a `read` result, or it got the indentation or
- * spacing wrong. A `not found` with no diagnosis is the most common retry loop
- * an autonomous agent falls into; naming the line that nearly matched breaks it.
- * @param content - the file content, line endings normalised.
- * @param oldNorm - the requested `old_string`, line endings normalised.
- * @returns the diagnosis to append to the error, or undefined when nothing nearly matches.
- */
-function describeNearMiss(content: string, oldNorm: string): string | undefined {
-  const requested = oldNorm.split('\n')
-  // A `read` result prefixes EVERY line with its number, and the numbers run
-  // consecutively; one numeric key inside real content does not qualify.
-  const numbers = requested.map(line => READ_LINE_PREFIX.exec(line)?.[1])
-  const looksPrefixed = requested.length > 0
-    && numbers.every((value, index) => value !== undefined && (index === 0 || Number(value) === Number(numbers[index - 1]) + 1))
-  if (looksPrefixed) {
-    const withoutPrefixes = requested.map(line => line.replace(READ_LINE_PREFIX, '')).join('\n')
-    if (content.includes(withoutPrefixes)) {
-      return 'old_string carries the "N: " line-number prefixes that read adds; pass the text without them'
-    }
-  }
-  const wanted = collapseWhitespace(oldNorm)
-  if (wanted.length === 0) return undefined
-  const lines = content.split('\n')
-  // Bounded: the diagnosis is a courtesy on the failure path, not a search
-  // engine. A sliding window over a huge file with a long old_string would
-  // cost seconds; past the budget the plain message is the honest answer.
-  const wantedLines = requested.length
-  if (lines.length * wantedLines > NEAR_MISS_SCAN_BUDGET) return undefined
-  const collapsed = lines.map(collapseWhitespace)
-  for (let start = 0; start + wantedLines <= lines.length; start += 1) {
-    const window = collapsed.slice(start, start + wantedLines).join(' ').replaceAll(/ +/g, ' ').trim()
-    if (window === wanted) {
-      return `a match that differs only in whitespace or indentation starts at line ${start + 1}; copy it exactly`
-    }
-  }
-  return undefined
 }
 
 function countOccurrences(content: string, needle: string): number {

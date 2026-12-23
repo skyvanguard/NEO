@@ -183,18 +183,112 @@ describe('default deployment (with dsh-fs-observation-policy)', () => {
       expect(text(result)).toContain('re-read the file, then retry')
     })
 
-    it('the stale remedy is actionable: re-reading the changed file unblocks the retried edit', async () => {
+    it('the stale remedy is actionable: re-reading the changed file unblocks the next edit', async () => {
       await writeFile(join(dir, 'a.txt'), 'hello world')
       await call('read', { file_path: 'a.txt' })
-      await writeFile(join(dir, 'a.txt'), 'hello brave world') // out-of-band change
+      await writeFile(join(dir, 'a.txt'), 'goodbye') // out-of-band change removes 'world'
       const stale = await call('edit', { file_path: 'a.txt', old_string: 'world', new_string: 'there' })
       expect(stale.isError).toBe(true)
       expect(stale.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
-      // Follow the remedy: re-read (refreshes the observed version), then retry.
+      expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('goodbye')
+      // Follow the remedy: re-read (refreshes the observed version), then edit what is there.
       expect((await call('read', { file_path: 'a.txt' })).isError).toBe(false)
-      const retried = await call('edit', { file_path: 'a.txt', old_string: 'world', new_string: 'there' })
+      const retried = await call('edit', { file_path: 'a.txt', old_string: 'goodbye', new_string: 'hello there' })
       expect(retried.isError).toBe(false)
+      expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('hello there')
+    })
+
+    it('applies an edit to the current content when the file changed since the read and old_string still matches once', async () => {
+      await writeFile(join(dir, 'a.txt'), 'hello world')
+      await call('read', { file_path: 'a.txt' })
+      await writeFile(join(dir, 'a.txt'), 'hello brave world') // out-of-band change keeps 'world' unique
+      const result = await call('edit', { file_path: 'a.txt', old_string: 'world', new_string: 'there' })
+      if (result.isError) throw new Error('expected the edit to apply')
+      expect(result.value).toMatchObject({ before: 'hello brave world', after: 'hello brave there', changedSinceRead: true })
+      expect(text(result)).toContain('has been updated successfully. The file had changed since it was last read; old_string still matched its current content exactly once, so the edit was applied to it. Read the file again before relying on any other part of it or writing it whole.')
+      // The out-of-band change is kept and only the matched text is replaced.
       expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('hello brave there')
+    })
+
+    it('does not credit the session with content it has not read: only a read lifts the guard again', async () => {
+      await writeFile(join(dir, 'a.txt'), 'hello world')
+      await call('read', { file_path: 'a.txt' })
+      await writeFile(join(dir, 'a.txt'), 'hello brave world') // out-of-band change the session never sees
+      expect((await call('edit', { file_path: 'a.txt', old_string: 'world', new_string: 'there' })).isError).toBe(false)
+
+      // A whole-file write composed from the old read would erase 'brave'.
+      const write = await call('write', { file_path: 'a.txt', content: 'hello there' })
+      expect(write.isError).toBe(true)
+      expect(write.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
+      // replace_all would rewrite occurrences the session never saw.
+      const all = await call('edit', { file_path: 'a.txt', old_string: 'e', new_string: 'E', replace_all: true })
+      expect(all.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
+      // An insertion next to an anchor could repeat a change already made out of band.
+      const insertion = await call('edit', { file_path: 'a.txt', old_string: 'there', new_string: 'there, friend' })
+      expect(insertion.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
+      expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('hello brave there')
+
+      // Another edit that can apply only once still goes through, and still says so.
+      const again = await call('edit', { file_path: 'a.txt', old_string: 'brave', new_string: 'bold' })
+      if (again.isError) throw new Error('expected the second unique-match edit to apply')
+      expect(again.value).toMatchObject({ changedSinceRead: true })
+
+      // After a read the session knows the file: no notice, and the insertion is allowed.
+      expect((await call('read', { file_path: 'a.txt' })).isError).toBe(false)
+      const known = await call('edit', { file_path: 'a.txt', old_string: 'there', new_string: 'there, friend' })
+      if (known.isError) throw new Error('expected the edit after a read to apply')
+      expect(known.value).not.toHaveProperty('changedSinceRead')
+      expect(text(known)).toMatch(/has been updated successfully\.$/)
+      expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('hello bold there, friend')
+    })
+
+    it('keeps the stale refusal when the changed file has old_string more than once', async () => {
+      await writeFile(join(dir, 'a.txt'), 'hello world')
+      await call('read', { file_path: 'a.txt' })
+      await writeFile(join(dir, 'a.txt'), 'world to world') // out-of-band change makes the text ambiguous
+      const result = await call('edit', { file_path: 'a.txt', old_string: 'world', new_string: 'there' })
+      expect(result.isError).toBe(true)
+      expect(result.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
+      expect(text(result)).toContain('file changed since it was read — re-read the file, then retry')
+      expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('world to world')
+    })
+
+    it('keeps the stale refusal for replace_all on a changed file', async () => {
+      await writeFile(join(dir, 'a.txt'), 'one fish')
+      await call('read', { file_path: 'a.txt' })
+      await writeFile(join(dir, 'a.txt'), 'one fish, one more fish') // out-of-band change adds occurrences
+      const result = await call('edit', { file_path: 'a.txt', old_string: 'fish', new_string: 'bird', replace_all: true })
+      expect(result.isError).toBe(true)
+      expect(result.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
+      expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('one fish, one more fish')
+    })
+
+    it('applies every edit of a multi-edit call to a changed file, or none of them', async () => {
+      await writeFile(join(dir, 'a.txt'), 'one two three')
+      await call('read', { file_path: 'a.txt' })
+      await writeFile(join(dir, 'a.txt'), 'zero one two three') // out-of-band change keeps both texts unique
+      const edits = [{ old_string: 'one', new_string: '1' }, { old_string: 'three', new_string: '3' }]
+      const applied = await call('edit', { file_path: 'a.txt', edits })
+      if (applied.isError) throw new Error('expected both edits to apply')
+      expect(text(applied)).toContain('All 2 edits were applied. The file had changed since it was last read;')
+      expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('zero 1 two 3')
+
+      await writeFile(join(dir, 'a.txt'), 'one two') // out-of-band change drops 'three'
+      const refused = await call('edit', { file_path: 'a.txt', edits })
+      expect(refused.isError).toBe(true)
+      expect(refused.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
+      // The first edit matched, the second did not: nothing was written.
+      expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('one two')
+    })
+
+    it('keeps the stale refusal when the file was deleted since the read', async () => {
+      await writeFile(join(dir, 'a.txt'), 'hello world')
+      await call('read', { file_path: 'a.txt' })
+      await rm(join(dir, 'a.txt'))
+      const result = await call('edit', { file_path: 'a.txt', old_string: 'world', new_string: 'there' })
+      expect(result.isError).toBe(true)
+      expect(result.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
+      expect(text(result)).toContain('re-read the file, then retry')
     })
 
     it('rejects an ambiguous match without replace_all', async () => {
@@ -460,24 +554,39 @@ describe('signal, concurrency, and the fs/observed contract', () => {
     expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('hello') // unchanged
   })
 
-  it('two concurrent edits of the same file, same session: one wins, one FS_STALE_VERSION', async () => {
+  it('two concurrent edits of different text in one file, same session: both land, one after the other', async () => {
     await writeFile(join(dir, 'a.txt'), 'base value here')
     // One read establishes the observed version both edits guard against; then
     // race two edits so both carry the SAME observed version (the barrier).
     expect((await callOwned('read', { file_path: 'a.txt' })).isError).toBe(false)
+    const results = await Promise.all([
+      callOwned('edit', { file_path: 'a.txt', old_string: 'base', new_string: 'ONE' }),
+      callOwned('edit', { file_path: 'a.txt', old_string: 'value', new_string: 'TWO' }),
+    ])
+    expect(results.map(result => result.isError)).toEqual([false, false])
+    // The provider serializes them: the loser of the version race matches the winner's
+    // content, where its own text is still unique, so no update is lost.
+    expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('ONE TWO here')
+    const noticed = results.filter(result => !result.isError && (result.value as { changedSinceRead?: boolean }).changedSinceRead === true)
+    expect(noticed).toHaveLength(1)
+  })
+
+  it('two concurrent edits of the SAME text, same session: one wins, one FS_STALE_VERSION', async () => {
+    await writeFile(join(dir, 'a.txt'), 'base value here')
+    expect((await callOwned('read', { file_path: 'a.txt' })).isError).toBe(false)
     const [one, two] = await Promise.all([
-      callOwned('edit', { file_path: 'a.txt', old_string: 'base', new_string: 'ONE', replaceAll: false }),
-      callOwned('edit', { file_path: 'a.txt', old_string: 'value', new_string: 'TWO', replaceAll: false }),
+      callOwned('edit', { file_path: 'a.txt', old_string: 'base', new_string: 'ONE' }),
+      callOwned('edit', { file_path: 'a.txt', old_string: 'base', new_string: 'TWO' }),
     ])
     const errors = [one, two].filter(r => r.isError)
     expect(errors).toHaveLength(1)
     expect(errors[0]?.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
     // The world is consistent: exactly one edit landed.
     const onDisk = await readFile(join(dir, 'a.txt'), 'utf8')
-    expect(onDisk === 'ONE value here' || onDisk === 'base TWO here').toBe(true)
+    expect(onDisk === 'ONE value here' || onDisk === 'TWO value here').toBe(true)
   })
 
-  it('a stale observed version from an older read fails closed at edit CAS', async () => {
+  it('a stale observed version from an older read still fails closed at edit CAS for replace_all', async () => {
     await writeFile(join(dir, 'a.txt'), 'older content\n')
     const target = await ctx.fs.resolve('a.txt')
     const firstInfo = await ctx.fs.stat(target)
@@ -498,10 +607,18 @@ describe('signal, concurrency, and the fs/observed contract', () => {
       file_path: 'a.txt',
       old_string: 'newer',
       new_string: 'edited',
+      replace_all: true,
     })
     expect(edit.isError).toBe(true)
     expect(edit.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
     expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('newer current content\n')
+
+    // A unique-match edit is its own precondition on the current content, so the same stale
+    // observation does not block it.
+    const unique = await callOwned('edit', { file_path: 'a.txt', old_string: 'newer', new_string: 'edited' })
+    if (unique.isError) throw new Error('expected the unique-match edit to apply')
+    expect(unique.value).toMatchObject({ changedSinceRead: true })
+    expect(await readFile(join(dir, 'a.txt'), 'utf8')).toBe('edited current content\n')
   })
 
   it('a throwing fs/observed listener surfaces as isError, but the mutation already hit disk', async () => {

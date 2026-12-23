@@ -42,6 +42,8 @@ class FakeFs extends FileSystem {
   rejectWith?: FsError
   writeIntents: (FsWriteIntent | undefined)[] = []
   editIntents: ({ version: FsVersion } | undefined)[] = []
+  /** One entry per upcoming `editText` call, in order: a value to throw, or undefined to let it run. */
+  editThrows: unknown[] = []
 
   private throwIfArmed(): void {
     if (this.rejectWith) throw this.rejectWith
@@ -99,6 +101,8 @@ class FakeFs extends FileSystem {
   ): Promise<FsEditOutcome> {
     this.throwIfArmed()
     this.editIntents.push(expected)
+    const failure = this.editThrows.shift()
+    if (failure !== undefined) throw failure
     const content = this.files.get(target.targetKey) ?? ''
     let after = content
     const steps: readonly FsEditRequest[] = Array.isArray(edit) ? edit as readonly FsEditRequest[] : [edit as FsEditRequest]
@@ -556,6 +560,106 @@ describe('edit tool', () => {
     const result = await call(ctx, 'edit', { file_path: '  ', old_string: 'a', new_string: 'b' })
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('file_path must be a non-empty string')
+  })
+
+  describe('a file that changed since it was read', () => {
+    const NOTE = ' The file had changed since it was last read; old_string still matched its current content exactly once, so the edit was applied to it. Read the file again before relying on any other part of it or writing it whole.'
+    const stale = (): FsError => new FsError('cannot edit "/abs/a.txt": file changed since it was read', 'FS_STALE_VERSION')
+
+    async function readThenEdit(args: Record<string, unknown>, editThrows: unknown[], content = 'a') {
+      const { ctx, fs } = await setup()
+      const session = { header: {} }
+      fs.files.set('key:a.txt', content)
+      await call(ctx, 'read', { file_path: 'a.txt' }, { session })
+      fs.editThrows = editThrows
+      const result = await call(ctx, 'edit', { file_path: 'a.txt', ...args }, { session })
+      return { ctx, fs, result, session }
+    }
+
+    it('matches a unique-match edit once more without the guard and says the file had changed', async () => {
+      const { fs, result } = await readThenEdit({ old_string: 'a', new_string: 'b' }, [stale()])
+      if (result.isError) throw new Error('expected edit success')
+      expect(result.value).toEqual({ path: '/abs/a.txt', before: 'a', after: 'b', changedSinceRead: true })
+      expect(text(result)).toBe(`The file /abs/a.txt has been updated successfully.${NOTE}`)
+      // First the guarded attempt, then the unguarded match of the current content.
+      expect(fs.editIntents).toEqual([{ version: 'v1' }, undefined])
+    })
+
+    it('leaves the version the session read as its observation, not the one the edit produced', async () => {
+      const { ctx, fs, session } = await readThenEdit({ old_string: 'a', new_string: 'b' }, [stale()])
+      await call(ctx, 'edit', { file_path: 'a.txt', old_string: 'b', new_string: 'c' }, { session })
+      // A plain edit would have left 'v3' here. The session has not read what is on disk, so the
+      // guard goes on comparing against what it did read.
+      expect(fs.editIntents).toEqual([{ version: 'v1' }, undefined, { version: 'v1' }])
+    })
+
+    it('carries the same notice on a multi-edit call', async () => {
+      const { result } = await readThenEdit({
+        edits: [{ old_string: 'one', new_string: '1' }, { old_string: 'two', new_string: '2' }],
+      }, [stale()], 'one two')
+      if (result.isError) throw new Error('expected edit success')
+      expect(result.value).toEqual({ path: '/abs/a.txt', before: 'one two', after: '1 2', changedSinceRead: true })
+      expect(text(result)).toBe(`The file /abs/a.txt has been updated. All 2 edits were applied.${NOTE}`)
+    })
+
+    it('never matches a replace_all edit again: it would rewrite text the session never saw', async () => {
+      const { fs, result } = await readThenEdit({ old_string: 'a', new_string: 'b', replace_all: true }, [stale()])
+      expect(result.isError).toBe(true)
+      expect(result.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
+      expect(text(result)).toContain('file changed since it was read — re-read the file, then retry')
+      expect(fs.editIntents).toEqual([{ version: 'v1' }])
+      expect(fs.files.get('key:a.txt')).toBe('a')
+    })
+
+    it.each([
+      ['as written', { old_string: 'a', new_string: 'a\nb' }],
+      // The provider matches over LF line endings, so this pair is the same insertion.
+      ['once line endings are normalized', { old_string: 'a\r\n', new_string: 'a\nb\n' }],
+    ])('never matches an edit that keeps its old_string %s: where the change was already made it would apply again', async (_case, args) => {
+      const { fs, result } = await readThenEdit(args, [stale()])
+      expect(result.isError).toBe(true)
+      expect(result.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
+      expect(fs.editIntents).toEqual([{ version: 'v1' }])
+      expect(fs.files.get('key:a.txt')).toBe('a')
+    })
+
+    it.each([
+      ['uses replace_all', { old_string: 'two', new_string: '2', replace_all: true }],
+      ['keeps its old_string', { old_string: 'two', new_string: 'two too' }],
+    ])('does not match a multi-edit call again when one of its edits %s', async (_case, second) => {
+      const { fs, result } = await readThenEdit({ edits: [{ old_string: 'one', new_string: '1' }, second] }, [stale()], 'one two')
+      expect(result.isError).toBe(true)
+      expect(result.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
+      expect(fs.editIntents).toEqual([{ version: 'v1' }])
+      expect(fs.files.get('key:a.txt')).toBe('one two')
+    })
+
+    it.each([
+      ['the text is gone', new FsError('old_string was not found in "/abs/a.txt"', 'FS_EDIT_NOT_FOUND')],
+      ['the text is no longer unique', new FsError('old_string matched 2 times in "/abs/a.txt"', 'FS_AMBIGUOUS_EDIT')],
+      ['the file is gone', new FsError('cannot edit "/abs/a.txt": file changed since it was read', 'FS_STALE_VERSION')],
+    ])('keeps the stale refusal and its remedy when %s', async (_case, second) => {
+      const { fs, result } = await readThenEdit({ old_string: 'a', new_string: 'b' }, [stale(), second])
+      expect(result.isError).toBe(true)
+      expect(result.error).toMatchObject({ info: { code: 'FS_STALE_VERSION' } })
+      expect(text(result)).toBe('Error: cannot edit "/abs/a.txt": file changed since it was read — re-read the file, then retry')
+      expect(fs.editIntents).toEqual([{ version: 'v1' }, undefined])
+      expect(fs.files.get('key:a.txt')).toBe('a')
+    })
+
+    it('reports any other failure of the second match as itself', async () => {
+      const { result } = await readThenEdit({ old_string: 'a', new_string: 'b' }, [stale(), new FsError('disk fault', 'FS_IO_ERROR')])
+      expect(result.isError).toBe(true)
+      expect(result.error).toMatchObject({ info: { code: 'FS_IO_ERROR' } })
+      expect(text(result)).toContain('disk fault')
+    })
+
+    it('does not retry a failure that is not a stale version', async () => {
+      const { fs, result } = await readThenEdit({ old_string: 'a', new_string: 'b' }, [new Error('exploded')])
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain('exploded')
+      expect(fs.editIntents).toEqual([{ version: 'v1' }])
+    })
   })
 
   it('propagates FS_NOT_OBSERVED when the file was never read (the gate decides)', async () => {

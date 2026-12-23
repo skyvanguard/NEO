@@ -1,14 +1,19 @@
 /**
  * Model-facing literal edit, unique-match by default. It obtains an optional guard from the
  * single intent slot, calls `ctx.fs.editText` without a separate stat, then records the observed
- * version; no policy means an unconditional atomic edit.
+ * version; no policy means an unconditional atomic edit. A guarded edit of a file that changed
+ * since it was read is matched once more against the current content when it can apply only
+ * once: its `old_string` must be there exactly once and its replacement removes it. The session
+ * is not credited with having seen that content, so `write`, `replace_all` and edits that keep
+ * their `old_string` stay refused until the file is read again.
  * @module @neo/tool-fs/src/edit
  */
 
 import type { Context } from '@neo/cordis'
 import { defineTool } from '@neo/tools'
 import type { DiffCallView, DiffResultView, ToolResult } from '@neo/tools'
-import type {} from '@neo/fs'
+import { FsError } from '@neo/fs'
+import type { FsEditOutcome, FsErrorCode, FsVersion } from '@neo/fs'
 import type {} from '@neo/system-prompt'
 import { computeHunkDiffs, diffsFromMeta } from './diff.ts'
 import { remediateFsError } from './error.ts'
@@ -49,6 +54,42 @@ interface EditToolArgs {
   edits?: RawLiteralEdit[]
   sandbox_permissions?: string
   justification?: string
+}
+
+/**
+ * Why a second match against the current content failed without anything being written: the
+ * text is gone or no longer unique, or the file itself is gone. The stale refusal then stands.
+ */
+const REMATCH_REFUSALS: ReadonlySet<FsErrorCode> = new Set(['FS_EDIT_NOT_FOUND', 'FS_AMBIGUOUS_EDIT', 'FS_STALE_VERSION'])
+
+/** What an edit's result adds when the file had changed since the session last read it. */
+const CHANGED_SINCE_READ_NOTE = ' The file had changed since it was last read; old_string still matched its current content exactly once, so the edit was applied to it. Read the file again before relying on any other part of it or writing it whole.'
+
+/** Text as the provider compares it: literal matching runs over LF line endings. */
+function withLfLineEndings(text: string): string {
+  return text.replaceAll('\r\n', '\n')
+}
+
+/**
+ * Whether an edit can apply only once: it must match exactly once and its replacement no longer
+ * contains the text it matched. Finding that text once in content the agent has not read is then
+ * a sufficient precondition. `replace_all` would rewrite occurrences the agent never saw, and an
+ * edit that keeps its `old_string` (an insertion next to an anchor) would apply again to a file
+ * where the same change was already made. Only text around the replacement that happens to
+ * rebuild `old_string` could still make such an edit match a second time.
+ */
+function appliesOnlyOnce(edit: LiteralEdit): boolean {
+  return !edit.replaceAll && !withLfLineEndings(edit.newString).includes(withLfLineEndings(edit.oldString))
+}
+
+/**
+ * Whether a refused edit may be matched once more against the file's current content.
+ * @param error - what the guarded edit threw.
+ * @param edits - the edits of the call.
+ * @returns true when the refusal is a stale version and every edit can apply only once.
+ */
+function staleButRematchable(error: unknown, edits: readonly LiteralEdit[]): boolean {
+  return error instanceof FsError && error.code === 'FS_STALE_VERSION' && edits.every(appliesOnlyOnce)
 }
 
 /** Validate one literal edit's value constraints the schema DSL can't express. */
@@ -117,13 +158,16 @@ export function editCallDiffs(args: Record<string, unknown>): { path: string; ol
  * Format an edit success (single-match or replace-all) as a Claude-style model-facing message.
  * @param displayPath - the backend-resolved path shown to the model.
  * @param replaceAll - selects the all-occurrences wording over the single-replacement one.
- * @returns the confirmation sentence the model sees as the tool result.
+ * @param editCount - how many edits the call carried; more than one selects the counted wording.
+ * @param changedSinceRead - adds the notice that the edit was applied to content newer than the last read.
+ * @returns the confirmation the model sees as the tool result.
  */
-export function formatEditOutput(displayPath: string, replaceAll: boolean, editCount = 1): string {
-  if (editCount > 1) return `The file ${displayPath} has been updated. All ${editCount} edits were applied.`
+export function formatEditOutput(displayPath: string, replaceAll: boolean, editCount = 1, changedSinceRead = false): string {
+  const note = changedSinceRead ? CHANGED_SINCE_READ_NOTE : ''
+  if (editCount > 1) return `The file ${displayPath} has been updated. All ${editCount} edits were applied.${note}`
   return replaceAll
     ? `The file ${displayPath} has been updated. All occurrences were successfully replaced.`
-    : `The file ${displayPath} has been updated successfully.`
+    : `The file ${displayPath} has been updated successfully.${note}`
 }
 
 /**
@@ -169,11 +213,20 @@ export function applyEditTool(ctx: Context, sandbox: FsSandboxController): void 
           path: { type: 'string', required: true },
           before: { type: 'string', required: true },
           after: { type: 'string', required: true },
+          changedSinceRead: {
+            type: 'boolean',
+            description: 'Present and true when the file had changed since it was last read and the edit was applied to its current content.',
+          },
         },
       },
       render: (args, value) => [{
         type: 'text',
-        text: formatEditOutput(value.path, args.replace_all === true, Array.isArray(args.edits) ? args.edits.length : 1),
+        text: formatEditOutput(
+          value.path,
+          args.replace_all === true,
+          Array.isArray(args.edits) ? args.edits.length : 1,
+          value.changedSinceRead === true,
+        ),
       }],
       presentationMeta: (args, value) => ({
         diffs: computeHunkDiffs(args.file_path, value.before, value.after)
@@ -192,28 +245,44 @@ export function applyEditTool(ctx: Context, sandbox: FsSandboxController): void 
       // slot itself can throw FS_NOT_OBSERVED for an unread target, so it sits
       // inside the try: both that refusal and the provider's guarded-mutation
       // failure get the model-facing remedy below.
-      let outcome
+      const request = input.edits.length === 1 ? input.edits[0] as LiteralEdit : input.edits
+      let outcome: FsEditOutcome
+      // The version this session read, kept as its observation when the edit was applied to
+      // content it has not read; undefined when the edit ran against the content it knew.
+      let versionRead: FsVersion | undefined
       try {
         const intent = await ctx.waterfall('fs/edit-intent', target, exec, () => undefined)
-        outcome = await ctx.fs.editText(
-          target,
-          input.edits.length === 1 ? input.edits[0] as LiteralEdit : input.edits,
-          intent,
-          exec.signal,
-          sandboxPolicy,
-        )
+        try {
+          outcome = await ctx.fs.editText(target, request, intent, exec.signal, sandboxPolicy)
+        } catch (stale: unknown) {
+          if (intent === undefined || !staleButRematchable(stale, input.edits)) throw stale
+          // The file changed since this session read it, usually through the agent's own shell
+          // command. An edit that can apply only once carries its own precondition, so match it
+          // once more, unguarded and still atomic, against the content as it is now. When that
+          // text is gone or no longer unique nothing is written and the stale refusal stands.
+          try {
+            outcome = await ctx.fs.editText(target, request, undefined, exec.signal, sandboxPolicy)
+          } catch (error: unknown) {
+            throw error instanceof FsError && REMATCH_REFUSALS.has(error.code) ? stale : error
+          }
+          versionRead = intent.version
+        }
       } catch (error: unknown) {
         // A sandbox denial becomes the shared [sandbox: …] marker (the model
         // recognizes it from bash); stale/not-observed failures gain their
         // model-facing remedy; anything else passes through.
         throw remediateFsError(sandbox.mapError(error, sandboxPolicy))
       }
-      // Record the present observation (a no-op when no policy plugin listens).
-      ctx.emit('fs/observed', target, { kind: 'present', version: outcome.version }, exec)
+      // Record the present observation (a no-op when no policy plugin listens). After an edit of
+      // content this session has not read, its observation stays the version it did read: the
+      // event still announces the mutation, and the guard keeps refusing `write`, `replace_all`
+      // and repeatable edits until a `read`.
+      ctx.emit('fs/observed', target, { kind: 'present', version: versionRead ?? outcome.version }, exec)
       return {
         path: target.displayPath,
         before: outcome.before,
         after: outcome.after,
+        ...versionRead === undefined ? {} : { changedSinceRead: true },
       }
     },
     // Pure display: a diff card of the literal replacement (old_string → new_string), derived
