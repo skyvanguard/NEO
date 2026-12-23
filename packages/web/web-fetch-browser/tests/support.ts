@@ -45,7 +45,7 @@ export async function listenOn(server: Server, socketPath: string): Promise<() =
   })
 }
 
-export const serviceLimits: RenderServiceLimits = { maxConcurrent: 2, maxWaiting: 4, maxRenderMs: 60_000, maxHtmlBytes: 5_000_000 }
+const serviceLimits: RenderServiceLimits = { maxConcurrent: 2, maxWaiting: 4, maxRenderMs: 60_000, maxHtmlBytes: 5_000_000 }
 
 export type RenderFunction = (url: string, timeoutMs: number, signal: AbortSignal) => Promise<RenderedPage>
 

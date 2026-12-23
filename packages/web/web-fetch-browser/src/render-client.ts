@@ -45,7 +45,10 @@ function send(socketPath: string, order: RenderRequest, signal: AbortSignal): Pr
       headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
       signal,
     }, resolve)
-    request.once('error', reject)
+    request.on('error', reject)
+    // A request that ends with neither a reply nor an error, as one answered with a protocol
+    // switch does, must not leave the caller waiting. After a reply this changes nothing.
+    request.once('close', () => { reject(new WebError('the browser render service closed the connection without a reply', 'WEB_PROVIDER_ERROR')) })
     request.end(body)
   })
 }

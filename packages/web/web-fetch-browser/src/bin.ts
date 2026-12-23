@@ -18,7 +18,7 @@ import { connect } from 'node:net'
 import { createEgressProxy } from './egress-proxy.ts'
 import type { EgressEvent } from './egress-proxy.ts'
 import { HEALTH_PATH } from './render-protocol.ts'
-import { createRenderService } from './render-service.ts'
+import { createRenderService, faultKind } from './render-service.ts'
 import { Renderer } from './renderer.ts'
 import { chromiumLaunchOptions, readProxyConfig, readRenderConfig } from './service-config.ts'
 
@@ -28,8 +28,26 @@ const PROXY_STATS_INTERVAL_MS = 60_000
 /** Exit status of a render service whose browser stopped answering: the container's restart policy starts it afresh. */
 const EXIT_BROWSER_STUCK = 70
 
+/** Exit status of a process ended by a fault nothing handled: the container's restart policy starts it afresh. */
+const EXIT_FAULT = 71
+
 function log(record: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...record })}\n`)
+}
+
+/**
+ * From here on, a fault nothing handled ends the process with one log line that names the kind of
+ * the error and not its message, which may hold a URL or a host name. Before this point (reading
+ * the configuration, starting the browser) a failure prints its message, which names a variable
+ * or a file and no page.
+ */
+function logFaultsByKind(): void {
+  for (const event of ['uncaughtException', 'unhandledRejection'] as const) {
+    process.on(event, (error: unknown) => {
+      log({ event: 'fault', fault: faultKind(error) })
+      process.exit(EXIT_FAULT)
+    })
+  }
 }
 
 /** Stop on the signals a container runtime sends. */
@@ -46,6 +64,7 @@ const HEALTH_TIMEOUT_MS = 3_000
 
 function runProxy(): void {
   const config = readProxyConfig(process.env)
+  logFaultsByKind()
   const resolver = new Resolver({ timeout: config.dnsTimeoutMs, tries: 2 })
   const counters = new Map<string, number>()
   const count = (key: string, by = 1): void => { counters.set(key, (counters.get(key) ?? 0) + by) }
@@ -94,17 +113,21 @@ async function runRender(): Promise<void> {
   })
   // A browser that cannot start (a sandbox the host forbids, a missing library) stops the service here.
   const browser = (await renderer.connected()).version()
+  logFaultsByKind()
   const server = createRenderService({
     render: (url, timeoutMs, signal) => renderer.render(url, timeoutMs, signal),
     limits: config.limits,
     onEvent: (event) => { log({ ...event, event: event.kind, kind: undefined }) },
   })
   // A socket left by a previous run cannot be listened on again; the new one is for this user alone.
+  // The socket is created inside `listen`, so the mask is needed for that call only: left in place
+  // it would also strip the search permission from every directory the browser creates later.
   rmSync(config.socketPath, { force: true })
-  process.umask(0o177)
+  const mask = process.umask(0o177)
   server.listen(config.socketPath, () => {
     log({ event: 'listening', mode: 'render', browser, renders: config.limits.maxConcurrent })
   })
+  process.umask(mask)
   onStop(async () => {
     server.close()
     server.closeAllConnections()

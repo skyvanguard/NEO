@@ -64,8 +64,9 @@ describe('the egress proxy\'s configuration', () => {
   })
 
   it('treats an empty variable as unset', () => {
-    const config = readProxyConfig({ ...proxyEnv, NEO_BROWSER_PROXY_DENY: ' ', NEO_BROWSER_PROXY_MAX_CONNECTIONS: '', NEO_BROWSER_PROXY_IDLE_TIMEOUT_MS: '  ' })
+    const config = readProxyConfig({ ...proxyEnv, NEO_BROWSER_PROXY_DENY: ' ', NEO_BROWSER_PROXY_PORTS: ' ', NEO_BROWSER_PROXY_MAX_CONNECTIONS: '', NEO_BROWSER_PROXY_IDLE_TIMEOUT_MS: '  ' })
     expect(config.policy.denied.rules).toEqual([])
+    expect([...config.policy.allowedPorts]).toEqual([80, 443])
     expect(config.limits.maxConnections).toBe(256)
     expect(config.limits.idleTimeoutMs).toBe(30_000)
   })
@@ -76,7 +77,9 @@ describe('the egress proxy\'s configuration', () => {
     ['a listen address without a port', { NEO_BROWSER_PROXY_LISTEN: '172.30.251.2' }, 'NEO_BROWSER_PROXY_LISTEN must be <IPv4 address>:<port>'],
     ['a listen address that is a name', { NEO_BROWSER_PROXY_LISTEN: 'proxy:3128' }, 'NEO_BROWSER_PROXY_LISTEN must be <IPv4 address>:<port>'],
     ['a listen address that is not an address', { NEO_BROWSER_PROXY_LISTEN: '999.1.1.1:3128' }, 'NEO_BROWSER_PROXY_LISTEN must be <IPv4 address>:<port>'],
-    ['every address as the listen address', { NEO_BROWSER_PROXY_LISTEN: '[::]:3128' }, 'NEO_BROWSER_PROXY_LISTEN must be <IPv4 address>:<port>'],
+    ['every IPv6 address as the listen address', { NEO_BROWSER_PROXY_LISTEN: '[::]:3128' }, 'NEO_BROWSER_PROXY_LISTEN must be <IPv4 address>:<port>'],
+    ['every IPv4 address as the listen address', { NEO_BROWSER_PROXY_LISTEN: '0.0.0.0:3128' }, 'NEO_BROWSER_PROXY_LISTEN must name the proxy\'s address on the browser\'s network, not every address'],
+    ['a time longer than a timer takes', { NEO_BROWSER_PROXY_IDLE_TIMEOUT_MS: '2147483648' }, 'NEO_BROWSER_PROXY_IDLE_TIMEOUT_MS must be at most 2147483647, the longest delay a timer takes'],
     ['a listen port out of range', { NEO_BROWSER_PROXY_LISTEN: '172.30.251.2:70000' }, 'NEO_BROWSER_PROXY_LISTEN names "70000", which is not a port'],
     ['a listen port of zero', { NEO_BROWSER_PROXY_LISTEN: '172.30.251.2:0' }, 'NEO_BROWSER_PROXY_LISTEN names "0", which is not a port'],
     ['no client', { NEO_BROWSER_PROXY_CLIENTS: undefined }, 'NEO_BROWSER_PROXY_CLIENTS is required'],
@@ -138,6 +141,7 @@ describe('the render service\'s configuration', () => {
     ['a proxy address that is not one', { NEO_BROWSER_PROXY_URL: 'http://300.1.1.1:3128' }, 'NEO_BROWSER_PROXY_URL must be http://<IPv4 address>:<port>'],
     ['a proxy port out of range', { NEO_BROWSER_PROXY_URL: 'http://172.30.251.2:99999' }, 'NEO_BROWSER_PROXY_URL names "99999", which is not a port'],
     ['no render slot', { NEO_BROWSER_MAX_RENDERS: '0' }, 'NEO_BROWSER_MAX_RENDERS must be a positive integer, got "0"'],
+    ['a render time longer than a timer takes', { NEO_BROWSER_MAX_RENDER_MS: '9999999999' }, 'NEO_BROWSER_MAX_RENDER_MS must be at most 2147483647, the longest delay a timer takes'],
     ['a byte cap that is not a number', { NEO_BROWSER_MAX_HTML_BYTES: '5MB' }, 'NEO_BROWSER_MAX_HTML_BYTES must be a positive integer, got "5MB"'],
   ])('does not start with %s', (_label, change, message) => {
     expect(() => readRenderConfig({ ...renderEnv, ...change })).toThrow(new Error(message))

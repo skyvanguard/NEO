@@ -215,6 +215,22 @@ describe.skipIf(!HAS_UNIX_SOCKETS)('the browser fetch provider', () => {
       expect(error.message).toMatch(/^the browser render service is not reachable \(\w+\)$/)
     })
 
+    it('fails at once when what answers on the socket switches protocol instead of replying', async () => {
+      const server = createTcpServer((socket) => {
+        socket.on('error', () => { /* the caller closes the connection */ })
+        socket.once('data', () => { socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: other\r\n\r\n') })
+      })
+      await new Promise<void>((resolve) => { server.listen(socketPath, resolve) })
+      closers.push(() => new Promise<void>((resolve) => { server.close(() => { resolve() }) }))
+      const startedAt = performance.now()
+
+      const error = await errorOf(provider({ timeoutMs: 5_000 }).fetch({ url: PAGE }))
+
+      expect(error.code).toBe('WEB_PROVIDER_ERROR')
+      expect(error.message).toMatch(/^the browser render service (closed the connection without a reply|is not reachable \(\w+\))$/)
+      expect(performance.now() - startedAt).toBeLessThan(3_000)
+    })
+
     it('says the service is not reachable when what answers on the socket does not speak HTTP', async () => {
       const server = createTcpServer((socket) => {
         // Reading is what lets this side see the caller close the connection.

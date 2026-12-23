@@ -22,7 +22,7 @@ interface PageScript {
   /** Runs inside `goto`, with the means to deliver responses as a browser would. */
   goto?: (page: FakePage) => Promise<void>
   idle?: () => Promise<void>
-  content?: () => Promise<string>
+  content?: (page: FakePage) => Promise<string>
   url?: string
 }
 
@@ -66,7 +66,7 @@ class FakePage implements PageLike {
   }
 
   content(): Promise<string> {
-    return this.script.content?.() ?? Promise.resolve('<html><body>rendered</body></html>')
+    return this.script.content?.(this) ?? Promise.resolve('<html><body>rendered</body></html>')
   }
 
   url(): string {
@@ -207,8 +207,9 @@ describe('a render', () => {
     expect(first?.gotoCalls[0]?.timeout).toBeGreaterThan(4_000)
     expect(first?.gotoCalls[0]?.timeout).toBeLessThanOrEqual(5_000)
     expect(first?.idleCalls).toEqual([{ state: 'networkidle', timeout: 700 }])
-    expect(second?.idleCalls[0]?.timeout).toBeGreaterThan(4_000)
-    expect(second?.idleCalls[0]?.timeout).toBeLessThanOrEqual(5_000)
+    // Half a second of the budget is kept for reading the document after the wait.
+    expect(second?.idleCalls[0]?.timeout).toBeGreaterThan(3_000)
+    expect(second?.idleCalls[0]?.timeout).toBeLessThanOrEqual(4_500)
   })
 
   it('does not request images, media or fonts, and lets every other request through', async () => {
@@ -317,6 +318,35 @@ describe('a render that gives no page', () => {
     expect((await renderer(other).render('http://site.test/', 10_000, idle)).statusCode).toBe(403)
   })
 
+  it('reports as a failed navigation a document the egress proxy wrote for a destination it could not reach', async () => {
+    const browser = new FakeBrowser()
+    browser.script = { goto: (page) => { page.respond({ status: 502, headers: { 'proxy-status': `${PROXY_NAME}; error=connection_refused` } }); return Promise.resolve() } }
+    const failure = await failureOf(renderer(browser).render('http://down.test/', 10_000, idle))
+    expect(failure).toMatchObject({ code: 'navigation_failed', message: `the egress proxy got no answer from the page's destination (${PROXY_NAME}; error=connection_refused)` })
+  })
+
+  it('waits no time for a quiet network when the budget leaves none beyond what reading the document needs', async () => {
+    const browser = new FakeBrowser()
+
+    await renderer(browser).render('https://site.test/', 400, idle)
+
+    expect(browser.contexts[0]?.pages[0]?.idleCalls).toEqual([{ state: 'networkidle', timeout: 1 }])
+  })
+
+  it('fails when the page goes to another document while its HTML is read', async () => {
+    const browser = new FakeBrowser()
+    browser.script = {
+      content: (page) => {
+        page.respond({ status: 200 })
+        return Promise.resolve('<html><body>the next document</body></html>')
+      },
+    }
+
+    const failure = await failureOf(renderer(browser).render('https://site.test/', 10_000, idle))
+
+    expect(failure).toMatchObject({ code: 'navigation_failed', message: 'the page went to another document while it was being read' })
+  })
+
   it('ends at its budget when the page never answers, and closes the context', async () => {
     const browser = new FakeBrowser()
     browser.script = { content: () => never }
@@ -376,6 +406,35 @@ describe('closing a context', () => {
     expect(browser.contexts[0]?.closed).toBe(1)
   })
 
+  it('reports a browser that does not open a context within the grace time after the render ended', async () => {
+    const browser = new FakeBrowser()
+    browser.opening = never
+    let stuck = 0
+
+    const failure = await failureOf(renderer(browser, { closeGraceMs: 30, onStuck: () => { stuck += 1 } }).render('https://site.test/', 20, idle))
+    expect(failure.code).toBe('timeout')
+    expect(stuck).toBe(0)
+
+    await sleep(80)
+    expect(stuck).toBe(1)
+  })
+
+  it('does not report a browser that is still starting when the render ends', async () => {
+    const browser = new FakeBrowser()
+    let stuck = 0
+    const launch = async (): Promise<FakeBrowser> => {
+      await sleep(80)
+      return browser
+    }
+    const rendering = renderer(browser, { launch, closeGraceMs: 20, onStuck: () => { stuck += 1 } })
+
+    expect((await failureOf(rendering.render('https://site.test/', 10, idle))).code).toBe('timeout')
+    await sleep(120)
+
+    expect(stuck).toBe(0)
+    expect(browser.contexts.map(context => context.closed)).toEqual([1])
+  })
+
   it('reports a browser that does not close a context within the grace time', async () => {
     const browser = new FakeBrowser()
     const closing = deferred()
@@ -419,6 +478,23 @@ describe('the browser a renderer uses', () => {
 
     expect(launches).toBe(2)
     expect(browsers.map(browser => browser.contexts.length)).toEqual([1, 2])
+  })
+
+  it('fails the render when the browser has exited each time it was started', async () => {
+    let launches = 0
+    const rendering = renderer(new FakeBrowser(), {
+      launch: () => {
+        launches += 1
+        const gone = new FakeBrowser()
+        gone.connected = false
+        return Promise.resolve(gone)
+      },
+    })
+
+    const failure = await failureOf(rendering.render('https://a.test/', 10_000, idle))
+
+    expect(failure).toMatchObject({ code: 'internal', message: 'the browser exits as soon as it has started' })
+    expect(launches).toBe(2)
   })
 
   it('fails the renders waiting for a start that failed, and starts again for the next one', async () => {

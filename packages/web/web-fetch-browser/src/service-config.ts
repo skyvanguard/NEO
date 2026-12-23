@@ -64,6 +64,9 @@ export interface ChromiumLaunchOptions {
 
 const MAX_PORT = 65_535
 
+/** The longest delay a Node timer takes; a longer one is coerced to 1 ms. */
+const MAX_TIMER_MS = 2_147_483_647
+
 function fail(name: string, problem: string): never {
   throw new Error(`${name} ${problem}`)
 }
@@ -81,6 +84,13 @@ function positiveInteger(env: Env, name: string, fallback: number): number {
   const parsed = /^[0-9]+$/.test(value) ? Number(value) : Number.NaN
   if (!Number.isSafeInteger(parsed) || parsed < 1) return fail(name, `must be a positive integer, got "${value}"`)
   return parsed
+}
+
+/** A time in milliseconds from the environment: a positive integer a timer can take. */
+function milliseconds(env: Env, name: string, fallback: number): number {
+  const value = positiveInteger(env, name, fallback)
+  if (value > MAX_TIMER_MS) return fail(name, `must be at most ${MAX_TIMER_MS}, the longest delay a timer takes`)
+  return value
 }
 
 function items(value: string): string[] {
@@ -124,18 +134,21 @@ function denyList(name: string, entries: readonly string[]): BlockList {
 export function readProxyConfig(env: Env): ProxyConfig {
   const listen = /^([0-9.]+):([0-9]+)$/.exec(required(env, 'NEO_BROWSER_PROXY_LISTEN'))
   if (listen === null || !isIPv4(listen[1] as string)) return fail('NEO_BROWSER_PROXY_LISTEN', 'must be <IPv4 address>:<port>')
+  // Every address would include the proxy's address on its way out, where anything on that network could use it.
+  if (listen[1] === '0.0.0.0') return fail('NEO_BROWSER_PROXY_LISTEN', 'must name the proxy\'s address on the browser\'s network, not every address')
   const clients = items(required(env, 'NEO_BROWSER_PROXY_CLIENTS'))
   const stranger = clients.find(client => !isIPv4(client))
   if (stranger !== undefined) return fail('NEO_BROWSER_PROXY_CLIENTS', `names "${stranger}", which is not an IPv4 address`)
-  const ports = items(env.NEO_BROWSER_PROXY_PORTS ?? '80,443').map(value => port('NEO_BROWSER_PROXY_PORTS', value))
+  const named = env.NEO_BROWSER_PROXY_PORTS?.trim()
+  const ports = items(named === undefined || named === '' ? '80,443' : named).map(value => port('NEO_BROWSER_PROXY_PORTS', value))
   if (ports.length === 0) return fail('NEO_BROWSER_PROXY_PORTS', 'must name at least one port')
   const limits: EgressProxyLimits = {
     maxConnections: positiveInteger(env, 'NEO_BROWSER_PROXY_MAX_CONNECTIONS', 256),
     maxHeaderBytes: positiveInteger(env, 'NEO_BROWSER_PROXY_MAX_HEADER_BYTES', 16_384),
-    headerTimeoutMs: positiveInteger(env, 'NEO_BROWSER_PROXY_HEADER_TIMEOUT_MS', 10_000),
-    connectTimeoutMs: positiveInteger(env, 'NEO_BROWSER_PROXY_CONNECT_TIMEOUT_MS', 10_000),
-    idleTimeoutMs: positiveInteger(env, 'NEO_BROWSER_PROXY_IDLE_TIMEOUT_MS', 30_000),
-    maxConnectionMs: positiveInteger(env, 'NEO_BROWSER_PROXY_MAX_CONNECTION_MS', 120_000),
+    headerTimeoutMs: milliseconds(env, 'NEO_BROWSER_PROXY_HEADER_TIMEOUT_MS', 10_000),
+    connectTimeoutMs: milliseconds(env, 'NEO_BROWSER_PROXY_CONNECT_TIMEOUT_MS', 10_000),
+    idleTimeoutMs: milliseconds(env, 'NEO_BROWSER_PROXY_IDLE_TIMEOUT_MS', 30_000),
+    maxConnectionMs: milliseconds(env, 'NEO_BROWSER_PROXY_MAX_CONNECTION_MS', 120_000),
     maxConnectionBytes: positiveInteger(env, 'NEO_BROWSER_PROXY_MAX_CONNECTION_BYTES', 64 * 1024 * 1024),
   }
   // Node's server refuses to start otherwise: a request cannot be given less time than its header section.
@@ -150,7 +163,7 @@ export function readProxyConfig(env: Env): ProxyConfig {
       denied: denyList('NEO_BROWSER_PROXY_DENY', items(env.NEO_BROWSER_PROXY_DENY ?? '')),
     },
     limits,
-    dnsTimeoutMs: positiveInteger(env, 'NEO_BROWSER_PROXY_DNS_TIMEOUT_MS', 3_000),
+    dnsTimeoutMs: milliseconds(env, 'NEO_BROWSER_PROXY_DNS_TIMEOUT_MS', 3_000),
   }
 }
 
@@ -175,11 +188,11 @@ export function readRenderConfig(env: Env): RenderConfig {
     limits: {
       maxConcurrent: positiveInteger(env, 'NEO_BROWSER_MAX_RENDERS', 2),
       maxWaiting: positiveInteger(env, 'NEO_BROWSER_MAX_WAITING', 8),
-      maxRenderMs: positiveInteger(env, 'NEO_BROWSER_MAX_RENDER_MS', 60_000),
+      maxRenderMs: milliseconds(env, 'NEO_BROWSER_MAX_RENDER_MS', 60_000),
       maxHtmlBytes: positiveInteger(env, 'NEO_BROWSER_MAX_HTML_BYTES', 5_000_000),
     },
-    settleMs: positiveInteger(env, 'NEO_BROWSER_SETTLE_MS', 3_000),
-    closeGraceMs: positiveInteger(env, 'NEO_BROWSER_CLOSE_GRACE_MS', 5_000),
+    settleMs: milliseconds(env, 'NEO_BROWSER_SETTLE_MS', 3_000),
+    closeGraceMs: milliseconds(env, 'NEO_BROWSER_CLOSE_GRACE_MS', 5_000),
   }
 }
 

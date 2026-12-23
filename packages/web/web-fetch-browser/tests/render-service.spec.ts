@@ -117,6 +117,14 @@ describe('render slots', () => {
     expect(slots.load).toEqual({ active: 1, waiting: 0 })
   })
 
+  it('give nothing to a caller that had left before it asked', async () => {
+    const slots = new RenderSlots(1, 1)
+
+    await expect(slots.take(1_000, AbortSignal.abort())).rejects.toMatchObject({ code: 'aborted', message: 'the caller ended the request before its render started' })
+
+    expect(slots.load).toEqual({ active: 0, waiting: 0 })
+  })
+
   it('let a caller that leaves give up its place in line', async () => {
     const slots = new RenderSlots(1, 2)
     await slots.take(1_000, idle)
@@ -203,15 +211,26 @@ describe.skipIf(!HAS_UNIX_SOCKETS)('the render service', () => {
     expect(failure(reply)).toEqual({ error: code, message: `why it is ${code}` })
     expect(events).toHaveLength(1)
     expect(events[0]).toMatchObject({ kind: 'failed', error: code })
+    expect('fault' in (events[0] as object)).toBe(code === 'internal')
   })
 
   it('keeps the detail of its own fault out of the answer', async () => {
-    await service(() => Promise.reject(new Error('browserType.launch: failed at /ms-playwright/chromium for https://secret.test/')))
+    const coded = Object.assign(new Error('EACCES: permission denied, open /tmp/profile for https://secret.test/'), { code: 'EACCES' })
+    let fault = new Error('browserType.launch: failed at /ms-playwright/chromium for https://secret.test/')
+    const { events } = await service(() => {
+      const thrown = fault
+      fault = coded
+      return Promise.reject(thrown)
+    })
 
     const reply = await exchange(socketPath, 'POST', '/render', order('https://secret.test/'))
+    await exchange(socketPath, 'POST', '/render', order('https://secret.test/'))
 
     expect(reply.status).toBe(500)
     expect(failure(reply)).toEqual({ error: 'internal', message: 'the render service failed' })
+    // The log gets the kind of the fault, and nothing of its message.
+    expect(events.map(event => event.kind === 'failed' ? event.fault : undefined)).toEqual(['Error', 'Error EACCES'])
+    expect(JSON.stringify(events)).not.toContain('secret')
   })
 
   it('refuses a request it will not render without starting a render', async () => {
@@ -230,7 +249,8 @@ describe.skipIf(!HAS_UNIX_SOCKETS)('the render service', () => {
   })
 
   it('fails a page that ended on a URL too long to report', async () => {
-    await service(() => Promise.resolve(page({ url: `https://site.test/${'a'.repeat(MAX_FINAL_URL_CHARS)}` })))
+    // Shorter than the cap as written, longer once percent-encoded for the reply header.
+    await service(() => Promise.resolve(page({ url: `https://site.test/?${'&'.repeat(MAX_FINAL_URL_CHARS / 3)}` })))
 
     const reply = await exchange(socketPath, 'POST', '/render', order('https://site.test/'))
 

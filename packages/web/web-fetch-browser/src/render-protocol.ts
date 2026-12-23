@@ -28,7 +28,10 @@ export const MAX_REQUEST_BYTES = 16_384
 /** Most bytes of a failure reply the provider reads. */
 export const MAX_FAILURE_BYTES = 16_384
 
-/** Most characters of a final URL the service reports; a longer one fails the render. */
+/**
+ * Most characters of a final URL, percent-encoded as the reply header carries it, the service
+ * reports; a longer one fails the render. Half of the header section Node's HTTP client accepts.
+ */
 export const MAX_FINAL_URL_CHARS = 8_192
 
 /** The body of a render request. */

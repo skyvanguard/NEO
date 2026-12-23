@@ -139,6 +139,22 @@ const CONTEXT_OPTIONS: ContextOptions = { acceptDownloads: false, serviceWorkers
 /** Playwright's timeouts treat 0 as "none", so a spent budget is passed as its smallest real value. */
 const SHORTEST_TIMEOUT_MS = 1
 
+/**
+ * Time (ms) of a render's budget kept for reading the document once the wait for a quiet network
+ * ends. Reading the 1.4 MB document of a long encyclopedia article took under 100 ms on the
+ * reference host under load.
+ */
+const READ_RESERVE_MS = 500
+
+/**
+ * Times one render asks for a running browser before it fails. The browser it finds may have
+ * exited since the last render; the one started in its place is the second and last.
+ */
+const MAX_BROWSER_ATTEMPTS = 2
+
+/** The status the egress proxy answers with for a destination its policy refuses. */
+const PROXY_REFUSAL_STATUS = 403
+
 /** Chromium's name for a network failure inside a navigation error's message. */
 const NET_ERROR = /net::(ERR_[A-Z0-9_]+)/
 
@@ -207,16 +223,25 @@ async function load(context: ContextLike, url: string, timeoutMs: number, settle
   } catch (error: unknown) {
     throw navigationFailure(error)
   }
-  await page.waitForLoadState('networkidle', { timeout: Math.min(settleMs, left()) }).catch(() => {
+  // The wait stops short of the budget's end, so that a page that never goes quiet is still read.
+  await page.waitForLoadState('networkidle', { timeout: Math.max(SHORTEST_TIMEOUT_MS, Math.min(settleMs, left() - READ_RESERVE_MS)) }).catch(() => {
     // Requests are still in flight at the end of the wait: the page is read as it is.
   })
   const document = main
   if (document === undefined) throw new RenderError('navigation_failed', 'the browser loaded no document')
   const refusal = await document.headerValue('proxy-status')
   if (refusal?.startsWith(`${PROXY_NAME};`) === true) {
-    throw new RenderError('blocked', `the egress proxy refused the page's destination (${refusal})`)
+    // The proxy wrote this document itself: 403 for a destination its policy refuses, another
+    // status for one it allowed and could not get an answer from.
+    throw document.status() === PROXY_REFUSAL_STATUS
+      ? new RenderError('blocked', `the egress proxy refused the page's destination (${refusal})`)
+      : new RenderError('navigation_failed', `the egress proxy got no answer from the page's destination (${refusal})`)
   }
-  return { url: page.url(), statusCode: document.status(), html: await page.content() }
+  const html = await page.content()
+  // The status and the refusal check above belong to `document`. A page that moved on while it was
+  // read would be returned with the status of one document and the HTML of another.
+  if (main !== document) throw new RenderError('navigation_failed', 'the page went to another document while it was being read')
+  return { url: page.url(), statusCode: document.status(), html }
 }
 
 /** Renders pages in one browser, which it starts on first use and again after the browser exits. */
@@ -231,9 +256,11 @@ export class Renderer {
    * one start.
    *
    * @returns the connected browser.
+   * @throws RenderError `internal` when the browser exits as soon as it has started; otherwise
+   *   what starting it threw.
    */
   async connected(): Promise<BrowserLike> {
-    for (;;) {
+    for (let attempts = 0; attempts < MAX_BROWSER_ATTEMPTS; attempts++) {
       this.browser ??= this.options.launch()
       const starting = this.browser
       try {
@@ -246,6 +273,7 @@ export class Renderer {
       // The browser exited since it was started. Forget it, unless a render already started the next one.
       if (this.browser === starting) this.browser = undefined
     }
+    throw new RenderError('internal', 'the browser exits as soon as it has started')
   }
 
   /**
@@ -259,6 +287,7 @@ export class Renderer {
    */
   async render(url: string, timeoutMs: number, signal: AbortSignal): Promise<RenderedPage> {
     let context: ContextLike | undefined
+    let opening: Promise<ContextLike> | undefined
     // Set from the `finally` below, which can run while the context is still opening.
     const state = { over: false }
     const close = async (): Promise<void> => {
@@ -269,7 +298,8 @@ export class Renderer {
     }
     const working = (async (): Promise<RenderedPage> => {
       const browser = await this.connected()
-      const opened = await browser.newContext(CONTEXT_OPTIONS)
+      opening = browser.newContext(CONTEXT_OPTIONS)
+      const opened = await opening
       context = opened
       // The budget ran out or the caller left while the context was opening: load nothing in it.
       if (state.over) throw new RenderError('aborted', 'the render ended before its context opened')
@@ -279,6 +309,9 @@ export class Renderer {
       return await withinBudget(working, timeoutMs, signal)
     } finally {
       state.over = true
+      // A running browser that was asked for a context and has neither opened it nor failed to
+      // within the grace time is as stuck as one that does not close a context.
+      if (context === undefined && opening !== undefined) void this.unlessStuck(opening)
       // Closing the context ends the page, its workers and its requests, and discards what it
       // stored. A context that opens after this point is closed as soon as it has.
       void working.then(close, close)
@@ -298,12 +331,17 @@ export class Renderer {
     }
   }
 
-  private async closeContext(context: ContextLike): Promise<void> {
+  private closeContext(context: ContextLike): Promise<void> {
+    return this.unlessStuck(context.close())
+  }
+
+  /** Wait for `work` to end either way, and report the browser stuck when it has not within the grace time. */
+  private async unlessStuck(work: Promise<unknown>): Promise<void> {
     const stuck = setTimeout(this.options.onStuck, this.options.closeGraceMs)
     try {
-      await context.close()
+      await work
     } catch {
-      // The context went away with its browser.
+      // A context that went away with its browser, or one that failed to open, which its render reports.
     } finally {
       clearTimeout(stuck)
     }

@@ -40,7 +40,7 @@ export interface RenderServiceLimits {
 /** What the service reports of its work. */
 export type RenderEvent =
   | { readonly kind: 'rendered'; readonly statusCode: number; readonly bytes: number; readonly truncated: boolean; readonly ms: number }
-  | { readonly kind: 'failed'; readonly error: RenderErrorCode; readonly ms: number }
+  | { readonly kind: 'failed'; readonly error: RenderErrorCode; readonly ms: number; readonly fault?: string }
 
 /** What a service is built from. */
 export interface RenderServiceOptions {
@@ -145,6 +145,8 @@ export class RenderSlots {
    *   the caller left while waiting.
    */
   async take(waitMs: number, signal: AbortSignal): Promise<void> {
+    // A caller that left before it got here would wait in line for a slot it no longer wants.
+    if (signal.aborted) throw new RenderError('aborted', 'the caller ended the request before its render started')
     if (this.active < this.maxConcurrent) {
       this.active += 1
       return
@@ -176,6 +178,18 @@ export class RenderSlots {
     if (next === undefined) this.active -= 1
     else next()
   }
+}
+
+/**
+ * The name of what was thrown and, when it has one, its error code: enough to tell faults apart
+ * in a log, and nothing of the message, which may hold a URL or a host name.
+ *
+ * @param error - what was thrown.
+ * @returns the name, followed by the code when there is one.
+ */
+export function faultKind(error: unknown): string {
+  const { name, code } = error as { name?: unknown; code?: unknown }
+  return typeof code === 'string' ? `${String(name)} ${code}` : String(name)
 }
 
 function sendJson(response: ServerResponse, status: number, body: RenderFailure | RenderHealth): void {
@@ -210,13 +224,14 @@ export function createRenderService(options: RenderServiceOptions): Server {
       } finally {
         slots.release()
       }
-      if (page.url.length > MAX_FINAL_URL_CHARS) throw new RenderError('navigation_failed', 'the page ended on a URL too long to report')
+      const finalUrl = encodeURIComponent(page.url)
+      if (finalUrl.length > MAX_FINAL_URL_CHARS) throw new RenderError('navigation_failed', 'the page ended on a URL too long to report')
       const { bytes, truncated } = capUtf8(page.html, limits.maxHtmlBytes)
       response.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'content-length': bytes.length,
         [HEADER_STATUS]: String(page.statusCode),
-        [HEADER_URL]: encodeURIComponent(page.url),
+        [HEADER_URL]: finalUrl,
         [HEADER_TRUNCATED]: truncated ? '1' : '0',
       })
       response.end(bytes)
@@ -227,7 +242,10 @@ export function createRenderService(options: RenderServiceOptions): Server {
       const failure = error instanceof RenderError
         ? error
         : caller.signal.aborted ? new RenderError('aborted', 'the caller ended the request') : new RenderError('internal', 'the render service failed')
-      options.onEvent({ kind: 'failed', error: failure.code, ms: elapsed() })
+      // The kind of a fault is logged for the operator: its name and code, never its message,
+      // which may hold the URL.
+      const fault = failure.code === 'internal' ? { fault: faultKind(error) } : {}
+      options.onEvent({ kind: 'failed', error: failure.code, ms: elapsed(), ...fault })
       sendJson(response, FAILURE_STATUS[failure.code], { error: failure.code, message: failure.message })
     }
   }
