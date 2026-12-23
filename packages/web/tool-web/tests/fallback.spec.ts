@@ -94,6 +94,14 @@ describe('readable text', () => {
     expect(hasReadableText(words(40))).toBe(true)
     expect(hasReadableText(`\n${words(4000)}\n`)).toBe(true)
   })
+
+  it('counts each character of a script written without spaces as a word', () => {
+    expect(hasReadableText('日本語の文章'.repeat(6))).toBe(false)
+    expect(hasReadableText('日本語の文章'.repeat(7))).toBe(true)
+    expect(hasReadableText('한국어'.repeat(14))).toBe(true)
+    expect(hasReadableText(`${words(30)} 这是一个没有空格的句子`)).toBe(true)
+    expect(hasReadableText(`${words(30)} 这是一个`)).toBe(false)
+  })
 })
 
 describe('when a second reading is wanted', () => {
@@ -320,6 +328,32 @@ describe('a second reading on its own', () => {
     caller.abort(cancelled)
 
     await expect(pending).rejects.toBe(cancelled)
+    expect(reading.failures).toEqual([])
+  })
+
+  it('does not wait for a provider that ignores its signal', async () => {
+    vi.useFakeTimers()
+    const reading = host(() => new Promise(() => { /* a name lookup that never returns */ }))
+    const pending = secondReading(first(28_000), new AbortController().signal, reading)
+
+    await vi.advanceTimersByTimeAsync(12_000)
+
+    expect(await pending).toBeUndefined()
+    expect(String(reading.failures[0])).toContain('WEB_SECOND_READING_TIMEOUT')
+  })
+
+  it('takes a second reading below the floor only when it is longer than a first one the site served as a page', async () => {
+    const short = '<!doctype html><html><head><title>Status</title></head><body><main><p>All systems are working today.</p></main></body></html>'
+    const reading = host(() => Promise.resolve(page('https://app.test/', short)))
+
+    const served = await secondReading(first(28_000), new AbortController().signal, reading)
+    expect(served?.kind === 'markdown' && served.text).toContain('All systems are working today.')
+
+    const refused: FirstReading = { ...first(28_000), result: page('https://app.test/', SHELL_HTML, 403) }
+    expect(await secondReading(refused, new AbortController().signal, reading)).toBeUndefined()
+
+    const longer: FirstReading = { ...first(28_000), document: { ...firstDocument, text: 'Enable JavaScript to run this app, or open the status page of this service in a browser that runs scripts.' } }
+    expect(await secondReading(longer, new AbortController().signal, reading)).toBeUndefined()
     expect(reading.failures).toEqual([])
   })
 

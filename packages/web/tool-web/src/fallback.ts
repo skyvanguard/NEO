@@ -109,7 +109,7 @@ export interface SecondReadingHost {
  * Read the page a second time through the fallback provider when {@link wantsSecondReading} says
  * so and the budget allows, and say whether that reading is the better one. Asked at most once per
  * call. The URL asked for is the one the first reading ended on, after its same-host redirects.
- * The second reading replaces the first only when it is a 2xx HTML page that converts to more text;
+ * The second reading replaces the first only when it is a 2xx HTML page that {@link isBetter};
  * every other outcome, a failure of the provider or of the extraction included, keeps the first.
  *
  * @param first - the first reading and the budget left.
@@ -127,7 +127,7 @@ export async function secondReading(first: FirstReading, signal: AbortSignal, ho
     const result = await fetchWithin(first.result.url, budget.fetchMs, attempt.signal, host)
     if (result === undefined || result.body.kind !== 'html' || !isSuccess(result.statusCode)) return undefined
     const document = await documentFromFetch(result, 'markdown', host.limits, attempt.signal, host.reportExtractionFailure)
-    return document.kind === 'markdown' && document.text.length > first.document.text.length ? document : undefined
+    return document.kind === 'markdown' && isBetter(document.text, first) ? document : undefined
   } catch (error: unknown) {
     // The caller's cancellation and the tool-call deadline end the call; anything else is the
     // second reading failing, which leaves the first reading as the result.
@@ -137,7 +137,21 @@ export async function secondReading(first: FirstReading, signal: AbortSignal, ho
   }
 }
 
-/** Ask the fallback provider under its own share of the second reading's deadline. */
+/**
+ * Whether the text of a second reading is worth more than the first. It is when it reaches the
+ * floor of readable text, which the first did not. Below the floor, more text counts only against
+ * a first reading the site served as a page: the few words a site refused a program with say what
+ * happened, and the few words of whatever a browser was shown instead do not.
+ */
+function isBetter(text: string, first: FirstReading): boolean {
+  return hasReadableText(text) || (isSuccess(first.result.statusCode) && text.length > first.document.text.length)
+}
+
+/**
+ * Ask the fallback provider under its own share of the second reading's deadline. The provider is
+ * told to stop through the signal; a step of it that cannot be stopped (a name lookup) does not
+ * hold the call, because the wait ends with the signal either way.
+ */
 async function fetchWithin(
   url: string,
   fetchMs: number,
@@ -145,5 +159,16 @@ async function fetchWithin(
   host: SecondReadingHost,
 ): Promise<WebFetchResult | undefined> {
   using fetching = deadline(attempt, fetchMs, SECOND_READING_TIMEOUT)
-  return await host.fetchFallback({ url }, fetching.signal)
+  const { signal } = fetching
+  const ended = Promise.withResolvers<undefined>()
+  const onAbort = (): void => { ended.resolve(undefined) }
+  signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    const result = await Promise.race([host.fetchFallback({ url }, signal), ended.promise])
+    // Out of time or cancelled, whatever the provider did with it: the reason is the signal's.
+    signal.throwIfAborted()
+    return result
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+  }
 }
