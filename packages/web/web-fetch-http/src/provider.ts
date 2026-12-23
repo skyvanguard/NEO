@@ -29,8 +29,10 @@ import { describeNetworkFailure } from './network-failure.ts'
 export interface HttpFetchLimits {
   /** Maximum accepted request URL length. */
   maxUrlLength: number
-  /** Maximum response body size in bytes (read is aborted past this). */
+  /** Maximum size in bytes of a text or HTML body; a stream that grows past it is cut there. */
   maxResponseBytes: number
+  /** Maximum size in bytes of a PDF; a larger one is refused, because a PDF cut short cannot be read. */
+  maxPdfBytes: number
   /** Default fetch timeout in milliseconds. */
   timeoutMs: number
   /** Maximum number of same-host redirect hops to follow. */
@@ -43,6 +45,9 @@ export interface HttpFetchLimits {
 
 /** Stable id this provider registers under. */
 export const LOCAL_FETCH_PROVIDER_ID = 'http'
+
+/** The `Accept` header: the kinds {@link classifyContentType} takes, HTML preferred. */
+const ACCEPT = 'text/html,application/xhtml+xml,text/*;q=0.9,application/json;q=0.8,application/pdf;q=0.8'
 
 /** The anonymous public HTTP(S) fetch provider. */
 export class HttpFetchProvider implements WebFetchProvider {
@@ -169,7 +174,7 @@ export class HttpFetchProvider implements WebFetchProvider {
       return await fetch(url, {
         method: 'GET',
         redirect: 'manual',
-        headers: { 'user-agent': this.limits.userAgent, 'accept': 'text/html,application/xhtml+xml,text/*;q=0.9,application/json;q=0.8' },
+        headers: { 'user-agent': this.limits.userAgent, 'accept': ACCEPT },
         signal,
         ...this.dispatcher === undefined ? {} : { dispatcher: this.dispatcher },
       })
@@ -191,6 +196,7 @@ export class HttpFetchProvider implements WebFetchProvider {
       await response.body?.cancel()
       throw new WebError(`unsupported content type "${contentType ?? 'unknown'}"`, 'WEB_UNSUPPORTED_CONTENT_TYPE')
     }
+    if (kind === 'pdf') return await this.readPdf(response, finalUrl, signal)
 
     // Resolve the decoder BEFORE reading the body so an unsupported charset
     // fails without consuming the stream — but cancel the body on that failure
@@ -202,7 +208,7 @@ export class HttpFetchProvider implements WebFetchProvider {
       await response.body?.cancel()
       throw error
     }
-    const { bytes, truncatedByBytes } = await this.readCapped(response, finalUrl, signal)
+    const { bytes, truncatedByBytes } = await this.readCapped(response, finalUrl, signal, this.limits.maxResponseBytes)
     // The whole decoded body is returned: the byte cap above is the size limit, and cutting the
     // text here would hide most of a long page from the consumer that extracts its main content.
     const content = decoder.decode(bytes)
@@ -217,18 +223,34 @@ export class HttpFetchProvider implements WebFetchProvider {
   }
 
   /**
-   * Read the response stream up to `maxResponseBytes`. A `Content-Length` over
-   * the cap rejects immediately with `WEB_FETCH_TOO_LARGE`; a stream that grows
-   * past the cap is cut short (`truncatedByBytes`) rather than rejected, so a
-   * server that under-reports still yields a bounded usable body.
+   * Read a PDF whole, as bytes. Unlike text, a PDF that does not fit under its
+   * cap is refused, not cut: the file's cross-reference table is at its end, so
+   * the first `maxPdfBytes` of a larger file cannot be parsed.
    */
-  private async readCapped(response: Response, url: URL, signal: AbortSignal): Promise<{ bytes: Uint8Array; truncatedByBytes: boolean }> {
+  private async readPdf(response: Response, finalUrl: URL, signal: AbortSignal): Promise<WebFetchResult> {
+    const { bytes, truncatedByBytes } = await this.readCapped(response, finalUrl, signal, this.limits.maxPdfBytes)
+    if (truncatedByBytes) throw new WebError(`response exceeds the maximum of ${this.limits.maxPdfBytes} bytes`, 'WEB_FETCH_TOO_LARGE')
+    return { url: finalUrl.toString(), statusCode: response.status, body: { kind: 'pdf', bytes }, truncated: false }
+  }
+
+  /**
+   * Read the response stream up to `maxBytes`. A `Content-Length` over the cap
+   * rejects immediately with `WEB_FETCH_TOO_LARGE`; a stream that grows past
+   * the cap is cut short (`truncatedByBytes`) rather than rejected, so a server
+   * that under-reports still yields a bounded body the caller can keep or refuse.
+   */
+  private async readCapped(
+    response: Response,
+    url: URL,
+    signal: AbortSignal,
+    maxBytes: number,
+  ): Promise<{ bytes: Uint8Array; truncatedByBytes: boolean }> {
     const declared = response.headers.get('content-length')
     if (declared !== null) {
       const length = Number(declared)
-      if (Number.isFinite(length) && length > this.limits.maxResponseBytes) {
+      if (Number.isFinite(length) && length > maxBytes) {
         await response.body?.cancel()
-        throw new WebError(`response exceeds the maximum of ${this.limits.maxResponseBytes} bytes`, 'WEB_FETCH_TOO_LARGE')
+        throw new WebError(`response exceeds the maximum of ${maxBytes} bytes`, 'WEB_FETCH_TOO_LARGE')
       }
     }
 
@@ -243,7 +265,7 @@ export class HttpFetchProvider implements WebFetchProvider {
       for (;;) {
         const { done, value } = await reader.read()
         if (done) break
-        const remaining = this.limits.maxResponseBytes - total
+        const remaining = maxBytes - total
         // Only DROPPED bytes count as truncation: a chunk that exactly fills the
         // remaining capacity keeps all its bytes and we read on to observe EOF,
         // so an exactly-at-cap body is not falsely flagged truncated.

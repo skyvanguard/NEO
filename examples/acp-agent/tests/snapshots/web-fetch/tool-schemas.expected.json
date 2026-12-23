@@ -413,7 +413,7 @@
     },
     {
       "name": "web_fetch",
-      "description": "Fetch an HTTP(S) URL and return its main content as markdown, one part at a time.",
+      "description": "Fetch an HTTP(S) URL and return its main content as markdown, one part at a time. Reads PDFs too.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -431,7 +431,7 @@
           },
           "format": {
             "type": "string",
-            "description": "markdown (default): main content. raw: the body as received.",
+            "description": "markdown (default): main content. raw: an HTML page as received.",
             "enum": [
               "markdown",
               "raw"

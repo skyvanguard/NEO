@@ -27,7 +27,7 @@ export {
   fetchMetaFromResult,
 } from './fetch.ts'
 export type { WebFetchArgs, WebFetchInput, WebFetchMeta, WebFetchOutput } from './fetch.ts'
-export type { WebDocument, WebDocumentKind, WebFetchFormat } from './document.ts'
+export type { DocumentLimits, WebDocument, WebDocumentKind, WebFetchFormat } from './document.ts'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'tool-web'
@@ -47,10 +47,19 @@ export const DEFAULT_WEB_TOOL_TIMEOUT_MS = 30_000
 export const DEFAULT_FETCH_EXTRACT_TIMEOUT_MS = 15_000
 
 /**
- * Default old-generation heap limit (MiB) of the extraction worker. Extracting a 5 MB page peaks
- * well below it; a page built to exhaust memory kills its worker, not the host.
+ * Default memory limit (MiB) of the extraction worker, for its old-generation heap and again for
+ * the memory it holds outside the heap. Extracting a 5 MB page peaks well below it on the heap,
+ * and reading a 492-page PDF holds 12 MB outside it; a document built to exhaust memory kills its
+ * worker, not the host.
  */
 export const DEFAULT_FETCH_EXTRACT_MEMORY_MB = 512
+
+/**
+ * Default cap on the pages read from one PDF. At a few thousand characters a page this is over a
+ * million characters of text, which is already forty default parts; the extraction time budget
+ * usually ends the reading of a dense document before this does.
+ */
+export const DEFAULT_FETCH_PDF_MAX_PAGES = 500
 
 /** Plugin config: which web tools to register, the source cap, per-tool budgets, and the extraction worker's limits. */
 export interface Config {
@@ -66,8 +75,10 @@ export interface Config {
   searchTimeoutMs?: number
   /** Wall-clock budget (ms) for extracting one page in the worker thread. Defaults to 15000. */
   fetchExtractTimeoutMs?: number
-  /** Heap limit (MiB) of the extraction worker thread. Defaults to 512. */
+  /** Memory limit (MiB) of the extraction worker thread, for its heap and again for what it holds outside it. Defaults to 512. */
   fetchExtractMemoryMb?: number
+  /** The most pages read from one PDF. Defaults to 500. */
+  fetchPdfMaxPages?: number
 }
 
 export const Config: z<Config> = z.object({
@@ -78,12 +89,13 @@ export const Config: z<Config> = z.object({
   searchTimeoutMs: z.number().default(DEFAULT_WEB_TOOL_TIMEOUT_MS),
   fetchExtractTimeoutMs: z.number().default(DEFAULT_FETCH_EXTRACT_TIMEOUT_MS),
   fetchExtractMemoryMb: z.number().default(DEFAULT_FETCH_EXTRACT_MEMORY_MB),
+  fetchPdfMaxPages: z.number().default(DEFAULT_FETCH_PDF_MAX_PAGES),
 })
 
 /** Complete config after schemastery applies every field default. */
 type ResolvedConfig = Required<Config>
 
-/** Configured counts, timeouts, and the heap limit must be positive integers. */
+/** Configured counts, timeouts, the memory limit, and the page limit must be positive integers. */
 function assertPositiveInteger(name: string, value: number): void {
   if (!Number.isInteger(value) || value < 1) {
     throw new Error(`tool-web: ${name} must be a positive integer`)
@@ -107,10 +119,15 @@ export function apply(ctx: Context, config: Config): void {
   assertPositiveInteger('searchTimeoutMs', resolved.searchTimeoutMs)
   assertPositiveInteger('fetchExtractTimeoutMs', resolved.fetchExtractTimeoutMs)
   assertPositiveInteger('fetchExtractMemoryMb', resolved.fetchExtractMemoryMb)
+  assertPositiveInteger('fetchPdfMaxPages', resolved.fetchPdfMaxPages)
   if (resolved.search) {
     applyWebSearchTool(ctx, resolved.searchMaxResults, resolved.searchTimeoutMs, resolved.fetch)
   }
   if (resolved.fetch) {
-    applyWebFetchTool(ctx, resolved.fetchTimeoutMs, { timeoutMs: resolved.fetchExtractTimeoutMs, memoryMb: resolved.fetchExtractMemoryMb })
+    applyWebFetchTool(ctx, resolved.fetchTimeoutMs, {
+      timeoutMs: resolved.fetchExtractTimeoutMs,
+      memoryMb: resolved.fetchExtractMemoryMb,
+      pdfMaxPages: resolved.fetchPdfMaxPages,
+    })
   }
 }

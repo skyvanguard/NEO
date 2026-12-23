@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-The model-facing web tool suite — `web_search` and `web_fetch` — over the [web capability seam](../web/README.md) (`ctx.web`). It owns model-facing concerns only: tool names, JSON schemas, snake_case argument names, prompt sections, the result-count bound, result formatting, turning a fetched HTML page into the markdown of its main content, reading that text in parts, and the UI presentation projection — `presentCall`, `presentResult` (a `card: 'web'` result card discriminated by `kind: 'search' | 'fetch'`), and the `output.presentationMeta` that carries the structured search sources or the fetch summary the lossy render text cannot (see the [web-result-card Agent Note](../../../.agents/notes/implemented/feature/2026-07-30-web-result-card.md)). All web access goes through `ctx.web`; this package never imports a concrete provider. Neither tool exposes a model-facing timeout — each tool's cooperative tool-call budget is declared here via config (`fetchTimeoutMs`/`searchTimeoutMs`, attached as `ToolDefinition.timeoutMs`) and enforced by [`@neo/tool-call-timeout-policy`](../../guard/timeout-policy/README.md) (a `tools/execute` wrapper); each tool just forwards `exec.signal` to the seam.
+The model-facing web tool suite — `web_search` and `web_fetch` — over the [web capability seam](../web/README.md) (`ctx.web`). It owns model-facing concerns only: tool names, JSON schemas, snake_case argument names, prompt sections, the result-count bound, result formatting, turning a fetched HTML page into the markdown of its main content and a fetched PDF into its text, reading that text in parts, and the UI presentation projection — `presentCall`, `presentResult` (a `card: 'web'` result card discriminated by `kind: 'search' | 'fetch'`), and the `output.presentationMeta` that carries the structured search sources or the fetch summary the lossy render text cannot (see the [web-result-card Agent Note](../../../.agents/notes/implemented/feature/2026-07-30-web-result-card.md)). All web access goes through `ctx.web`; this package never imports a concrete provider. Neither tool exposes a model-facing timeout — each tool's cooperative tool-call budget is declared here via config (`fetchTimeoutMs`/`searchTimeoutMs`, attached as `ToolDefinition.timeoutMs`) and enforced by [`@neo/tool-call-timeout-policy`](../../guard/timeout-policy/README.md) (a `tools/execute` wrapper); each tool just forwards `exec.signal` to the seam.
 
 Each tool is registered independently; a product that wants only one disables the other via config (`{ search: false }` / `{ fetch: false }`). Search guidance mentions `web_fetch` only when fetch is also config-enabled; a search-only composition instead tells the model to use returned snippets and cite their URLs.
 
@@ -11,7 +11,7 @@ Each tool is registered independently; a product that wants only one disables th
 | Tool | Args | Behavior |
 |---|---|---|
 | `web_search` | `query` (string); optional `page` (integer, from 1), `time_range` (`day`, `week`, `month`, `year`), `language` (language code: `es`, `en-US`) | Discovery. Returns an optional answer plus source URLs. The three optional arguments go to the seam as `page`, `timeRange` and `language`, and the selected provider applies the ones its API has ([which provider applies what](../web/README.md#search-refinements)). `max_results` is **not** model-facing — the tool sets the bound (the `searchMaxResults` config, default 8) and passes it to the seam. |
-| `web_fetch` | `url` (string); optional `start` (integer, from 0), `max_chars` (integer, 1 to 100000), `format` (`markdown`, `raw`) | Reads a specific URL, one part at a time. An HTML page comes back as the markdown of its main content with the title, author, date, site and word count the page states; `format: raw` returns the body as received. JSON, plain text and the other text types come back unchanged in either format. A non-2xx status is reported, not an error. The tool-call timeout is deployment policy (`@neo/tool-call-timeout-policy`), not a model argument. |
+| `web_fetch` | `url` (string); optional `start` (integer, from 0), `max_chars` (integer, 1 to 100000), `format` (`markdown`, `raw`) | Reads a specific URL, one part at a time. An HTML page comes back as the markdown of its main content with the title, author, date, site and word count the page states; `format: raw` returns its HTML as received. A PDF comes back as its text, each page under a `[Page n of N]` line, with its page count and the title and author the document states. JSON, plain text and the other text types come back unchanged. `format` changes nothing for a body that is not HTML. A non-2xx status is reported, not an error. The tool-call timeout is deployment policy (`@neo/tool-call-timeout-policy`), not a model argument. |
 
 Both tools opt into concurrent scheduling because provider reads return content without mutating parent-agent state.
 
@@ -21,13 +21,13 @@ The canonical `web_search` value is the seam's `WebSearchResult`. The canonical 
 
 `web_fetch` turns a response into one full text, then returns a part of it.
 
-**From body to text.** The seam returns the whole decoded body, bounded only by the provider's byte cap (5 MB by default). A body that is not HTML is its text unchanged. An HTML body is handed to a worker thread, which extracts the main content with [Defuddle](https://github.com/kepano/defuddle) over a [linkedom](https://github.com/WebReflection/linkedom) document and converts it to markdown. The result is never worse than converting the whole page, which is what the tool did before:
+**From body to text.** The seam returns the whole body, bounded only by the provider's byte caps (5 MB of text or HTML and 20 MB of PDF by default). A text body that is not HTML is its text unchanged. A PDF is read as [described below](#reading-a-pdf). An HTML body is handed to a worker thread, which extracts the main content with [Defuddle](https://github.com/kepano/defuddle) over a [linkedom](https://github.com/WebReflection/linkedom) document and converts it to markdown. The result is never worse than converting the whole page, which is what the tool did before:
 
 | What happens in the worker | What the tool returns |
 |---|---|
 | Defuddle finds 40 words or more | The main content as markdown, with the page's metadata. `kind: markdown` |
 | Defuddle finds fewer than 40 words, or throws | The whole page converted with [turndown](https://github.com/mixmark-io/turndown), when that is longer; otherwise what Defuddle found. `kind: markdown` |
-| The worker runs out of its time budget or its heap limit, or dies | The whole page converted with turndown in a second worker, on half the time budget. `kind: markdown` |
+| The worker runs out of its time budget or its memory limit, or dies | The whole page converted with turndown in a second worker, on half the time budget. `kind: markdown` |
 | The second worker fails too, or the page nests elements more than 512 deep | The HTML as received, with a line saying it could not be converted. `kind: html` |
 
 **Extraction makes no network request.** Defuddle has an async mode in which five of its site extractors (YouTube, X, Reddit, Bilibili, the C2 wiki) call a third-party API for a transcript or a thread. That mode is off (`useAsync: false`), the `fetch` option handed to Defuddle refuses every call, and the worker deletes `fetch`, `WebSocket`, `EventSource` and `XMLHttpRequest` from its globals before parsing. `tests/extract.spec.ts` shows that a YouTube watch page requests nothing here, and that the same page makes Defuddle request `youtube.com` when its async mode is left on.
@@ -36,11 +36,32 @@ The canonical `web_search` value is the seam's `WebSearchResult`. The canonical 
 
 **One fetch per page.** The documents read by one tool registration are remembered for 10 minutes (at most 8 documents and 4,000,000 characters, oldest dropped first), keyed by the URL as the model wrote it and the format. A call with `start` above 0 reads from the remembered document, so a page read in eight parts is fetched and extracted once and every part comes from the same snapshot. A call with `start` 0, or for a document that is no longer remembered, fetches the page again.
 
+## Reading a PDF
+
+A response served as `application/pdf` arrives from the seam as bytes, whole: the provider refuses a PDF over its byte cap instead of cutting it, because the first megabytes of a larger file cannot be parsed. The bytes go to the same worker thread, which reads the text with [PDF.js](https://github.com/mozilla/pdf.js) through [unpdf](https://github.com/unjs/unpdf)'s build of it. The text is returned through the same contract as a page and cut into parts the same way.
+
+**Page markers.** Each page's text follows a line of the form `[Page 3 of 15]`, so a part read from the middle of a document says where it is, and a citation can name a page. A page without text keeps its marker. Line breaks are the ones PDF.js detects from the position of the text on the page; there are no headings, lists or tables, because a PDF records where glyphs are drawn and not what they are.
+
+**Limits.** Reading stops at `fetchPdfMaxPages` pages (500 by default). It also stops once 60% of `fetchExtractTimeoutMs` has passed (9 seconds by default): the worker then starts no further page and replies with the pages it has read, so a slow document returns its beginning instead of nothing. Either way the result says `truncated` and ends with a line saying only the first pages were read. On the reference host a 15-page paper (2.2 MB) takes 1.4 seconds and a 492-page publication (6 MB, 1,560,279 characters of text) 7.2 seconds, worker start-up included.
+
+**A PDF with nothing to return is an error that says why**, never an empty result:
+
+| The document | What the tool returns |
+|---|---|
+| No page read yields any text (a scan: page images only) | `Error: no text could be read from this PDF (pages read: 12 of 12): it is probably a scan, and web_fetch does not read images`, code `WEB_PDF_NO_TEXT` |
+| It needs a password to open | `Error: could not read this PDF: it is password-protected`, code `WEB_PDF_UNREADABLE` |
+| It is damaged, cut short, or not a PDF | `Error: could not read this PDF: it is not a readable PDF (InvalidPDFException: Invalid PDF structure.)`, code `WEB_PDF_UNREADABLE` |
+| The worker runs out of time or memory before replying | `Error: could not read this PDF: extraction exceeded its 15000 ms budget`, code `WEB_PDF_UNREADABLE` |
+
+**Reading a PDF makes no network request and opens no file.** PDF.js is given the bytes and nothing else: no URL, and no directory of fonts, character maps or image decoders to load from, which are the only inputs that make it fetch or read anything. The worker has no `fetch` either. A system-call trace of the built worker reading a 15-page paper shows no socket call, and no file opened beyond Node's own start-up files and the worker bundle.
+
 ## The extraction worker, unbuilt and built
 
-Extraction is CPU-bound: about 0.5 seconds for an ordinary page and 4 to 5 seconds for a 2 MB article, worker start-up included. It runs in a worker thread so the thread that serves every other session keeps running, and so that a page can be stopped: the worker has a wall-clock budget (`fetchExtractTimeoutMs`) and a heap limit (`fetchExtractMemoryMb`), and it is terminated when either is exceeded, when the tool call is aborted, and after every reply. The call does not return until the thread has ended. Each call starts its own worker with an empty environment and no inherited flags; nothing is shared between two pages.
+Extraction is CPU-bound: about 0.5 seconds for an ordinary page and 4 to 5 seconds for a 2 MB article, worker start-up included. It runs in a worker thread so the thread that serves every other session keeps running, and so that a document can be stopped: the worker has a wall-clock budget (`fetchExtractTimeoutMs`) and a memory limit (`fetchExtractMemoryMb`), and it is terminated when either is exceeded, when the tool call is aborted, and after every reply. The call does not return until the thread has ended. Each call starts its own worker with an empty environment and no inherited flags; nothing is shared between two documents.
 
-Source mode loads erasable-only `src/worker.ts` through Node's native type stripping. Its runtime closure (`worker.ts`, `extract.ts`, `html-markdown.ts`) imports only Node built-ins, relative `.ts` modules and the extraction libraries this package declares, never a workspace package, so a fresh checkout needs no built `lib/`; `tests/source-worker.compat.spec.ts` holds the closure to that. Built mode passes the sibling `lib/worker.cjs` as a filesystem path. That file is CommonJS, like the repository's other worker entries, and embeds the extraction libraries (about 3 MB): `defuddle/node` declares no `require` condition, so a CommonJS file cannot load it by name. `tests/built-lib.e2e.ts` reads a page through the built entry.
+The memory limit is applied twice. V8 enforces it on the worker's heap, where a parsed page lives. A PDF's decoded streams are typed arrays, which are outside the heap and which that limit does not count, so the host also reads the worker's memory outside the heap every 100 ms and ends the worker when it passes the same number. The reading is an interrupt, so a worker busy in synchronous code still answers. A 1 MB PDF whose content stream inflates to 1 GB is ended after 3.7 seconds with the process at about 740 MB; without the reading it ran its whole 15 seconds and took the process to 2.3 GB.
+
+Source mode loads erasable-only `src/worker.ts` through Node's native type stripping. Its runtime closure (`worker.ts`, `extract.ts`, `html-markdown.ts`, `metadata.ts`, `pdf.ts`) imports only Node built-ins, relative `.ts` modules and the extraction libraries this package declares, never a workspace package, so a fresh checkout needs no built `lib/`; `tests/source-worker.compat.spec.ts` holds the closure to that. Built mode passes the sibling `lib/worker.cjs` as a filesystem path. That file is CommonJS, like the repository's other worker entries, and embeds the extraction libraries (about 4.9 MB, of which PDF.js is 1.9 MB): `defuddle/node` declares no `require` condition and `unpdf` ships ES modules only, so the CommonJS worker embeds them instead of loading them by name. PDF.js is evaluated when the first PDF arrives, so a worker that converts a page does not pay for it. `tests/built-lib.e2e.ts` reads a page and a PDF through the built entry.
 
 The worker is a resource boundary, not a security sandbox: a worker thread shares the process and can reach Node's built-in modules. It bounds what a hostile page can cost, and keeps a library's accidental network call from succeeding; it does not contain code execution in the parsing libraries, which have none by design (no `eval`, no script execution, no resource loading).
 
@@ -53,10 +74,11 @@ The worker is a resource boundary, not a security sandbox: a worker thread share
 | `searchMaxResults` | `8` | Upper bound on sources returned by one `web_search` call (the seam truncates a longer provider list and flags it). |
 | `fetchTimeoutMs` | `30000` | Cooperative tool-call timeout budget (ms) for `web_fetch`. |
 | `searchTimeoutMs` | `30000` | Cooperative tool-call timeout budget (ms) for `web_search`. |
-| `fetchExtractTimeoutMs` | `15000` | Wall-clock budget (ms) of the worker that extracts one HTML page, start-up included. The whole-page fallback gets half of it. |
-| `fetchExtractMemoryMb` | `512` | Heap limit (MiB) of that worker. |
+| `fetchExtractTimeoutMs` | `15000` | Wall-clock budget (ms) of the worker that extracts one HTML page or reads one PDF, start-up included. The whole-page fallback gets half of it; a PDF's pages get 60% of it. |
+| `fetchExtractMemoryMb` | `512` | Memory limit (MiB) of that worker, applied to its heap and again to the memory it holds outside the heap. |
+| `fetchPdfMaxPages` | `500` | The most pages read from one PDF. |
 
-`fetchTimeoutMs`/`searchTimeoutMs` declare each tool's cooperative timeout budget (attached as `ToolDefinition.timeoutMs`), enforced by [`@neo/tool-call-timeout-policy`](../../guard/timeout-policy/README.md); the model-facing schema exposes no timeout argument. The extraction budget runs inside `fetchTimeoutMs`: a download followed by a full extraction and a full fallback (15 s + 7.5 s by default) can exceed 30 s, in which case the tool-call timeout ends the call and kills the worker. The defaults were set on a page at the 5 MB download cap, which extracts in 8 to 9 seconds and needs between 128 and 256 MiB of heap on the reference host.
+`fetchTimeoutMs`/`searchTimeoutMs` declare each tool's cooperative timeout budget (attached as `ToolDefinition.timeoutMs`), enforced by [`@neo/tool-call-timeout-policy`](../../guard/timeout-policy/README.md); the model-facing schema exposes no timeout argument. The extraction budget runs inside `fetchTimeoutMs`: a download followed by a full extraction and a full fallback (15 s + 7.5 s by default) can exceed 30 s, in which case the tool-call timeout ends the call and kills the worker. The defaults were set on a page at the 5 MB download cap, which extracts in 8 to 9 seconds and needs between 128 and 256 MiB of heap on the reference host. A PDF uses far less: the 492-page publication above peaks at 58 MB of heap and 12 MB outside it.
 
 `fetchMaxOutputChars` is gone: the size of a result is now the model's `max_chars`, bounded at 100,000. A deployment that still sets the key loads as before and the value is ignored.
 
@@ -94,7 +116,7 @@ Use the web_search tool to discover current information on the web. It returns a
 ##### Web fetch guidance
 
 ```markdown
-Use the web_fetch tool to read a specific HTTP(S) URL (for example a result from web_search). It returns the page's main content as markdown, one part at a time: when the result says more follows, call it again with the start it gives. Cite the URL as a markdown link when you use its content.
+Use the web_fetch tool to read a specific HTTP(S) URL (for example a result from web_search). It returns the main content of a web page as markdown, or the text of a PDF, one part at a time: when the result says more follows, call it again with the start it gives. Cite the URL as a markdown link when you use its content.
 ```
 
 #### Token effect
@@ -109,7 +131,7 @@ Prefix-stable while enabled tools, scope, and guidance text are unchanged. Confi
 
 #### What the model sees
 
-The model sees the generated [`web_search` and `web_fetch` schemas](../../../docs/tool-catalog.md#neotool-web). Result-count and timeout budgets are deployment settings, not model arguments. `web_fetch` is described as `Fetch an HTTP(S) URL and return its main content as markdown, one part at a time.` Under Code Mode its output schema is also part of the request, as the TypeScript declaration of the value a program receives; the property names are short and only `next` and `truncated` carry a description for that reason.
+The model sees the generated [`web_search` and `web_fetch` schemas](../../../docs/tool-catalog.md#neotool-web). Result-count and timeout budgets are deployment settings, not model arguments. `web_fetch` is described as `Fetch an HTTP(S) URL and return its main content as markdown, one part at a time. Reads PDFs too.` Under Code Mode its output schema is also part of the request, as the TypeScript declaration of the value a program receives; the property names are short and only `next` and `truncated` carry a description for that reason.
 
 #### Token effect
 
@@ -137,18 +159,19 @@ Append-only; newly visible content follows the reusable request prefix and does 
 
 #### What the model sees
 
-A successful fetch starts with `Fetched <finalUrl> (HTTP <statusCode>)`. When the page states them, the next lines are `Title: <title>` and one line of `Author: <author> · Published: <date> · Site: <site> · Words: <count>`, with the absent fields left out. A blank line follows, then the part's content. What comes after the content depends on the part:
+A successful fetch starts with `Fetched <finalUrl> (HTTP <statusCode>)`. When the page states them, the next lines are `Title: <title>` and one line of `Author: <author> · Published: <date> · Site: <site> · Words: <count> · Pages: <count>`, with the absent fields left out (a PDF states at most a title, an author and its pages). A blank line follows, then the part's content; in a PDF each page starts with a `[Page <n> of <N>]` line. What comes after the content depends on the part:
 
 ```text
 (Characters 0-30000 of 249333. More follows: call web_fetch again with the same url and start=30000.)
 (Characters 240000-249333 of 249333. This is the end of the text.)
 (The download was cut at the size limit, so the text ends before the page does.)
+(Only the first pages of this PDF were read, so the text ends before the document does.)
 (This page could not be converted to markdown; the text above is its HTML as received.)
 (No readable text was found in this page; it may be built by JavaScript. Call web_fetch again with format="raw" for its HTML as received.)
 (The response body is empty.)
 ```
 
-A short page returned whole has no closing line. The line that announces more text names the exact `start` to pass, so the model copies a number and does no arithmetic. A program receives the same facts as fields (`content`, `start`, `totalChars`, `next`, `truncated`, `kind`, and the metadata). Failures become `Error: <message>`. A request that got no usable response names its cause, as the [fetch provider](../web-fetch-http/README.md#network-failures) writes it: `Error: web fetch failed: connection refused by <host>:<port> (ECONNREFUSED)`, `Error: web fetch failed: TLS certificate problem: certificate has expired (CERT_HAS_EXPIRED)`. Queries and URLs remain in call history.
+A short page returned whole has no closing line. The line that announces more text names the exact `start` to pass, so the model copies a number and does no arithmetic. A program receives the same facts as fields (`content`, `start`, `totalChars`, `next`, `truncated`, `kind`, `pages`, and the metadata). Failures become `Error: <message>`. A PDF without text to return is one of them, and its message says which case it is ([the four cases](#reading-a-pdf)). A request that got no usable response names its cause, as the [fetch provider](../web-fetch-http/README.md#network-failures) writes it: `Error: web fetch failed: connection refused by <host>:<port> (ECONNREFUSED)`, `Error: web fetch failed: TLS certificate problem: certificate has expired (CERT_HAS_EXPIRED)`. Queries and URLs remain in call history.
 
 #### Token effect
 
@@ -177,7 +200,14 @@ Append-only; newly visible content follows the reusable request prefix and does 
 - **Pages built by JavaScript return almost nothing** — the tool reads the HTML the server sends and runs no script. A single-page application yields its shell text (often a line asking for JavaScript), or the no-readable-text line when it has none. `format: raw` shows the HTML, which sometimes embeds the data as JSON; rendering the page needs a browser, which this package does not have.
 - **Main-content extraction can leave out something that matters** — Defuddle keeps what it judges to be the article and drops navigation, sidebars, comments and footers; on an index, a search-result page or a page whose content is a table of links it may keep too little. Below 40 words the whole page is used instead; above that the extraction is trusted. `format: raw` is the way to see everything the server sent.
 - **Every HTML fetch pays for a worker** — each call starts a thread and loads the extraction libraries, about 0.4 to 0.6 seconds before any parsing. No worker is kept warm, because a fresh thread per page is what makes the limits and the kill simple; a warm pool is the optimization to make if this cost shows in a deployment's timings.
-- **The extraction worker bounds resources; it is not a sandbox** — see [above](#the-extraction-worker-unbuilt-and-built). Its heap limit covers the JavaScript heap, not memory a library might allocate outside it.
+- **The extraction worker bounds resources; it is not a sandbox** — see [above](#the-extraction-worker-unbuilt-and-built). Memory outside the heap is read every 100 ms, not accounted on allocation, so a parser that doubles a buffer can pass the limit by one doubling before the worker is ended.
+- **A scanned PDF cannot be read** — there is no OCR. A document whose pages are images returns the no-text error; one that mixes scanned and text pages returns the text pages, and the scanned ones are bare page markers.
+- **A password-protected PDF cannot be read** — there is no way to supply the password. A PDF that only restricts printing or copying opens without one and is read.
+- **PDF text is plain text in the order the file draws it** — no headings, no tables, no reading-order repair: a table reads as its cells one after another, and running headers, footers and page numbers are part of each page's text.
+- **Some PDFs in Chinese, Japanese or Korean lose text** — a font that relies on one of Adobe's predefined character maps, instead of embedding its own mapping to Unicode, needs map files this package does not ship; its text is skipped without a warning, and a document made only of such fonts returns the no-text error, whose guess that it is a scan is then wrong.
+- **A PDF is recognized by its declared content type only** — one served as `application/octet-stream` is refused as an unsupported type, whatever its URL ends in.
+- **A long PDF returns its beginning** — past `fetchPdfMaxPages` pages, or past 60% of the extraction budget, the remaining pages are not read and cannot be asked for: `start` addresses the text that was extracted, not the document.
+- **A damaged PDF can return nothing, or less than it holds** — a page tree that points at a missing page ends the reading with the unreadable-PDF error even when earlier pages were read, and a page whose content stream is corrupt can lose its text without an error.
 - **Parts are cut in characters, not at paragraph or sentence ends** — a part can end in the middle of a table or a sentence; the next part continues from that exact character. Offsets count UTF-16 code units, so a character outside the Basic Multilingual Plane counts as two.
 - **A later part can come from a different snapshot** — when the remembered document has expired or been dropped (10 minutes, 8 documents, 4,000,000 characters), a call with `start` above 0 fetches the page again; if the page changed in between, the offsets no longer line up with the earlier parts. A document longer than 4,000,000 characters is never remembered, so every part of it is a new fetch and extraction. The memory lives in the process and a restart forgets it.
 - **The memory is keyed by the URL as written** — `https://a.test/x` and `https://a.test/x#top` are two documents, and a redirect target is not recognized as the page it came from.

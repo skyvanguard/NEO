@@ -18,6 +18,7 @@ import * as WebFetchLocal from '@neo/web-fetch-http'
 import * as WebSearchExa from '@neo/web-search-exa'
 import * as ToolWeb from '@neo/tool-web'
 import * as TimeoutPolicy from '@neo/tool-call-timeout-policy'
+import { buildPdf } from './pdf-fixture.ts'
 
 const testToolSignal = new AbortController().signal
 
@@ -114,6 +115,25 @@ describe('web_fetch integration over the real backend', () => {
     const second = await fetchValue({ url: base, format: 'raw', max_chars: 100_000, start: 100_000 })
     expect(first.content + second.content).toBe(page)
     expect(second.next).toBeUndefined()
+  })
+
+  it('fetches a PDF and returns its text under page markers', async () => {
+    const file = buildPdf({ pages: [['Annual report', 'Revenue rose.'], ['Costs fell.']], title: 'Annual report' })
+    handler = (_req, res) => { res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': String(file.byteLength) }); res.end(file) }
+    const out = await call('web_fetch', { url: `${base}/report.pdf` })
+    expect(out.isError).toBe(false)
+    const content = '[Page 1 of 2]\n\nAnnual report\nRevenue rose.\n\n[Page 2 of 2]\n\nCosts fell.'
+    expect(out.value).toMatchObject({ url: `${base}/report.pdf`, statusCode: 200, kind: 'pdf', title: 'Annual report', pages: 2, content, truncated: false })
+    expect(out.content.map(b => b.type === 'text' ? b.text : '').join(''))
+      .toBe(`Fetched ${base}/report.pdf (HTTP 200)\nTitle: Annual report\nPages: 2\n\n${content}`)
+  })
+
+  it('says a scanned PDF has no text layer', async () => {
+    const file = buildPdf({ pages: [[], []] })
+    handler = (_req, res) => { res.writeHead(200, { 'content-type': 'application/pdf' }); res.end(file) }
+    const out = await call('web_fetch', { url: `${base}/scan.pdf` })
+    expect(out.isError).toBe(true)
+    expect(out.error?.info?.code).toBe('WEB_PDF_NO_TEXT')
   })
 
   it.each(['markdown', 'raw'])('returns a JSON body unchanged with format %s', async (format) => {
@@ -218,6 +238,7 @@ describe('tool-call timeout returns TOOL_TIMEOUT (deadline wins over a slow fetc
     const direct = new WebFetchLocal.HttpFetchProvider({
       maxUrlLength: 2048,
       maxResponseBytes: 5_000_000,
+      maxPdfBytes: 20_000_000,
       timeoutMs: 50,
       maxRedirects: 5,
       userAgent: 'integration-test',

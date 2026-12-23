@@ -10,6 +10,7 @@
 import { Defuddle } from 'defuddle/node'
 import { parseHTML } from 'linkedom'
 import { exceedsConversionDepth, pageToMarkdown } from './html-markdown.ts'
+import { metadataField } from './metadata.ts'
 import type { ExtractionReply, PageMetadata } from './protocol.ts'
 
 /**
@@ -19,24 +20,12 @@ import type { ExtractionReply, PageMetadata } from './protocol.ts'
  */
 const MIN_ARTICLE_WORDS = 40
 
-/** Cap on each metadata string. The page writes them, so an unbounded one could fill a result. */
-const MAX_METADATA_CHARS = 300
-
 /**
  * The fetch handed to Defuddle. Extraction reads the bytes already fetched and nothing else; with
  * `useAsync: false` Defuddle never calls it, and this makes any call that slips through fail.
  */
 function refuseNetwork(): Promise<never> {
   return Promise.reject(new Error('page extraction makes no network request'))
-}
-
-/**
- * One metadata string on one line, bounded, or `undefined` when the page left it blank (Defuddle
- * reports an unknown field as an empty string).
- */
-function metadataField(value: string): string | undefined {
-  const text = value.replace(/\s+/g, ' ').trim()
-  return text.length === 0 ? undefined : text.slice(0, MAX_METADATA_CHARS)
 }
 
 /** What the main-content extraction found. */
@@ -65,6 +54,7 @@ async function mainContent(html: string, url: string): Promise<MainContent | und
       useAsync: false,
       fetch: refuseNetwork,
     })
+    // Defuddle reports a field the page does not state as an empty string.
     const title = metadataField(parsed.title)
     const author = metadataField(parsed.author)
     const published = metadataField(parsed.published)

@@ -21,6 +21,7 @@ import { classifyContentType, decoderForCharset, isBlockedAddress, parseCharset,
 const limits: HttpFetchLimits = {
   maxUrlLength: 2048,
   maxResponseBytes: 5_000_000,
+  maxPdfBytes: 20_000_000,
   timeoutMs: 5_000,
   maxRedirects: 5,
   userAgent: 'test-agent/1.0',
@@ -66,6 +67,10 @@ describe('policy helpers', () => {
     expect(classifyContentType('application/xhtml+xml')).toBe('html')
     expect(classifyContentType('text/plain')).toBe('text')
     expect(classifyContentType('application/json')).toBe('text')
+    expect(classifyContentType('application/pdf')).toBe('pdf')
+    expect(classifyContentType('Application/PDF; qs=0.001')).toBe('pdf')
+    // The declared type decides: bytes that may or may not be a PDF are not sniffed.
+    expect(classifyContentType('application/octet-stream')).toBeUndefined()
     expect(classifyContentType('image/png')).toBeUndefined()
     expect(classifyContentType(null)).toBeUndefined()
   })
@@ -240,14 +245,14 @@ describe('HttpFetchProvider caps', () => {
   it('truncates a stream that grows past the byte cap', async () => {
     handler = (_req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('abcdefghij') }
     const result = await provider({ maxResponseBytes: 4 }).fetch({ url: base })
-    expect(result.body.content).toBe('abcd')
+    expect(result.body).toMatchObject({ content: 'abcd' })
     expect(result.truncated).toBe(true)
   })
 
   it('does not flag a body that exactly fills the byte cap as truncated', async () => {
     handler = (_req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('abcd') }
     const result = await provider({ maxResponseBytes: 4 }).fetch({ url: base })
-    expect(result.body.content).toBe('abcd')
+    expect(result.body).toMatchObject({ content: 'abcd' })
     expect(result.truncated).toBe(false)
   })
 
@@ -257,8 +262,43 @@ describe('HttpFetchProvider caps', () => {
     const page = `<html><body>${'<p>paragraph of text</p>'.repeat(12_500)}</body></html>`
     handler = (_req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(page) }
     const result = await provider().fetch({ url: base })
-    expect(result.body.content).toBe(page)
+    expect(result.body).toMatchObject({ content: page })
     expect(result.truncated).toBe(false)
+  })
+
+  it('returns a PDF whole, as the bytes received', async () => {
+    // Bytes above 0x7F that are not valid UTF-8: a decoded body would have replaced them.
+    const file = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0xff, 0xfe, 0x00, 0x80])
+    handler = (_req, res) => { res.writeHead(200, { 'content-type': 'application/pdf' }); res.end(file) }
+    const result = await provider().fetch({ url: `${base}/paper.pdf` })
+    expect(result).toEqual({ url: `${base}/paper.pdf`, statusCode: 200, body: { kind: 'pdf', bytes: file }, truncated: false })
+  })
+
+  it('asks for PDF beside the text types it reads', async () => {
+    let accept: string | undefined
+    handler = (req, res) => { accept = req.headers.accept; res.writeHead(200, { 'content-type': 'text/plain' }); res.end('ok') }
+    await provider().fetch({ url: base })
+    expect(accept).toBe('text/html,application/xhtml+xml,text/*;q=0.9,application/json;q=0.8,application/pdf;q=0.8')
+  })
+
+  it('holds a PDF to its own byte cap, not to the cap on text', async () => {
+    const file = new Uint8Array(64).fill(0x41)
+    handler = (_req, res) => { res.writeHead(200, { 'content-type': 'application/pdf' }); res.end(file) }
+    const result = await provider({ maxResponseBytes: 8, maxPdfBytes: 64 }).fetch({ url: base })
+    expect(result.body).toEqual({ kind: 'pdf', bytes: file })
+    expect(result.truncated).toBe(false)
+  })
+
+  it('refuses a PDF whose declared length is over its cap', async () => {
+    handler = (_req, res) => { res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': '65' }); res.end(new Uint8Array(65)) }
+    await expect(provider({ maxPdfBytes: 64 }).fetch({ url: base }))
+      .rejects.toMatchObject({ code: 'WEB_FETCH_TOO_LARGE', message: 'response exceeds the maximum of 64 bytes' })
+  })
+
+  it('refuses a PDF that grows past its cap without declaring a length: a PDF cut short cannot be read', async () => {
+    handler = (_req, res) => { res.writeHead(200, { 'content-type': 'application/pdf' }); res.end(new Uint8Array(65)) }
+    await expect(provider({ maxPdfBytes: 64 }).fetch({ url: base }))
+      .rejects.toMatchObject({ code: 'WEB_FETCH_TOO_LARGE', message: 'response exceeds the maximum of 64 bytes' })
   })
 
   it('rejects an unsupported content type', async () => {
@@ -276,14 +316,14 @@ describe('HttpFetchProvider caps', () => {
   it('accepts a declared content-length within the cap', async () => {
     handler = (_req, res) => { const body = 'sized'; res.writeHead(200, { 'content-type': 'text/plain', 'content-length': String(body.length) }); res.end(body) }
     const result = await provider().fetch({ url: base })
-    expect(result.body.content).toBe('sized')
+    expect(result.body).toMatchObject({ content: 'sized' })
   })
 
   it('decodes a non-UTF-8 declared charset', async () => {
     // 0xE9 is "é" in ISO-8859-1; decoded as UTF-8 it would be a replacement char.
     handler = (_req, res) => { res.writeHead(200, { 'content-type': 'text/plain; charset=iso-8859-1' }); res.end(Buffer.from([0x63, 0x61, 0x66, 0xE9])) }
     const result = await provider().fetch({ url: base })
-    expect(result.body.content).toBe('café')
+    expect(result.body).toMatchObject({ content: 'café' })
   })
 
   it('rejects an unsupported declared charset', async () => {
@@ -300,7 +340,7 @@ describe('HttpFetchProvider redirects', () => {
       else { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('arrived') }
     }
     const result = await provider().fetch({ url: `${base}/start` })
-    expect(result.body.content).toBe('arrived')
+    expect(result.body).toMatchObject({ content: 'arrived' })
     expect(result.url).toBe(`${base}/end`)
   })
 
@@ -338,7 +378,7 @@ describe('HttpFetchProvider redirects', () => {
       else { res.writeHead(302, { location: `/?n=${n + 1}` }); res.end() }
     }
     const result = await provider({ maxRedirects: 2 }).fetch({ url: `${base}/?n=0` })
-    expect(result.body.content).toBe('landed')
+    expect(result.body).toMatchObject({ content: 'landed' })
     expect(requests).toBe(3)
   })
 
@@ -378,7 +418,7 @@ describe('HttpFetchProvider redirects', () => {
     await expect(provider({ maxRedirects: 0 }).fetch({ url: `${base}/r` }))
       .rejects.toThrow(expect.objectContaining({ code: 'WEB_REDIRECT_BLOCKED' }))
     const direct = await provider({ maxRedirects: 0 }).fetch({ url: `${base}/done` })
-    expect(direct.body.content).toBe('direct')
+    expect(direct.body).toMatchObject({ content: 'direct' })
   })
 
   it('treats a redirect without a Location header as a provider error', async () => {
@@ -457,7 +497,7 @@ describe('HttpFetchProvider redirects', () => {
       else { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('landed') }
     }
     const result = await provider().fetch({ url: `${base}/a` })
-    expect(result.body.content).toBe('landed')
+    expect(result.body).toMatchObject({ content: 'landed' })
   })
 })
 
@@ -757,6 +797,14 @@ describe('web-fetch-http plugin registration', () => {
     await ctx.plugin(WebRuntime, { fetchProvider: LOCAL_FETCH_PROVIDER_ID })
     await expect(ctx.plugin(fetchPlugin, { maxResponseBytes: -1 }))
       .rejects.toThrow(/maxResponseBytes must be a positive finite number/)
+  })
+
+  it('rejects a non-positive PDF byte cap at construction, and defaults it to 20 MB', async () => {
+    const ctx = new Context()
+    await ctx.plugin(WebRuntime, { fetchProvider: LOCAL_FETCH_PROVIDER_ID })
+    await expect(ctx.plugin(fetchPlugin, { maxPdfBytes: 0 }))
+      .rejects.toThrow(/maxPdfBytes must be a positive finite number/)
+    expect(fetchPlugin.DEFAULT_MAX_PDF_BYTES).toBe(20_000_000)
   })
 
   it('rejects a zero timeout at construction', async () => {

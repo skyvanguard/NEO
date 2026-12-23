@@ -30,12 +30,22 @@ export const name = 'web-fetch-http'
 /** The web seam this provider registers into. */
 export const inject = ['web']
 
+/**
+ * Default cap on a PDF, in bytes. Four times the text cap: a PDF carries fonts and figures
+ * beside its text, and unlike a page it cannot be read in part, so a cap that is too low refuses
+ * documents outright. A report or a book chapter fits; the file is held in memory once here and
+ * once more in the consumer's extraction worker.
+ */
+export const DEFAULT_MAX_PDF_BYTES = 20_000_000
+
 /** Plugin config: the provider's transport and size limits plus its `User-Agent` (all defaulted). */
 export interface Config {
   /** Maximum accepted request URL length. */
   maxUrlLength?: number
-  /** Maximum response body size in bytes. */
+  /** Maximum size in bytes of a text or HTML body. */
   maxResponseBytes?: number
+  /** Maximum size in bytes of a PDF; a larger one is refused. */
+  maxPdfBytes?: number
   /** Default fetch timeout in milliseconds, within Node's timer range. */
   timeoutMs?: number
   /** Maximum number of same-host redirect hops to follow. */
@@ -49,6 +59,7 @@ export interface Config {
 export const Config: z<Config> = z.object({
   maxUrlLength: z.number().default(2048),
   maxResponseBytes: z.number().default(5_000_000),
+  maxPdfBytes: z.number().default(DEFAULT_MAX_PDF_BYTES),
   timeoutMs: z.number().default(30_000),
   maxRedirects: z.number().default(5),
   userAgent: z.string().default(DEFAULT_USER_AGENT),
@@ -86,11 +97,13 @@ export function apply(ctx: Context, config: Config): void {
   const resolved = config as ResolvedConfig
   assertPositiveFinite('maxUrlLength', resolved.maxUrlLength)
   assertPositiveFinite('maxResponseBytes', resolved.maxResponseBytes)
+  assertPositiveFinite('maxPdfBytes', resolved.maxPdfBytes)
   assertTimeoutMs(resolved.timeoutMs)
   assertNonNegativeInteger('maxRedirects', resolved.maxRedirects)
   const limits: HttpFetchLimits = {
     maxUrlLength: resolved.maxUrlLength,
     maxResponseBytes: resolved.maxResponseBytes,
+    maxPdfBytes: resolved.maxPdfBytes,
     timeoutMs: resolved.timeoutMs,
     maxRedirects: resolved.maxRedirects,
     userAgent: resolved.userAgent,

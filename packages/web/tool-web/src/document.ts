@@ -1,7 +1,8 @@
 /**
  * From a fetched response to the full text `web_fetch` reads in parts: which text a body becomes,
- * how HTML extraction degrades when its worker fails, and the short-lived memory of documents
- * that lets a later part be read without fetching and extracting the page again.
+ * how HTML extraction degrades when its worker fails, what a PDF that cannot be read turns into,
+ * and the short-lived memory of documents that lets a later part be read without fetching and
+ * extracting the page again.
  * @module @neo/tool-web/document
  */
 
@@ -9,16 +10,23 @@ import { WebError } from '@neo/web'
 import type { WebFetchResult } from '@neo/web'
 import { runExtraction } from './extraction.ts'
 import type { ExtractionLimits } from './extraction.ts'
-import type { ExtractionReply, ExtractionTask, PageMetadata } from './protocol.ts'
+import type { ExtractionReply, PageMetadata, PageTask, PdfTask } from './protocol.ts'
 
 /** The `format` argument of `web_fetch`. */
 export type WebFetchFormat = 'markdown' | 'raw'
 
 /**
- * What the text of a document is: `markdown` converted from an HTML page, `html` as received, or
- * `text` as received (plain text, JSON, XML and the other non-HTML text types).
+ * What the text of a document is: `markdown` converted from an HTML page, `html` as received,
+ * `text` as received (plain text, JSON, XML and the other non-HTML text types), or `pdf`, the
+ * text of a PDF with a line that marks where each page starts.
  */
-export type WebDocumentKind = 'markdown' | 'html' | 'text'
+export type WebDocumentKind = 'markdown' | 'html' | 'text' | 'pdf'
+
+/** The limits of turning one fetched body into text. */
+export interface DocumentLimits extends ExtractionLimits {
+  /** The most pages read from one PDF. */
+  readonly pdfMaxPages: number
+}
 
 /** One fetched resource as the full text that `web_fetch` slices. */
 export interface WebDocument extends PageMetadata {
@@ -30,7 +38,12 @@ export interface WebDocument extends PageMetadata {
   readonly kind: WebDocumentKind
   /** The whole text, before slicing. */
   readonly text: string
-  /** True when the download was cut at the provider's size cap, so `text` covers part of the resource. */
+  /** Pages in the document, for a PDF. */
+  readonly pages?: number
+  /**
+   * True when `text` stops before the resource does: the download was cut at the provider's size
+   * cap, or a PDF was read up to its page limit or time budget.
+   */
   readonly truncated: boolean
 }
 
@@ -47,7 +60,7 @@ const FALLBACK_BUDGET_SHARE = 0.5
  * @throws WebError `WEB_ABORTED` when the caller aborts while a worker runs.
  */
 async function htmlToMarkdown(html: string, url: string, limits: ExtractionLimits, signal: AbortSignal): Promise<ExtractionReply> {
-  const attempts: readonly [ExtractionTask, ExtractionLimits][] = [
+  const attempts: readonly [PageTask, ExtractionLimits][] = [
     [{ kind: 'article', html, url }, limits],
     [{ kind: 'page', html }, { ...limits, timeoutMs: Math.ceil(limits.timeoutMs * FALLBACK_BUDGET_SHARE) }],
   ]
@@ -56,28 +69,69 @@ async function htmlToMarkdown(html: string, url: string, limits: ExtractionLimit
       return await runExtraction(task, budget, signal)
     } catch (error: unknown) {
       if (signal.aborted) throw new WebError('web fetch aborted', 'WEB_ABORTED', { cause: error })
-      // The worker ran out of time or heap, or died: the page is the cause, so try the next way to read it.
+      // The worker ran out of time or memory, or died: the page is the cause, so try the next way to read it.
     }
   }
   return {}
 }
 
 /**
+ * The share of the extraction budget a PDF's pages may take. Past it the worker starts no further
+ * page and replies with those it has read, which leaves the rest of the budget for the reply to
+ * arrive before the host's own deadline discards everything.
+ */
+const PDF_SOFT_BUDGET_SHARE = 0.6
+
+/** The part of a {@link WebDocument} that reading a PDF decides. */
+type PdfText = Pick<WebDocument, 'kind' | 'text' | 'pages' | 'truncated' | 'title' | 'author'>
+
+/**
+ * Read the text of a PDF in the worker. There is nothing to fall back to: a PDF that cannot be
+ * read has no other text form, so each way of failing becomes an error that says what happened.
+ *
+ * @returns the text with its page count; `truncated` when the reading stopped before the last page.
+ * @throws WebError `WEB_PDF_UNREADABLE` when the file is damaged or password-protected or its
+ *   worker fails; `WEB_PDF_NO_TEXT` when no page read yields any text; `WEB_ABORTED` on abort.
+ */
+async function pdfToText(bytes: Uint8Array, limits: DocumentLimits, signal: AbortSignal): Promise<PdfText> {
+  const task: PdfTask = {
+    kind: 'pdf',
+    data: bytes,
+    maxPages: limits.pdfMaxPages,
+    softBudgetMs: Math.floor(limits.timeoutMs * PDF_SOFT_BUDGET_SHARE),
+  }
+  const reply = await runExtraction(task, limits, signal).catch((error: unknown) => {
+    if (signal.aborted) throw new WebError('web fetch aborted', 'WEB_ABORTED', { cause: error })
+    throw new WebError(`could not read this PDF: ${(error as Error).message}`, 'WEB_PDF_UNREADABLE', { cause: error })
+  })
+  if ('unreadable' in reply) throw new WebError(`could not read this PDF: ${reply.unreadable}`, 'WEB_PDF_UNREADABLE')
+  const { text, pages, pagesRead, ...metadata } = reply
+  if (text.length === 0) {
+    throw new WebError(
+      `no text could be read from this PDF (pages read: ${pagesRead} of ${pages}): it is probably a scan, and web_fetch does not read images`,
+      'WEB_PDF_NO_TEXT',
+    )
+  }
+  return { ...metadata, kind: 'pdf', text, pages, truncated: pagesRead < pages }
+}
+
+/**
  * Turn a fetch result into the document `web_fetch` reads from. An HTML body becomes markdown
- * unless `format` is `raw` or no conversion is possible; every other body is its text unchanged
- * in either format.
+ * unless `format` is `raw` or no conversion is possible; a PDF becomes its text in either format,
+ * because its bytes have no text form to return as received; every other body is its text unchanged.
  *
  * @param result - the seam's fetch outcome.
- * @param format - `markdown` to convert HTML, `raw` to keep every body as received.
- * @param limits - the extraction worker's time budget and heap limit.
+ * @param format - `markdown` to convert HTML, `raw` to keep an HTML body as received.
+ * @param limits - the extraction worker's time budget and memory limit, and the PDF page limit.
  * @param signal - the caller's cancellation, which kills a running worker.
  * @returns the full-text document.
- * @throws WebError `WEB_ABORTED` when the caller aborts during extraction.
+ * @throws WebError `WEB_ABORTED` when the caller aborts during extraction; `WEB_PDF_UNREADABLE`
+ *   or `WEB_PDF_NO_TEXT` for a PDF without text to return.
  */
 export async function documentFromFetch(
   result: WebFetchResult,
   format: WebFetchFormat,
-  limits: ExtractionLimits,
+  limits: DocumentLimits,
   signal: AbortSignal,
 ): Promise<WebDocument> {
   const base = { url: result.url, statusCode: result.statusCode, truncated: result.truncated }
@@ -86,6 +140,8 @@ export async function documentFromFetch(
   switch (body.kind) {
     case 'text':
       return { ...base, kind: 'text', text: body.content }
+    case 'pdf':
+      return { ...base, ...await pdfToText(body.bytes, limits, signal) }
     case 'html': {
       if (format === 'raw') return { ...base, kind: 'html', text: body.content }
       const { markdown, ...metadata } = await htmlToMarkdown(body.content, result.url, limits, signal)

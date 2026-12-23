@@ -17,6 +17,8 @@ import {
 } from '@neo/tool-web'
 import type { ContentBlock } from '@neo/llm'
 import type { ToolResult } from '@neo/tools'
+import { readFileSync } from 'node:fs'
+import { buildPdf } from './pdf-fixture.ts'
 
 const testToolSignal = new AbortController().signal
 
@@ -269,7 +271,7 @@ describe('tool-web registration', () => {
     const prompt = await ctx.systemPrompt.assemble()
     const text = prompt.sections.map(s => s.text).join('\n')
     expect(text).toContain('Use the web_search tool to discover current information on the web. It returns an optional answer plus a list of source URLs. Follow up with web_fetch when you need the full content of a specific result, and cite the relevant URLs as markdown links.')
-    expect(text).toContain('Use the web_fetch tool to read a specific HTTP(S) URL (for example a result from web_search). It returns the page\'s main content as markdown, one part at a time: when the result says more follows, call it again with the start it gives. Cite the URL as a markdown link when you use its content.')
+    expect(text).toContain('Use the web_fetch tool to read a specific HTTP(S) URL (for example a result from web_search). It returns the main content of a web page as markdown, or the text of a PDF, one part at a time: when the result says more follows, call it again with the start it gives. Cite the URL as a markdown link when you use its content.')
     await fiber.dispose()
   })
 
@@ -548,14 +550,14 @@ describe('web_fetch through the real registry and the real extraction worker', (
   it('declares url, start, max_chars and format, with a description that says the page comes in parts', async () => {
     const { fiber, ctx } = await mountTools()
     const schema = ctx.tools.schemas().find(tool => tool.name === 'web_fetch')
-    expect(schema?.description).toBe('Fetch an HTTP(S) URL and return its main content as markdown, one part at a time.')
+    expect(schema?.description).toBe('Fetch an HTTP(S) URL and return its main content as markdown, one part at a time. Reads PDFs too.')
     expect(schema?.parameters).toEqual({
       type: 'object',
       properties: {
         url: { type: 'string', description: 'The HTTP(S) URL to fetch.' },
         start: { type: 'integer', description: 'Character offset to read from (default 0).' },
         max_chars: { type: 'integer', description: 'Most characters to return (default 30000, max 100000).' },
-        format: { type: 'string', enum: ['markdown', 'raw'], description: 'markdown (default): main content. raw: the body as received.' },
+        format: { type: 'string', enum: ['markdown', 'raw'], description: 'markdown (default): main content. raw: an HTML page as received.' },
       },
       required: ['url'],
     })
@@ -676,11 +678,100 @@ describe('web_fetch through the real registry and the real extraction worker', (
   })
 })
 
+describe('web_fetch reads a PDF through the real registry and the real extraction worker', () => {
+  type MountedPdf = Awaited<ReturnType<typeof mountTools>> & { requested: string[] }
+
+  /** Mount the tools over a fetch provider that answers every URL with one PDF. */
+  async function mountPdf(file: Uint8Array, config: ToolWeb.Config = {}): Promise<MountedPdf> {
+    // A fresh copy per fetch, as a provider hands over the bytes it has just downloaded.
+    const { provider, requested } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'pdf', bytes: file.slice() } }))
+    return { ...await mountTools({ config, webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider }), requested }
+  }
+
+  it('returns the text under page markers, with the page count and the metadata the document states', async () => {
+    const file = buildPdf({ pages: [['Tides', 'The sea rises and falls.'], ['It does so twice a day.']], title: 'On tides', author: 'Ada Marsh' })
+    const { fiber, call } = await mountPdf(file)
+    const out = await call('web_fetch', { url: 'https://a.test/tides.pdf' })
+    expect(out.isError).toBe(false)
+    const content = '[Page 1 of 2]\n\nTides\nThe sea rises and falls.\n\n[Page 2 of 2]\n\nIt does so twice a day.'
+    expect(out.value).toEqual({
+      url: 'https://a.test/tides.pdf', statusCode: 200, kind: 'pdf', title: 'On tides', author: 'Ada Marsh', pages: 2,
+      content, start: 0, totalChars: content.length, truncated: false,
+    })
+    expect(textOf(out)).toBe(`Fetched https://a.test/tides.pdf (HTTP 200)\nTitle: On tides\nAuthor: Ada Marsh · Pages: 2\n\n${content}`)
+    // format raw has nothing else to return for a PDF: its bytes are not text.
+    expect((await call('web_fetch', { url: 'https://a.test/tides.pdf', format: 'raw' })).value).toMatchObject({ kind: 'pdf', content })
+    await fiber.dispose()
+  })
+
+  it('reads a long PDF in parts from one fetch, the page markers saying where each part is', async () => {
+    const pages = Array.from({ length: 60 }, (_, page) => Array.from({ length: 40 }, (_unused, line) => `Page ${page + 1}, line ${line + 1}: the report goes on.`))
+    const { fiber, call, requested } = await mountPdf(buildPdf({ pages }))
+    const first = fetchValue(await call('web_fetch', { url: 'https://a.test/report.pdf' }))
+    expect(first).toMatchObject({ kind: 'pdf', pages: 60, start: 0, next: 30_000, truncated: false })
+    expect(first.content.startsWith('[Page 1 of 60]\n\nPage 1, line 1: the report goes on.')).toBe(true)
+
+    let text = first.content
+    for (let next = first.next; next !== undefined;) {
+      const part = fetchValue(await call('web_fetch', { url: 'https://a.test/report.pdf', start: next }))
+      text += part.content
+      next = part.next
+    }
+    expect(text).toHaveLength(first.totalChars)
+    expect(text.match(/^\[Page \d+ of 60\]$/gm)).toHaveLength(60)
+    expect(text.endsWith('Page 60, line 40: the report goes on.')).toBe(true)
+    expect(requested).toEqual(['https://a.test/report.pdf'])
+    await fiber.dispose()
+  })
+
+  it('stops at the configured page limit and says the text ends before the document does', async () => {
+    const { fiber, call } = await mountPdf(buildPdf({ pages: [['First.'], ['Second.'], ['Third.']] }), { fetchPdfMaxPages: 2 })
+    const out = await call('web_fetch', { url: 'https://a.test/long.pdf' })
+    expect(out.value).toMatchObject({ kind: 'pdf', pages: 3, truncated: true, content: '[Page 1 of 3]\n\nFirst.\n\n[Page 2 of 3]\n\nSecond.' })
+    expect(textOf(out).endsWith('(Only the first pages of this PDF were read, so the text ends before the document does.)')).toBe(true)
+    expect(out.meta).toEqual({ url: 'https://a.test/long.pdf', statusCode: 200, truncated: true })
+    await fiber.dispose()
+  })
+
+  it('says a PDF without a text layer has none, instead of returning an empty result', async () => {
+    const { fiber, call } = await mountPdf(buildPdf({ pages: [[], [], []] }))
+    const out = await call('web_fetch', { url: 'https://a.test/scan.pdf' })
+    expect(out.isError).toBe(true)
+    expect(out.error?.info?.code).toBe('WEB_PDF_NO_TEXT')
+    expect(textOf(out)).toContain('no text could be read from this PDF (pages read: 3 of 3): it is probably a scan, and web_fetch does not read images')
+    await fiber.dispose()
+  })
+
+  it('says a password-protected PDF is password-protected, and a damaged one is not readable', async () => {
+    const locked = await mountPdf(new Uint8Array(readFileSync(new URL('./fixtures/locked.pdf', import.meta.url))))
+    const refused = await locked.call('web_fetch', { url: 'https://a.test/locked.pdf' })
+    expect(refused.error?.info?.code).toBe('WEB_PDF_UNREADABLE')
+    expect(textOf(refused)).toContain('could not read this PDF: it is password-protected')
+    await locked.fiber.dispose()
+
+    const damaged = await mountPdf(new Uint8Array(Buffer.from('%PDF-1.4\nnothing that follows is a PDF')))
+    const failed = await damaged.call('web_fetch', { url: 'https://a.test/damaged.pdf' })
+    expect(failed.error?.info?.code).toBe('WEB_PDF_UNREADABLE')
+    expect(textOf(failed)).toContain('could not read this PDF: it is not a readable PDF (InvalidPDFException: Invalid PDF structure.)')
+    await damaged.fiber.dispose()
+  })
+
+  it('fails with the budget it exceeded when the worker cannot finish in time', async () => {
+    // One millisecond is less than a worker needs to start.
+    const { fiber, call } = await mountPdf(buildPdf({ pages: [['First.']] }), { fetchExtractTimeoutMs: 1 })
+    const out = await call('web_fetch', { url: 'https://a.test/slow.pdf' })
+    expect(out.error?.info?.code).toBe('WEB_PDF_UNREADABLE')
+    expect(textOf(out)).toContain('could not read this PDF: extraction exceeded its 1 ms budget')
+    await fiber.dispose()
+  })
+})
+
 describe('the extraction limits are plugin config', () => {
   it.each([
     ['fetchExtractTimeoutMs', { fetchExtractTimeoutMs: 0 }],
     ['fetchExtractTimeoutMs', { fetchExtractTimeoutMs: 1.5 }],
     ['fetchExtractMemoryMb', { fetchExtractMemoryMb: -1 }],
+    ['fetchPdfMaxPages', { fetchPdfMaxPages: 0 }],
   ])('rejects a non-positive-integer %s at load', async (key, config) => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
@@ -702,5 +793,6 @@ describe('the extraction limits are plugin config', () => {
   it('exposes the defaults it applies', () => {
     expect(ToolWeb.DEFAULT_FETCH_EXTRACT_TIMEOUT_MS).toBe(15_000)
     expect(ToolWeb.DEFAULT_FETCH_EXTRACT_MEMORY_MB).toBe(512)
+    expect(ToolWeb.DEFAULT_FETCH_PDF_MAX_PAGES).toBe(500)
   })
 })

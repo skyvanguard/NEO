@@ -8,8 +8,8 @@
 
 import { WebError } from '@neo/web'
 
-/** The body kinds this provider decodes. */
-export type FetchableKind = 'html' | 'text'
+/** The body kinds this provider returns: decoded `html` and `text`, and `pdf` as bytes. */
+export type FetchableKind = 'html' | 'text' | 'pdf'
 
 /**
  * Validate a request URL against the basic transport hygiene the provider
@@ -64,19 +64,22 @@ export function staysOnSameHost(target: URL, current: URL): boolean {
 }
 
 /**
- * Classify a response `Content-Type` into a decodable body kind, or `undefined`
- * for an unsupported (e.g. binary) type. `text/html` and `application/xhtml+xml`
- * are `html`; other `text/*` plus a few structured text types are `text`.
+ * Classify a response `Content-Type` into a body kind, or `undefined` for an
+ * unsupported (e.g. other binary) type. `text/html` and `application/xhtml+xml`
+ * are `html`; other `text/*` plus a few structured text types are `text`;
+ * `application/pdf` is `pdf`. The declared type decides: a PDF served as
+ * `application/octet-stream` stays unsupported.
  *
  * @param contentType - the raw `Content-Type` header, or `null` when the
  *   response carries none (unsupported).
- * @returns the decodable kind, or `undefined` for an unsupported type.
+ * @returns the kind, or `undefined` for an unsupported type.
  */
 export function classifyContentType(contentType: string | null): FetchableKind | undefined {
   const mime = (contentType ?? '').replace(/;.*$/s, '').trim().toLowerCase()
   if (mime === 'text/html' || mime === 'application/xhtml+xml') return 'html'
   if (mime.startsWith('text/')) return 'text'
   if (mime === 'application/json' || mime === 'application/xml' || mime.endsWith('+json') || mime.endsWith('+xml')) return 'text'
+  if (mime === 'application/pdf') return 'pdf'
   return undefined
 }
 

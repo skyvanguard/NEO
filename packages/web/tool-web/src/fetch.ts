@@ -13,8 +13,7 @@ import { defineTool } from '@neo/tools'
 import type { GenericCallView, JsonValue, ToolResult, WebFetchResultView } from '@neo/tools'
 import type {} from '@neo/system-prompt'
 import { DocumentCache, documentFromFetch } from './document.ts'
-import type { WebDocument, WebDocumentKind, WebFetchFormat } from './document.ts'
-import type { ExtractionLimits } from './extraction.ts'
+import type { DocumentLimits, WebDocument, WebDocumentKind, WebFetchFormat } from './document.ts'
 
 /**
  * Characters returned when the model names no `max_chars`. With {@link DEFAULT_PART_BYTES} it
@@ -41,7 +40,7 @@ export interface WebFetchArgs {
   start?: number
   /** Most characters to return. */
   max_chars?: number
-  /** `markdown` for the page's main content, `raw` for the body as received. */
+  /** `markdown` for the page's main content, `raw` for an HTML page as received. Other bodies read the same in both. */
   format?: WebFetchFormat
 }
 
@@ -93,7 +92,7 @@ export interface WebFetchOutput {
   url: string
   /** HTTP status code of the fetched response. A non-2xx status is a result, not an error. */
   statusCode: number
-  /** What `content` is: markdown converted from HTML, HTML as received, or text as received. */
+  /** What `content` is: markdown converted from HTML, HTML as received, text as received, or the text of a PDF. */
   kind: WebDocumentKind
   /** The page's title, when it states one. */
   title?: string
@@ -105,6 +104,8 @@ export interface WebFetchOutput {
   site?: string
   /** Words in the page's main content, when it was extracted. */
   wordCount?: number
+  /** Pages in the document, for a PDF. */
+  pages?: number
   /** This part of the text. */
   content: string
   /** Character offset of `content` in the whole text. */
@@ -113,7 +114,7 @@ export interface WebFetchOutput {
   totalChars: number
   /** The `start` that returns the next part; absent when `content` reaches the end. */
   next?: number
-  /** True when the download was cut at the size cap, so the whole text is itself incomplete. */
+  /** True when the whole text is itself incomplete: the download was cut at the size cap, or a PDF was not read to its last page. */
   truncated: boolean
 }
 
@@ -190,6 +191,7 @@ function metadataLines(value: WebFetchOutput): string {
     value.published !== undefined ? `Published: ${value.published}` : undefined,
     value.site !== undefined ? `Site: ${value.site}` : undefined,
     value.wordCount !== undefined ? `Words: ${value.wordCount}` : undefined,
+    value.pages !== undefined ? `Pages: ${value.pages}` : undefined,
   ].filter(detail => detail !== undefined)
   return `${value.title !== undefined ? `Title: ${value.title}\n` : ''}${details.length > 0 ? `${details.join(' · ')}\n` : ''}`
 }
@@ -197,7 +199,7 @@ function metadataLines(value: WebFetchOutput): string {
 /**
  * What a reader needs to know after the content, each as an instruction it can follow as written:
  * where the next part starts, that the text ended, that the page had no text, that the download
- * was cut. Empty for a short page returned whole.
+ * was cut or a PDF only partly read. Empty for a short page returned whole.
  */
 function closingNotes(value: WebFetchOutput, format: WebFetchFormat): string {
   const end = value.start + value.content.length
@@ -215,7 +217,9 @@ function closingNotes(value: WebFetchOutput, format: WebFetchFormat): string {
     notes.push(`(Characters ${value.start}-${end} of ${value.totalChars}. This is the end of the text.)`)
   }
   if (value.truncated) {
-    notes.push('(The download was cut at the size limit, so the text ends before the page does.)')
+    notes.push(value.kind === 'pdf'
+      ? '(Only the first pages of this PDF were read, so the text ends before the document does.)'
+      : '(The download was cut at the size limit, so the text ends before the page does.)')
   }
   return notes.length > 0 ? `\n\n${notes.join('\n')}` : ''
 }
@@ -320,13 +324,14 @@ export function presentFetchResult(args: { url: string }, result: ToolResult): W
  *   registrations; both are effect-scoped and unregister on plugin dispose.
  * @param timeoutMs - the cooperative tool-call budget (ms) attached as the tool's
  *   `ToolDefinition.timeoutMs` for `@neo/tool-call-timeout-policy` to enforce.
- * @param extraction - the time budget and heap limit of the worker that converts HTML.
+ * @param limits - the time budget and memory limit of the worker that extracts HTML and PDF text,
+ *   and the PDF page limit.
  */
-export function applyWebFetchTool(ctx: Context, timeoutMs: number, extraction: ExtractionLimits): void {
+export function applyWebFetchTool(ctx: Context, timeoutMs: number, limits: DocumentLimits): void {
   ctx.systemPrompt.section({
     name: 'tool:web_fetch',
     order: 111,
-    text: 'Use the web_fetch tool to read a specific HTTP(S) URL (for example a result from web_search). It returns the page\'s main content as markdown, one part at a time: when the result says more follows, call it again with the start it gives. Cite the URL as a markdown link when you use its content.',
+    text: 'Use the web_fetch tool to read a specific HTTP(S) URL (for example a result from web_search). It returns the main content of a web page as markdown, or the text of a PDF, one part at a time: when the result says more follows, call it again with the start it gives. Cite the URL as a markdown link when you use its content.',
   })
 
   // Documents read by this registration, kept briefly so a later part needs no second fetch.
@@ -334,12 +339,12 @@ export function applyWebFetchTool(ctx: Context, timeoutMs: number, extraction: E
 
   ctx.tools.register(defineTool({
     name: 'web_fetch',
-    description: 'Fetch an HTTP(S) URL and return its main content as markdown, one part at a time.',
+    description: 'Fetch an HTTP(S) URL and return its main content as markdown, one part at a time. Reads PDFs too.',
     parameters: {
       url: { type: 'string', required: true, description: 'The HTTP(S) URL to fetch.' },
       start: { type: 'integer', description: 'Character offset to read from (default 0).' },
       max_chars: { type: 'integer', description: `Most characters to return (default ${WEB_FETCH_DEFAULT_CHARS}, max ${WEB_FETCH_MAX_CHARS}).` },
-      format: { type: 'string', enum: ['markdown', 'raw'], description: 'markdown (default): main content. raw: the body as received.' },
+      format: { type: 'string', enum: ['markdown', 'raw'], description: 'markdown (default): main content. raw: an HTML page as received.' },
     },
     output: {
       schema: {
@@ -348,17 +353,18 @@ export function applyWebFetchTool(ctx: Context, timeoutMs: number, extraction: E
         properties: {
           url: { type: 'string', required: true },
           statusCode: { type: 'integer', required: true },
-          kind: { type: 'string', required: true, enum: ['markdown', 'html', 'text'] },
+          kind: { type: 'string', required: true, enum: ['markdown', 'html', 'text', 'pdf'] },
           title: { type: 'string' },
           author: { type: 'string' },
           published: { type: 'string' },
           site: { type: 'string' },
           wordCount: { type: 'integer' },
+          pages: { type: 'integer' },
           content: { type: 'string', required: true },
           start: { type: 'integer', required: true },
           totalChars: { type: 'integer', required: true },
           next: { type: 'integer', description: 'Pass as start to read the next part; absent at the end.' },
-          truncated: { type: 'boolean', required: true, description: 'The download hit the size limit.' },
+          truncated: { type: 'boolean', required: true, description: 'The text stops before the document ends.' },
         },
       },
       render: (args, value) => [{ type: 'text', text: formatFetchOutput(value, args.format) }],
@@ -373,7 +379,7 @@ export function applyWebFetchTool(ctx: Context, timeoutMs: number, extraction: E
       let document = input.start > 0 ? documents.get(input.url, input.format) : undefined
       if (document === undefined) {
         const result = await ctx.web.fetch({ url: input.url }, exec.signal)
-        document = await documentFromFetch(result, input.format, extraction, exec.signal)
+        document = await documentFromFetch(result, input.format, limits, exec.signal)
         documents.set(input.url, input.format, document)
       }
       return partOfDocument(document, input.start, input.maxChars)

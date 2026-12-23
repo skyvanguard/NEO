@@ -8,7 +8,7 @@ This is an **implementation** package: it registers a provider into `ctx.web`, i
 
 ## Responsibility split
 
-The provider owns **safe resource retrieval**: URL validation, HTTP transport, redirect policy, a resource-backstop timeout, abort propagation, byte caps, charset decoding, content-type classification, and binary rejection. `@neo/tool-web` owns **presentation** (HTML→markdown, truncation formatting). A non-2xx HTTP response is a *result* (status code + decoded body), not an error; `WebError` is reserved for failures to safely retrieve or represent the resource.
+The provider owns **safe resource retrieval**: URL validation, HTTP transport, redirect policy, a resource-backstop timeout, abort propagation, byte caps, charset decoding, content-type classification, and binary rejection, with one exception: a PDF is returned, as the bytes received. `@neo/tool-web` owns **presentation** (HTML→markdown, the text of a PDF, returning the text in parts). A non-2xx HTTP response is a *result* (status code + body), not an error; `WebError` is reserved for failures to safely retrieve or represent the resource.
 
 The provider's `timeoutMs` is a resource backstop for direct `ctx.web.fetch()` callers and misconfigured deployments, not the model-facing tool-call budget. [`dsh-tool-call-timeout-policy`](../../guard/timeout-policy/README.md) owns the `web_fetch` tool-call budget by arming `exec.signal`.
 
@@ -17,12 +17,13 @@ A shipping web-tool deployment sets the provider backstop above the tool budget,
 ## Transport hygiene
 
 - Accepts only `http:` and `https:` URLs; rejects credentials in URLs (`WEB_BLOCKED_URL`) and over-long/malformed URLs (`WEB_INVALID_URL`).
-- Enforces a max URL length, response byte cap (`WEB_FETCH_TOO_LARGE`), decoded body character cap, timeout (`WEB_FETCH_TIMEOUT`), and redirect hop cap.
+- Enforces a max URL length, a byte cap on text and another on PDFs (`WEB_FETCH_TOO_LARGE`), a timeout (`WEB_FETCH_TIMEOUT`), and a redirect hop cap.
 - Refuses a private, loopback, link-local, multicast or reserved target (`WEB_BLOCKED_URL`) on every hop: a literal IP is classified directly, a host name is resolved and every answer classified, and a pinned dispatcher validates the address the socket connects to, which closes the DNS-rebinding window. `allowPrivateAddresses: true` opts out.
 - Propagates the caller's abort signal (`WEB_ABORTED`) into the network request and the streaming read.
 - Follows only redirects that **stay on the same host**: the same origin, an upgrade from `http` to `https` between the default ports, and a leading `www.` label added or removed (alone or with the upgrade). Each followed hop is validated as a request URL, passes the private-address checks, and counts against `maxRedirects`. A downgrade to `http`, any other host name (another subdomain included), and any other port change fail with `WEB_REDIRECT_BLOCKED` and the message `cross-origin redirect to <origin> is not followed automatically; retry against that URL directly`, so a new origin takes a new tool call ([decision](../../../.agents/notes/implemented/architecture/2026-12-23-web-fetch-follows-same-host-redirects.md)).
 - Sends an explicit product `User-Agent`, never a browser disguise.
-- Rejects unsupported (e.g. binary) content types with `WEB_UNSUPPORTED_CONTENT_TYPE`.
+- Rejects unsupported content types with `WEB_UNSUPPORTED_CONTENT_TYPE`: every binary type except `application/pdf`, and a response without a `Content-Type`.
+- Sends `Accept: text/html,application/xhtml+xml,text/*;q=0.9,application/json;q=0.8,application/pdf;q=0.8`, which names the kinds it returns and prefers HTML where a server offers both.
 
 ## Network failures
 
@@ -51,7 +52,8 @@ Any other code is followed by the cause's own message. An error without a code i
 | Key | Default | Meaning |
 |---|---|---|
 | `maxUrlLength` | `2048` | Maximum accepted request URL length. |
-| `maxResponseBytes` | `5_000_000` | Maximum response body size in bytes. A longer body is cut there and the result says `truncated`. This is the only size limit: the whole decoded text of what was downloaded is returned. |
+| `maxResponseBytes` | `5_000_000` | Maximum size in bytes of a text or HTML body. A response that declares a longer `Content-Length` is refused with `WEB_FETCH_TOO_LARGE`; one that declares none and grows past the cap is cut there and the result says `truncated`. This is the only size limit on text: the whole decoded text of what was downloaded is returned. |
+| `maxPdfBytes` | `20_000_000` | Maximum size in bytes of a PDF. A larger one is refused with `WEB_FETCH_TOO_LARGE` whether or not it declares its length, and is never cut: a PDF keeps its cross-reference table at its end, so the first bytes of a larger file cannot be parsed. |
 | `timeoutMs` | `30_000` | Fetch timeout within Node's timer range — a resource backstop for direct `ctx.web.fetch()` callers, not the model-facing tool-call budget (that is `dsh-tool-call-timeout-policy`). |
 | `maxRedirects` | `5` | Maximum same-host redirect hops (`0` follows none, the `http` to `https` upgrade included). |
 | `userAgent` | `NEO/0.1` | `User-Agent` header. |
@@ -63,7 +65,7 @@ The numeric limits are validated at plugin construction: every cap except `maxRe
 
 ## Model Experience
 
-Indirectly, through [`@neo/tool-web`](../tool-web/README.md), which turns this provider's decoded body into the text it returns in parts (an HTML page as the markdown of its main content) and retains provider failures, including the `web fetch failed: <reason> (<CODE>)` text of a network failure, while redirects, headers, and transport mechanics remain hidden.
+Indirectly, through [`@neo/tool-web`](../tool-web/README.md), which turns this provider's body into the text it returns in parts (an HTML page as the markdown of its main content, a PDF as its text page by page) and retains provider failures, including the `web fetch failed: <reason> (<CODE>)` text of a network failure, while redirects, headers, and transport mechanics remain hidden.
 
 #### KV Cache effect
 
@@ -74,5 +76,7 @@ No direct invalidation; the named consumer owns any request-prefix changes.
 - **The private-address guard covers this provider only** — every hop is refused when its literal IP, or any address its host resolves to, is private, loopback, link-local, multicast or reserved, and a pinned dispatcher validates the address the socket connects to (`allowPrivateAddresses: true` turns both off). Other ways a session reaches the network (shell commands, a `run_code` program's own `fetch`) do not pass through it, so a host-level egress filter remains the last line of defense.
 - **A tool-call policy sees only the requested URL** — a `tools/pre-execute` listener or hook that allows `web_fetch` per URL decides on the URL the model sent. The response may come from the same host over `https`, or with or without `www.`; a policy that must tell those apart sets `maxRedirects: 0`.
 - **The blocked-port list of the fetch standard applies** — ports such as 22, 25 and 6000 are refused by the HTTP client before any connection, and the failure says so; reaching them needs another tool.
-- **Only textual content decodes** — html/xhtml and `text/*`-plus-JSON/XML families; a missing `Content-Type` or any binary type throws `WEB_UNSUPPORTED_CONTENT_TYPE`, and text-extractable PDF decoding is named deferred work.
+- **Only text and PDF are returned** — html/xhtml and the `text/*`-plus-JSON/XML families are decoded, and `application/pdf` is returned as bytes for the consumer to read; a missing `Content-Type` or any other binary type throws `WEB_UNSUPPORTED_CONTENT_TYPE`.
+- **A PDF is recognized by its declared type** — the body is not sniffed, so a PDF served as `application/octet-stream` is refused as unsupported, and a response that calls itself `application/pdf` is returned as one whatever its bytes are (the consumer then reports it unreadable).
+- **A PDF is held in memory whole** — up to `maxPdfBytes` per fetch in this process, and once more in the consumer's extraction worker while it is read. The default was chosen for reports, papers and book chapters; a deployment that reads larger documents raises it and pays that memory per concurrent fetch.
 - **Charset comes only from the `Content-Type` header** (UTF-8 default) — an HTML `<meta charset>` declaration is ignored, and a declared-but-unrecognized charset label throws rather than falling back.

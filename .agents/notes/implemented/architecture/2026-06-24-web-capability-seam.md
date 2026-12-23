@@ -231,13 +231,14 @@ export interface WebFetchResult {
 export type WebFetchBody =
   | { readonly kind: 'html'; readonly content: string }
   | { readonly kind: 'text'; readonly content: string }
+  | { readonly kind: 'pdf'; readonly bytes: Uint8Array }
 ```
 
 `WebFetchResult.url` is the final URL after allowed redirects. The request URL is already present in `WebFetchRequest`, so there is no separate `requestedUrl`/`finalUrl` pair.
 
-`WebFetchBody` is a closed discriminated union because body kinds require coordinated changes to the seam, provider, and tool rather than independent plugin extension. Exhaustive switches make a new kind fail compilation at every renderer until handled. Separate object arms leave room for kind-specific fields.
+`WebFetchBody` is a closed discriminated union because body kinds require coordinated changes to the seam, provider, and tool rather than independent plugin extension. Exhaustive switches make a new kind fail compilation at every renderer until handled. Separate object arms leave room for kind-specific fields. The `pdf` arm, added later, is the first to use that room: it carries the file's bytes instead of decoded text, because turning a PDF into text is CPU-bound parsing that belongs in the consumer's worker thread and not in the provider ([reading PDFs](../feature/2026-12-23-web-fetch-reads-pdf.md)).
 
-The provider owns safe resource retrieval: URL validation, HTTP transport, redirect policy, timeout, abort propagation, byte caps, charset decoding, content-type classification, and binary rejection. `dsh-tool-web` owns presentation: extracting an HTML page's main content as markdown ([main-content extraction](../feature/2026-12-23-web-fetch-extracts-main-content.md), run [in a worker thread](2026-12-23-web-fetch-extraction-worker.md)), returning the text in parts ([reading pages in parts](../feature/2026-12-23-web-fetch-reads-pages-in-parts.md)), and future summaries.
+The provider owns safe resource retrieval: URL validation, HTTP transport, redirect policy, timeout, abort propagation, byte caps, charset decoding, content-type classification, and binary rejection (a PDF excepted, which it returns as bytes). `dsh-tool-web` owns presentation: reading the text of a PDF, extracting an HTML page's main content as markdown ([main-content extraction](../feature/2026-12-23-web-fetch-extracts-main-content.md), run [in a worker thread](2026-12-23-web-fetch-extraction-worker.md)), returning the text in parts ([reading pages in parts](../feature/2026-12-23-web-fetch-reads-pages-in-parts.md)), and future summaries.
 
 The fetch provider's resource controls:
 
@@ -331,7 +332,7 @@ Rejected for the seam. `prompt` turns fetch into LLM summarization and couples p
 
 ## Deferred work
 
-- A `pdf` `WebFetchBody` kind: the `http` provider decodes text-extractable PDFs (best-effort, capped, `truncated`) into a `{ kind: 'pdf'; content; pageCount? }` arm, and `tool-web` renders it. This is fetch, not `web_extract` — PDF retrieval is a concrete HTTP 200 plus deterministic local decoding, not provider-side extraction of a non-HTTP resource. Adding it is a coordinated change across `dsh-web` (declare the arm), the provider (decode + narrow "binary rejection" to "reject binary except text-extractable PDF"; scanned/image PDFs needing OCR stay out of scope), and `tool-web` (render). The closed `WebFetchBody` union makes the consumer side fail to compile until the new arm is handled.
+- OCR for scanned PDFs. The `pdf` body kind this section used to defer exists ([reading PDFs](../feature/2026-12-23-web-fetch-reads-pdf.md)), with one difference from the plan written here: the provider returns the bytes and `tool-web` reads the text, where the plan had the provider decode. A PDF whose pages are images still yields no text.
 - Provider-backed extraction as a separate `web_extract` capability, rather than widening `web_fetch` silently.
 - Permission policy integration: the permission system now exists ([sandbox and approval](../feature/2026-07-06-sandbox.md), [web permission presets](../feature/2026-07-23-web-permission-and-approval.md)) but bundles only sandbox mode and approval policy; web permission policy remains unintegrated.
 - Provider-neutral search controls beyond `query`, `maxResults` and the page, recency and language refinements (domain filters, regional hints, search depth), and a way for a result to say which refinement its provider dropped.

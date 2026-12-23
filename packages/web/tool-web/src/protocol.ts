@@ -1,11 +1,12 @@
 /**
  * The messages between `web_fetch` and its extraction worker. Types only: the worker's source
  * closure imports nothing from the workspace, so both sides of the thread boundary share this file.
+ * One task goes in as the worker's `workerData`, and one reply comes back.
  * @module @neo/tool-web/protocol
  */
 
-/** What the worker is asked to turn into text. */
-export type ExtractionTask =
+/** A request to turn one HTML page into markdown. */
+export type PageTask =
   | {
     /** Extract the page's main content, falling back to the whole page when that yields next to nothing. */
     readonly kind: 'article'
@@ -20,6 +21,21 @@ export type ExtractionTask =
     /** The decoded HTML body. */
     readonly html: string
   }
+
+/** A request to read the text of one PDF. */
+export interface PdfTask {
+  /** Extract the text of a PDF, page by page. */
+  readonly kind: 'pdf'
+  /** The file's bytes, whole. */
+  readonly data: Uint8Array
+  /** The most pages to read. */
+  readonly maxPages: number
+  /** Milliseconds after which the worker starts no further page and replies with those it has read. */
+  readonly softBudgetMs: number
+}
+
+/** What the worker is asked to turn into text. */
+export type ExtractionTask = PageTask | PdfTask
 
 /** What a page says about itself. A field is absent when the page does not state it. */
 export interface PageMetadata {
@@ -36,10 +52,33 @@ export interface PageMetadata {
 }
 
 /**
- * The worker's answer. `markdown` is absent when the page cannot be converted, in which case the
- * host passes the HTML on as received instead of copying it back across the thread boundary.
+ * The worker's answer to a {@link PageTask}. `markdown` is absent when the page cannot be converted,
+ * in which case the host passes the HTML on as received instead of copying it back across the
+ * thread boundary.
  */
 export interface ExtractionReply extends PageMetadata {
   /** The page as markdown. */
   readonly markdown?: string
 }
+
+/** The worker's answer to a {@link PdfTask}: the text it read, or why the file could not be read. */
+export type PdfReply =
+  | {
+    /** The text of the pages read, each under a `[Page n of N]` line; empty when none of them has any text. */
+    readonly text: string
+    /** Pages in the document. */
+    readonly pages: number
+    /** Pages read, from the first; fewer than `pages` when the page limit or the time budget ended the reading. */
+    readonly pagesRead: number
+    /** The document's title, when its information dictionary states one. */
+    readonly title?: string
+    /** The document's author, when its information dictionary states one. */
+    readonly author?: string
+  }
+  | {
+    /** What is wrong with the file, as the rest of a sentence: `it is password-protected`. */
+    readonly unreadable: string
+  }
+
+/** The reply a task is answered with. */
+export type ReplyTo<Task extends ExtractionTask> = Task extends PdfTask ? PdfReply : ExtractionReply

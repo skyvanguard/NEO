@@ -121,6 +121,7 @@ describe('reading a document in parts', () => {
   it('carries the download truncation and the document kind through', () => {
     expect(partOfDocument(document('<p>x</p>', { kind: 'html', truncated: true, statusCode: 503 }), 0))
       .toMatchObject({ kind: 'html', truncated: true, statusCode: 503 })
+    expect(partOfDocument(document('[Page 1 of 3]\n\none', { kind: 'pdf', pages: 3 }), 0)).toMatchObject({ kind: 'pdf', pages: 3 })
   })
 })
 
@@ -148,6 +149,14 @@ describe('the text a direct call shows', () => {
   it('says a later part is the last one', () => {
     expect(formatFetchOutput(value({ content: 'x'.repeat(10_000), start: 60_000, totalChars: 70_000 })))
       .toContain('\n\n(Characters 60000-70000 of 70000. This is the end of the text.)')
+  })
+
+  it('shows the page count of a PDF and says when only its first pages were read', () => {
+    const pdf = value({ kind: 'pdf', title: 'Paper', pages: 900, content: '[Page 1 of 900]\n\none', totalChars: 20 })
+    expect(formatFetchOutput(pdf)).toBe('Fetched https://a.test/page (HTTP 200)\nTitle: Paper\nPages: 900\n\n[Page 1 of 900]\n\none')
+    expect(formatFetchOutput({ ...pdf, truncated: true })).toBe(
+      'Fetched https://a.test/page (HTTP 200)\nTitle: Paper\nPages: 900\n\n[Page 1 of 900]\n\none\n\n(Only the first pages of this PDF were read, so the text ends before the document does.)',
+    )
   })
 
   it('says the download was cut at the size limit', () => {

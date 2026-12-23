@@ -12,7 +12,7 @@ vi.mock('../src/extraction.ts', () => ({ runExtraction }))
 
 const { DocumentCache, documentFromFetch } = await import('../src/document.ts')
 
-const LIMITS = { timeoutMs: 9_001, memoryMb: 64 }
+const LIMITS = { timeoutMs: 9_001, memoryMb: 64, pdfMaxPages: 40 }
 const signal = new AbortController().signal
 const html = (content: string, truncated = false): WebFetchResult => ({
   url: 'https://a.test/page', statusCode: 200, truncated, body: { kind: 'html', content },
@@ -48,9 +48,9 @@ describe('HTML bodies', () => {
   })
 
   it('falls back to the whole-page conversion on half the budget when the first worker fails', async () => {
-    runExtraction.mockRejectedValueOnce(new Error('page extraction exceeded its 9001 ms budget')).mockResolvedValueOnce({ markdown: 'whole page' })
+    runExtraction.mockRejectedValueOnce(new Error('extraction exceeded its 9001 ms budget')).mockResolvedValueOnce({ markdown: 'whole page' })
     expect(await documentFromFetch(html('<p>x</p>'), 'markdown', LIMITS, signal)).toMatchObject({ kind: 'markdown', text: 'whole page' })
-    expect(runExtraction).toHaveBeenNthCalledWith(2, { kind: 'page', html: '<p>x</p>' }, { timeoutMs: 4_501, memoryMb: 64 }, signal)
+    expect(runExtraction).toHaveBeenNthCalledWith(2, { kind: 'page', html: '<p>x</p>' }, { ...LIMITS, timeoutMs: 4_501 }, signal)
   })
 
   it('returns the HTML as received when both workers fail', async () => {
@@ -75,6 +75,62 @@ describe('HTML bodies', () => {
     await expect(documentFromFetch(html('<p>x</p>'), 'markdown', LIMITS, controller.signal))
       .rejects.toMatchObject({ name: 'WebError', code: 'WEB_ABORTED', message: 'web fetch aborted', cause: reason })
     expect(runExtraction).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('PDF bodies', () => {
+  const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46])
+  const pdf: WebFetchResult = { url: 'https://a.test/paper.pdf', statusCode: 200, truncated: false, body: { kind: 'pdf', bytes } }
+
+  it.each(['markdown', 'raw'] as const)('returns the text with its page count and metadata, with format %s', async (format) => {
+    runExtraction.mockResolvedValue({ text: '[Page 1 of 2]\n\none\n\n[Page 2 of 2]\n\ntwo', pages: 2, pagesRead: 2, title: 'Paper', author: 'A. Marsh' })
+    expect(await documentFromFetch(pdf, format, LIMITS, signal)).toEqual({
+      url: 'https://a.test/paper.pdf', statusCode: 200, kind: 'pdf', pages: 2, truncated: false, title: 'Paper', author: 'A. Marsh',
+      text: '[Page 1 of 2]\n\none\n\n[Page 2 of 2]\n\ntwo',
+    })
+    // Sixty percent of the budget for reading pages; the rest is for the reply to arrive.
+    expect(runExtraction).toHaveBeenCalledWith({ kind: 'pdf', data: bytes, maxPages: 40, softBudgetMs: 5_400 }, LIMITS, signal)
+  })
+
+  it('marks the document truncated when the reading stopped before the last page', async () => {
+    runExtraction.mockResolvedValue({ text: '[Page 1 of 900]\n\none', pages: 900, pagesRead: 40 })
+    expect(await documentFromFetch(pdf, 'markdown', LIMITS, signal)).toMatchObject({ kind: 'pdf', pages: 900, truncated: true })
+  })
+
+  it('fails with what is wrong when the file cannot be read', async () => {
+    runExtraction.mockResolvedValue({ unreadable: 'it is password-protected' })
+    await expect(documentFromFetch(pdf, 'markdown', LIMITS, signal))
+      .rejects.toMatchObject({ name: 'WebError', code: 'WEB_PDF_UNREADABLE', message: 'could not read this PDF: it is password-protected' })
+  })
+
+  it('fails with an explicit message, not an empty result, when no page yields any text', async () => {
+    runExtraction.mockResolvedValue({ text: '', pages: 12, pagesRead: 12 })
+    await expect(documentFromFetch(pdf, 'markdown', LIMITS, signal)).rejects.toMatchObject({
+      name: 'WebError',
+      code: 'WEB_PDF_NO_TEXT',
+      message: 'no text could be read from this PDF (pages read: 12 of 12): it is probably a scan, and web_fetch does not read images',
+    })
+  })
+
+  it('fails with the worker\'s own failure when it runs out of time or memory', async () => {
+    const failure = new Error('extraction exceeded its 9001 ms budget')
+    runExtraction.mockRejectedValue(failure)
+    await expect(documentFromFetch(pdf, 'markdown', LIMITS, signal)).rejects.toMatchObject({
+      name: 'WebError', code: 'WEB_PDF_UNREADABLE', message: 'could not read this PDF: extraction exceeded its 9001 ms budget', cause: failure,
+    })
+    // There is no other way to read a PDF, so nothing else is tried.
+    expect(runExtraction).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops with WEB_ABORTED when the caller aborts during the reading', async () => {
+    const controller = new AbortController()
+    const reason = new Error('cancelled')
+    runExtraction.mockImplementation(() => {
+      controller.abort(reason)
+      return Promise.reject(reason)
+    })
+    await expect(documentFromFetch(pdf, 'markdown', LIMITS, controller.signal))
+      .rejects.toMatchObject({ name: 'WebError', code: 'WEB_ABORTED', cause: reason })
   })
 })
 
