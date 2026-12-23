@@ -22,6 +22,7 @@ import { lookup as lookupCb } from 'node:dns'
 import type { LookupAddress, LookupOptions } from 'node:dns'
 import { Agent } from 'undici'
 import { classifyContentType, decoderForCharset, isBlockedAddress, isSameOrigin, parseCharset, validateFetchUrl } from './policy.ts'
+import { describeNetworkFailure } from './network-failure.ts'
 
 /** Resolved provider limits (the plugin's schemastery Config supplies defaults). */
 export interface HttpFetchLimits {
@@ -151,8 +152,8 @@ export class HttpFetchProvider implements WebFetchProvider {
       addresses = await lookup(host, { all: true })
     } catch (error: unknown) {
       /* v8 ignore next -- a lookup rejection racing an already-aborted signal; the resolve-failure path is tested. */
-      if (signal.aborted) throw translateAbortOrNetwork(error, signal)
-      throw new WebError(`could not resolve host "${host}"`, 'WEB_PROVIDER_ERROR', { cause: error })
+      if (signal.aborted) throw translateAbortOrNetwork(error, signal, url)
+      throw new WebError(`web fetch failed: ${describeNetworkFailure(error, url)}`, 'WEB_PROVIDER_ERROR', { cause: error })
     }
     for (const { address } of addresses) {
       if (isBlockedAddress(address)) {
@@ -176,7 +177,7 @@ export class HttpFetchProvider implements WebFetchProvider {
       // so the guard reads as WEB_BLOCKED_URL, not a generic network failure.
       const blocked = webErrorCause(error)
       if (blocked !== undefined) throw blocked
-      throw translateAbortOrNetwork(error, signal)
+      throw translateAbortOrNetwork(error, signal, url)
     }
   }
 
@@ -199,7 +200,7 @@ export class HttpFetchProvider implements WebFetchProvider {
       await response.body?.cancel()
       throw error
     }
-    const { bytes, truncatedByBytes } = await this.readCapped(response, signal)
+    const { bytes, truncatedByBytes } = await this.readCapped(response, finalUrl, signal)
     const decoded = decoder.decode(bytes)
     const truncatedByChars = decoded.length > this.limits.maxBodyChars
     const content = truncatedByChars ? decoded.slice(0, this.limits.maxBodyChars) : decoded
@@ -219,7 +220,7 @@ export class HttpFetchProvider implements WebFetchProvider {
    * past the cap is cut short (`truncatedByBytes`) rather than rejected, so a
    * server that under-reports still yields a bounded usable body.
    */
-  private async readCapped(response: Response, signal: AbortSignal): Promise<{ bytes: Uint8Array; truncatedByBytes: boolean }> {
+  private async readCapped(response: Response, url: URL, signal: AbortSignal): Promise<{ bytes: Uint8Array; truncatedByBytes: boolean }> {
     const declared = response.headers.get('content-length')
     if (declared !== null) {
       const length = Number(declared)
@@ -254,8 +255,7 @@ export class HttpFetchProvider implements WebFetchProvider {
         total += value.byteLength
       }
     } catch (error: unknown) {
-      /* v8 ignore next -- mid-stream read fault needs a network drop after headers; translate path covered by request-phase tests. */
-      throw translateAbortOrNetwork(error, signal)
+      throw translateAbortOrNetwork(error, signal, url)
     } finally {
       /* v8 ignore next 4 -- cancel() after a completed/broken read settles without rejecting; unobserved best-effort cleanup. */
       await reader.cancel().catch(() => {
@@ -343,11 +343,12 @@ function resolveRedirect(location: string, base: URL): URL {
  * recovering OUR reason means our timeout fired (`WEB_FETCH_TIMEOUT`); any other
  * abort — an upstream cancel, or a foreign/outer deadline's timeout under
  * nesting — is `WEB_ABORTED`; a throw with the signal NOT aborted is a
- * transport/network failure (`WEB_PROVIDER_ERROR`).
+ * transport/network failure (`WEB_PROVIDER_ERROR`) whose message names the
+ * cause (see {@link describeNetworkFailure}); `url` is the hop that failed.
  */
-function translateAbortOrNetwork(error: unknown, signal: AbortSignal): WebError {
+function translateAbortOrNetwork(error: unknown, signal: AbortSignal, url: URL): WebError {
   const timeout = timeoutOf(signal, 'WEB_FETCH_TIMEOUT')
   if (timeout !== undefined) return new WebError('web fetch timed out', 'WEB_FETCH_TIMEOUT', { cause: timeout })
   if (signal.aborted) return new WebError('web fetch aborted', 'WEB_ABORTED', { cause: error })
-  return new WebError(`web fetch failed: ${String(error)}`, 'WEB_PROVIDER_ERROR', { cause: error })
+  return new WebError(`web fetch failed: ${describeNetworkFailure(error, url)}`, 'WEB_PROVIDER_ERROR', { cause: error })
 }

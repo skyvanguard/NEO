@@ -18,10 +18,33 @@ A shipping web-tool deployment sets the provider backstop above the tool budget,
 
 - Accepts only `http:` and `https:` URLs; rejects credentials in URLs (`WEB_BLOCKED_URL`) and over-long/malformed URLs (`WEB_INVALID_URL`).
 - Enforces a max URL length, response byte cap (`WEB_FETCH_TOO_LARGE`), decoded body character cap, timeout (`WEB_FETCH_TIMEOUT`), and redirect hop cap.
+- Refuses a private, loopback, link-local, multicast or reserved target (`WEB_BLOCKED_URL`) on every hop: a literal IP is classified directly, a host name is resolved and every answer classified, and a pinned dispatcher validates the address the socket connects to, which closes the DNS-rebinding window. `allowPrivateAddresses: true` opts out.
 - Propagates the caller's abort signal (`WEB_ABORTED`) into the network request and the streaming read.
 - Follows only **same-origin** redirects; a cross-origin redirect fails with `WEB_REDIRECT_BLOCKED`, requiring a fresh tool call (the model of Claude Code's WebFetch).
 - Sends an explicit product `User-Agent`, never a browser disguise.
 - Rejects unsupported (e.g. binary) content types with `WEB_UNSUPPORTED_CONTENT_TYPE`.
+
+## Network failures
+
+A request that produces no usable response fails with `WEB_PROVIDER_ERROR` and a message that names the cause: `web fetch failed: <reason> (<CODE>)`. Node's `fetch` reports every transport failure as `TypeError: fetch failed` and keeps the diagnosis on the `cause` chain; the provider takes the first error code on that chain (an `AggregateError` of per-address failures included) and writes the reason with the host and effective port of the hop that failed. The original rejection stays on the `WebError`'s `cause`.
+
+| Code | Message after `web fetch failed: ` |
+|---|---|
+| `ENOTFOUND` | `could not resolve host "<host>" (ENOTFOUND)` |
+| `EAI_AGAIN` | `the DNS lookup for "<host>" got no answer (EAI_AGAIN)` |
+| `ECONNREFUSED` | `connection refused by <host>:<port> (ECONNREFUSED)` |
+| `ECONNRESET` | `connection reset by <host>:<port> (ECONNRESET)` |
+| `ETIMEDOUT` | `connection to <host>:<port> timed out (ETIMEDOUT)` |
+| `EHOSTUNREACH` | `no route to <host>:<port> (EHOSTUNREACH)` |
+| `ENETUNREACH` | `network unreachable on the way to <host>:<port> (ENETUNREACH)` |
+| `UND_ERR_CONNECT_TIMEOUT` | `connect to <host>:<port> timed out after <N> s (UND_ERR_CONNECT_TIMEOUT)`; the duration is the HTTP client's connect timeout, read from its message |
+| `UND_ERR_SOCKET` | `<host>:<port> closed the connection before the response was complete (UND_ERR_SOCKET)` |
+| `UND_ERR_HEADERS_TIMEOUT` | `<host>:<port> accepted the connection and sent no response headers (UND_ERR_HEADERS_TIMEOUT)` |
+| `UND_ERR_BODY_TIMEOUT` | `<host>:<port> stopped sending the response body (UND_ERR_BODY_TIMEOUT)` |
+| an X.509 verification code (`CERT_HAS_EXPIRED`, `DEPTH_ZERO_SELF_SIGNED_CERT`, `ERR_TLS_CERT_ALTNAME_INVALID`, …) | `TLS certificate problem: <the verifier's message> (<CODE>)`, for example `TLS certificate problem: certificate has expired (CERT_HAS_EXPIRED)` |
+| `ERR_SSL_<REASON>` | `TLS handshake with <host>:<port> failed: <reason> (ERR_SSL_<REASON>)` |
+
+Any other code is followed by the cause's own message. An error without a code is described by the innermost message of the chain, and `bad port` (the fetch standard's blocked-port list: 22, 25, 6000 and others are refused before any connection) is spelled out as such. Quoted text is one line of at most 300 characters. The message carries no stack and no source location: an OpenSSL error-queue entry is reduced to its reason field.
 
 ## Config
 
@@ -33,12 +56,13 @@ A shipping web-tool deployment sets the provider backstop above the tool budget,
 | `timeoutMs` | `30_000` | Fetch timeout within Node's timer range — a resource backstop for direct `ctx.web.fetch()` callers, not the model-facing tool-call budget (that is `dsh-tool-call-timeout-policy`). |
 | `maxRedirects` | `5` | Maximum same-origin redirect hops (`0` follows none). |
 | `userAgent` | `NEO/0.1` | `User-Agent` header. |
+| `allowPrivateAddresses` | `false` | Skip the private-address guard, for a deployment authorized to target internal infrastructure or a loopback test server. |
 
 The numeric limits are validated at plugin construction: every cap except `maxRedirects` must be a positive finite number, and `maxRedirects` must be a non-negative integer. An invalid value throws rather than silently constructing a provider with nonsensical limits.
 
 ## Model Experience
 
-Indirectly, through [`dsh-tool-web`](../tool-web/README.md), which places this provider's `maxBodyChars`-bounded decoded text or markdown-shaped HTML under its fetch-result wrapper and retains provider failures while redirects, headers, and transport mechanics remain hidden.
+Indirectly, through [`dsh-tool-web`](../tool-web/README.md), which places this provider's `maxBodyChars`-bounded decoded text or markdown-shaped HTML under its fetch-result wrapper and retains provider failures, including the `web fetch failed: <reason> (<CODE>)` text of a network failure, while redirects, headers, and transport mechanics remain hidden.
 
 #### KV Cache effect
 
@@ -46,6 +70,7 @@ No direct invalidation; the named consumer owns any request-prefix changes.
 
 ## Known Limitations and Deferred Work
 
-- **SSRF / private-network protection is deferred** — no blocking of private, loopback, link-local, multicast, or otherwise non-public destinations, no DNS-resolve-then-validate, no per-hop re-validation (see [the web capability seam Agent Note](../../../.agents/notes/implemented/architecture/2026-06-24-web-capability-seam.md)). Until it lands, this provider is an SSRF primitive and **must not be enabled** in a deployment that can reach sensitive internal network targets.
+- **The private-address guard covers this provider only** — every hop is refused when its literal IP, or any address its host resolves to, is private, loopback, link-local, multicast or reserved, and a pinned dispatcher validates the address the socket connects to (`allowPrivateAddresses: true` turns both off). Other ways a session reaches the network (shell commands, a `run_code` program's own `fetch`) do not pass through it, so a host-level egress filter remains the last line of defense.
+- **The blocked-port list of the fetch standard applies** — ports such as 22, 25 and 6000 are refused by the HTTP client before any connection, and the failure says so; reaching them needs another tool.
 - **Only textual content decodes** — html/xhtml and `text/*`-plus-JSON/XML families; a missing `Content-Type` or any binary type throws `WEB_UNSUPPORTED_CONTENT_TYPE`, and text-extractable PDF decoding is named deferred work.
 - **Charset comes only from the `Content-Type` header** (UTF-8 default) — an HTML `<meta charset>` declaration is ignored, and a declared-but-unrecognized charset label throws rather than falling back.

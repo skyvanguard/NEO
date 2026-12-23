@@ -107,7 +107,7 @@ Append-only; newly visible content follows the reusable request prefix and does 
 
 #### What the model sees
 
-A successful fetch is exactly `Fetched <finalUrl> (HTTP <statusCode>)`, a blank line, and the provider-owned decoded body. Truncation adds a blank line and `(Content truncated. Fetch a more specific URL or section for the full text.)`; failures become `Error: <message>`. Queries and URLs remain in call history.
+A successful fetch is exactly `Fetched <finalUrl> (HTTP <statusCode>)`, a blank line, and the provider-owned decoded body. Truncation adds a blank line and `(Content truncated. Fetch a more specific URL or section for the full text.)`; failures become `Error: <message>`. A request that got no usable response names its cause, as the [fetch provider](../web-fetch-http/README.md#network-failures) writes it: `Error: web fetch failed: connection refused by <host>:<port> (ECONNREFUSED)`, `Error: web fetch failed: TLS certificate problem: certificate has expired (CERT_HAS_EXPIRED)`. Queries and URLs remain in call history.
 
 #### Token effect
 

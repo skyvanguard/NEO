@@ -10,7 +10,7 @@ const dnsCbMock = vi.mocked(lookupCb as unknown as (host: string, opts: object, 
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn() }))
 vi.mock('node:dns', () => ({ lookup: vi.fn() }))
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { AddressInfo } from 'node:net'
+import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net'
 import { Context } from '@neo/cordis'
 import WebRuntime from '@neo/web'
 import { HttpFetchProvider, LOCAL_FETCH_PROVIDER_ID } from '@neo/web-fetch-http'
@@ -400,12 +400,79 @@ describe('HttpFetchProvider invalid URLs and abort', () => {
       .rejects.toThrow(expect.objectContaining({ code: 'WEB_FETCH_TIMEOUT' }))
   })
 
-  it('maps a connection failure to WEB_PROVIDER_ERROR', async () => {
-    // Port 1 on loopback is not listening: a real connection failure (not abort).
-    await expect(provider().fetch({ url: 'http://127.0.0.1:1/' }))
-      .rejects.toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_ERROR' }))
+})
+
+describe('HttpFetchProvider network failures name their cause', () => {
+  /** A raw TCP server whose port the test fetches as if it spoke HTTP. */
+  async function rawServer(onConnection: (socket: Socket) => void): Promise<{ url: string; close: () => Promise<void> }> {
+    const raw = createTcpServer(onConnection)
+    await new Promise<void>(resolve => raw.listen(0, '127.0.0.1', resolve))
+    const { port } = raw.address() as AddressInfo
+    return { url: `http://127.0.0.1:${port}/`, close: () => new Promise<void>(resolve => raw.close(() => { resolve() })) }
+  }
+
+  it('reports a refused connection with its code and target', async () => {
+    // A port that was listening a moment ago and is now closed: a real refusal, not an abort.
+    const closed = await rawServer(() => {})
+    await closed.close()
+    const { host } = new URL(closed.url)
+    await expect(provider().fetch({ url: closed.url })).rejects.toThrow(expect.objectContaining({
+      code: 'WEB_PROVIDER_ERROR',
+      message: `web fetch failed: connection refused by ${host} (ECONNREFUSED)`,
+    }))
   })
 
+  it('reports a connection the server closed without answering', async () => {
+    const dropping = await rawServer((socket) => { socket.destroy() })
+    const { host } = new URL(dropping.url)
+    try {
+      await expect(provider().fetch({ url: dropping.url })).rejects.toThrow(expect.objectContaining({
+        code: 'WEB_PROVIDER_ERROR',
+        message: `web fetch failed: ${host} closed the connection before the response was complete (UND_ERR_SOCKET)`,
+      }))
+    } finally {
+      await dropping.close()
+    }
+  })
+
+  it('reports a reply that is not HTTP in the parser\'s words', async () => {
+    const garbage = await rawServer((socket) => { socket.on('data', () => { socket.end('SSH-2.0-OpenSSH_9.6\r\n') }) })
+    try {
+      await expect(provider().fetch({ url: garbage.url })).rejects.toThrow(expect.objectContaining({
+        code: 'WEB_PROVIDER_ERROR',
+        message: expect.stringMatching(/^web fetch failed: Response does not match the HTTP\/1\.1 protocol/) as string,
+      }))
+    } finally {
+      await garbage.close()
+    }
+  })
+
+  it('reports a connection lost while the body was being read', async () => {
+    const half = await rawServer((socket) => {
+      socket.on('data', () => {
+        socket.write('HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 100\r\n\r\npartial')
+        setTimeout(() => { socket.destroy() }, 50)
+      })
+    })
+    const { host } = new URL(half.url)
+    try {
+      await expect(provider().fetch({ url: half.url })).rejects.toThrow(expect.objectContaining({
+        code: 'WEB_PROVIDER_ERROR',
+        message: `web fetch failed: ${host} closed the connection before the response was complete (UND_ERR_SOCKET)`,
+      }))
+    } finally {
+      await half.close()
+    }
+  })
+
+  it('keeps the rejection as the cause and leaves stack frames out of the message', async () => {
+    const rejection = new TypeError('fetch failed', { cause: Object.assign(new Error('certificate has expired'), { code: 'CERT_HAS_EXPIRED' }) })
+    vi.stubGlobal('fetch', vi.fn(async () => { throw rejection }))
+    const error = await provider().fetch({ url: 'https://expired.test/' }).catch((reason: unknown) => reason) as Error
+    expect(error.message).toBe('web fetch failed: TLS certificate problem: certificate has expired (CERT_HAS_EXPIRED)')
+    expect(error.cause).toBe(rejection)
+    expect(error.message).not.toMatch(/\n|\bat /)
+  })
 })
 
 describe('HttpFetchProvider body cancellation on error paths', () => {
@@ -489,11 +556,13 @@ describe('HttpFetchProvider SSRF address guard', () => {
     expect(result.body).toEqual({ kind: 'text', content: 'ok' })
   })
 
-  it('reports an unresolvable host as a provider error', async () => {
-    lookupMock.mockRejectedValue(new Error('ENOTFOUND'))
+  it('reports an unresolvable host as a provider error that names the host and the resolver code', async () => {
+    lookupMock.mockRejectedValue(Object.assign(new Error('getaddrinfo ENOTFOUND nope.invalid'), { code: 'ENOTFOUND' }))
     vi.stubGlobal('fetch', vi.fn())
-    await expect(guarded().fetch({ url: 'http://nope.invalid/' }))
-      .rejects.toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_ERROR' }))
+    await expect(guarded().fetch({ url: 'http://nope.invalid/' })).rejects.toThrow(expect.objectContaining({
+      code: 'WEB_PROVIDER_ERROR',
+      message: 'web fetch failed: could not resolve host "nope.invalid" (ENOTFOUND)',
+    }))
   })
 
   it('pins the connection: a host public at pre-flight but private at connect is blocked (rebinding)', async () => {
