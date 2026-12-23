@@ -350,6 +350,8 @@ describe('one read at a time', () => {
 
     const controller = new AbortController()
     const second = readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }, agentOn('vision-model'), controller.signal)
+    // The third joins the line behind the second, not beside it.
+    await inLine(subprocess, 2)
     const third = readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
     try {
       await inLine(subprocess, 3)
@@ -385,17 +387,24 @@ describe('one read at a time', () => {
   it('does not hand the line on while a program it had to stop is still alive', async () => {
     await clip()
     const { ctx, subprocess } = await setup()
+    let release = (): void => undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
     let isBroken = false
-    // One listing loses its pipe and only dies a moment after it is told to.
     subprocess.handler = (spec) => {
+      // The first read waits at its first program until the second is in line behind it.
+      if (subprocess.spawns.length === 1) return { ...defaultRun(spec), holds: gate }
       if (!isListing(spec) || isBroken) return defaultRun(spec)
+      // Then its listing loses its pipe, and only dies a moment after it is told to.
       isBroken = true
       return { ...defaultRun(spec), breaksPipe: new Error('read EPIPE'), holds: new Promise<void>(() => undefined) }
     }
-    const results = await Promise.all([
-      readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }),
-      readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }),
-    ])
+    const reads = [readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }), readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })]
+    try {
+      await inLine(subprocess, 2)
+    } finally {
+      release()
+    }
+    const results = await Promise.all(reads)
     expect(results.map(result => result.isError).sort()).toEqual([false, true])
     expect(subprocess.terminated).toBe(1)
     expect(subprocess.mostAlive).toBe(1)

@@ -159,23 +159,25 @@ export class FakeSubprocess extends SubprocessRuntime {
     const chunks = run.stdout ?? []
     const isPiped = spec.stdio.stdout === 'pipe'
     const noteDrained = (): void => { this.drained += 1 }
+    // A stopped process takes a moment to die, whoever stopped it: the caller's terminate or the cancelled call.
+    let die = (): void => undefined
+    const dead = new Promise<void>((resolve) => { die = resolve })
     const piped = async function* (): AsyncGenerator<Buffer> {
       // The pipe of a process that failed to start stays open a while longer than its outcome takes to settle.
       if (run.rejectsEarly !== undefined) await new Promise(resolve => setTimeout(resolve, 5))
       for (const chunk of chunks) yield Buffer.from(chunk)
       if (run.breaksPipe !== undefined) throw run.breaksPipe
+      // A process that is held keeps its end of the pipe open for as long as it lives.
+      if (run.holds !== undefined) await Promise.race([run.holds, dead])
       noteDrained()
     }
     const stdout = isPiped ? Readable.from(piped(), { objectMode: false }) : undefined
     const text = chunks.map(chunk => (typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))).join('')
     const reader = (value: string) => ({ readFrom: () => ({ text: value, nextOffset: Buffer.byteLength(value), lossy: false }) })
     const outcome: SubprocessOutcome = { exitCode: run.exitCode === undefined ? 0 : run.exitCode, signal: run.exitCode === null ? 'SIGKILL' : null }
-    // A stopped process takes a moment to die, whoever stopped it: the caller's terminate or the cancelled call.
-    let die = (): void => undefined
-    const dead = new Promise<void>((resolve) => { die = resolve })
     const stop = (): void => {
       if (this.closesPipeOnTerminate) stdout?.destroy(new Error('the pipe closed under a stopped process'))
-      setTimeout(die, 5)
+      setTimeout(die, 10)
     }
     spec.signal?.addEventListener('abort', stop, { once: true })
     const settle = async (): Promise<SubprocessOutcome> => {
