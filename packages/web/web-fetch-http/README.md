@@ -20,7 +20,7 @@ A shipping web-tool deployment sets the provider backstop above the tool budget,
 - Enforces a max URL length, response byte cap (`WEB_FETCH_TOO_LARGE`), decoded body character cap, timeout (`WEB_FETCH_TIMEOUT`), and redirect hop cap.
 - Refuses a private, loopback, link-local, multicast or reserved target (`WEB_BLOCKED_URL`) on every hop: a literal IP is classified directly, a host name is resolved and every answer classified, and a pinned dispatcher validates the address the socket connects to, which closes the DNS-rebinding window. `allowPrivateAddresses: true` opts out.
 - Propagates the caller's abort signal (`WEB_ABORTED`) into the network request and the streaming read.
-- Follows only **same-origin** redirects; a cross-origin redirect fails with `WEB_REDIRECT_BLOCKED`, requiring a fresh tool call (the model of Claude Code's WebFetch).
+- Follows only redirects that **stay on the same host**: the same origin, an upgrade from `http` to `https` between the default ports, and a leading `www.` label added or removed (alone or with the upgrade). Each followed hop is validated as a request URL, passes the private-address checks, and counts against `maxRedirects`. A downgrade to `http`, any other host name (another subdomain included), and any other port change fail with `WEB_REDIRECT_BLOCKED` and the message `cross-origin redirect to <origin> is not followed automatically; retry against that URL directly`, so a new origin takes a new tool call ([decision](../../../.agents/notes/implemented/architecture/2026-12-23-web-fetch-follows-same-host-redirects.md)).
 - Sends an explicit product `User-Agent`, never a browser disguise.
 - Rejects unsupported (e.g. binary) content types with `WEB_UNSUPPORTED_CONTENT_TYPE`.
 
@@ -54,7 +54,7 @@ Any other code is followed by the cause's own message. An error without a code i
 | `maxResponseBytes` | `5_000_000` | Maximum response body size in bytes. |
 | `maxBodyChars` | `100_000` | Maximum decoded body length in characters. |
 | `timeoutMs` | `30_000` | Fetch timeout within Node's timer range — a resource backstop for direct `ctx.web.fetch()` callers, not the model-facing tool-call budget (that is `dsh-tool-call-timeout-policy`). |
-| `maxRedirects` | `5` | Maximum same-origin redirect hops (`0` follows none). |
+| `maxRedirects` | `5` | Maximum same-host redirect hops (`0` follows none, the `http` to `https` upgrade included). |
 | `userAgent` | `NEO/0.1` | `User-Agent` header. |
 | `allowPrivateAddresses` | `false` | Skip the private-address guard, for a deployment authorized to target internal infrastructure or a loopback test server. |
 
@@ -71,6 +71,7 @@ No direct invalidation; the named consumer owns any request-prefix changes.
 ## Known Limitations and Deferred Work
 
 - **The private-address guard covers this provider only** — every hop is refused when its literal IP, or any address its host resolves to, is private, loopback, link-local, multicast or reserved, and a pinned dispatcher validates the address the socket connects to (`allowPrivateAddresses: true` turns both off). Other ways a session reaches the network (shell commands, a `run_code` program's own `fetch`) do not pass through it, so a host-level egress filter remains the last line of defense.
+- **A tool-call policy sees only the requested URL** — a `tools/pre-execute` listener or hook that allows `web_fetch` per URL decides on the URL the model sent. The response may come from the same host over `https`, or with or without `www.`; a policy that must tell those apart sets `maxRedirects: 0`.
 - **The blocked-port list of the fetch standard applies** — ports such as 22, 25 and 6000 are refused by the HTTP client before any connection, and the failure says so; reaching them needs another tool.
 - **Only textual content decodes** — html/xhtml and `text/*`-plus-JSON/XML families; a missing `Content-Type` or any binary type throws `WEB_UNSUPPORTED_CONTENT_TYPE`, and text-extractable PDF decoding is named deferred work.
 - **Charset comes only from the `Content-Type` header** (UTF-8 default) — an HTML `<meta charset>` declaration is ignored, and a declared-but-unrecognized charset label throws rather than falling back.

@@ -40,7 +40,7 @@ export interface Config {
   maxBodyChars?: number
   /** Default fetch timeout in milliseconds, within Node's timer range. */
   timeoutMs?: number
-  /** Maximum number of same-origin redirect hops to follow. */
+  /** Maximum number of same-host redirect hops to follow. */
   maxRedirects?: number
   /** `User-Agent` header sent on every request. */
   userAgent?: string

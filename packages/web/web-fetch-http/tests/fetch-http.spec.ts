@@ -16,7 +16,7 @@ import WebRuntime from '@neo/web'
 import { HttpFetchProvider, LOCAL_FETCH_PROVIDER_ID } from '@neo/web-fetch-http'
 import type { HttpFetchLimits } from '@neo/web-fetch-http'
 import * as fetchPlugin from '@neo/web-fetch-http'
-import { classifyContentType, decoderForCharset, isBlockedAddress, isSameOrigin, parseCharset, validateFetchUrl } from '../src/policy.ts'
+import { classifyContentType, decoderForCharset, isBlockedAddress, parseCharset, staysOnSameHost, validateFetchUrl } from '../src/policy.ts'
 
 const limits: HttpFetchLimits = {
   maxUrlLength: 2048,
@@ -71,10 +71,51 @@ describe('policy helpers', () => {
     expect(classifyContentType(null)).toBeUndefined()
   })
 
-  it('compares origins', () => {
-    expect(isSameOrigin(new URL('https://a.com/x'), new URL('https://a.com/y'))).toBe(true)
-    expect(isSameOrigin(new URL('https://a.com'), new URL('https://b.com'))).toBe(false)
-    expect(isSameOrigin(new URL('http://a.com'), new URL('https://a.com'))).toBe(false)
+  /** `staysOnSameHost` for a redirect from `current` to `target`. */
+  const follows = (current: string, target: string): boolean => staysOnSameHost(new URL(target), new URL(current))
+
+  it('follows a redirect within one origin, whatever the path', () => {
+    expect(follows('https://a.com/x', 'https://a.com/y')).toBe(true)
+    expect(follows('http://a.com:8080/x', 'http://a.com:8080/y')).toBe(true)
+  })
+
+  it('follows an upgrade from http to https between the default ports', () => {
+    expect(follows('http://a.com/x', 'https://a.com/x')).toBe(true)
+    expect(follows('http://a.com:80/x', 'https://a.com:443/y')).toBe(true)
+  })
+
+  it('follows a leading www. label being added or removed, alone or with the upgrade', () => {
+    expect(follows('https://a.com/', 'https://www.a.com/')).toBe(true)
+    expect(follows('https://www.a.com/', 'https://a.com/')).toBe(true)
+    expect(follows('http://a.com/', 'https://www.a.com/')).toBe(true)
+    expect(follows('http://www.a.com/', 'https://a.com/')).toBe(true)
+    expect(follows('https://a.com:8443/', 'https://www.a.com:8443/')).toBe(true)
+  })
+
+  it('refuses a downgrade to http', () => {
+    expect(follows('https://a.com/', 'http://a.com/')).toBe(false)
+    expect(follows('https://a.com/', 'http://www.a.com/')).toBe(false)
+  })
+
+  it('refuses any other host name', () => {
+    expect(follows('https://a.com/', 'https://b.com/')).toBe(false)
+    expect(follows('https://a.com/', 'https://m.a.com/')).toBe(false)
+    expect(follows('https://a.com/', 'https://www.www.a.com/')).toBe(false)
+    expect(follows('https://a.com/', 'https://www.b.com/')).toBe(false)
+    expect(follows('https://a.com/', 'https://a.com.evil.test/')).toBe(false)
+    expect(follows('https://a.com/', 'https://wwwa.com/')).toBe(false)
+  })
+
+  it('refuses a port change other than the upgrade between default ports', () => {
+    expect(follows('https://a.com/', 'https://a.com:8443/')).toBe(false)
+    expect(follows('http://a.com/', 'https://a.com:8443/')).toBe(false)
+    expect(follows('http://a.com:8080/', 'https://a.com/')).toBe(false)
+    expect(follows('http://a.com:8080/', 'https://a.com:8080/')).toBe(false)
+    expect(follows('https://a.com/', 'https://www.a.com:8443/')).toBe(false)
+  })
+
+  it('refuses a scheme change that is not http to https', () => {
+    expect(follows('http://a.com/', 'ftp://a.com/')).toBe(false)
   })
 
   it('parses the charset parameter', () => {
@@ -344,6 +385,70 @@ describe('HttpFetchProvider redirects', () => {
       .rejects.toThrow(expect.objectContaining({ code: 'WEB_PROVIDER_ERROR' }))
   })
 
+  describe('across http/https and www on one host', () => {
+    /** Answer each requested URL from a table; an unlisted URL fails the test. */
+    function stubSite(site: Record<string, { status: number; location?: string; body?: string }>): string[] {
+      const requested: string[] = []
+      vi.stubGlobal('fetch', vi.fn(async (input: URL) => {
+        const url = input.toString()
+        requested.push(url)
+        const entry = site[url]
+        if (entry === undefined) throw new Error(`unexpected request to ${url}`)
+        return new Response(entry.body ?? null, {
+          status: entry.status,
+          headers: entry.location === undefined ? { 'content-type': 'text/plain' } : { location: entry.location },
+        })
+      }))
+      return requested
+    }
+
+    it('follows an http to https upgrade on the same host and reports the final URL', async () => {
+      const requested = stubSite({
+        'http://example.test/page': { status: 301, location: 'https://example.test/page' },
+        'https://example.test/page': { status: 200, body: 'secure' },
+      })
+      const result = await provider().fetch({ url: 'http://example.test/page' })
+      expect(result).toMatchObject({ url: 'https://example.test/page', statusCode: 200, body: { content: 'secure' } })
+      expect(requested).toEqual(['http://example.test/page', 'https://example.test/page'])
+    })
+
+    it('follows www being added and then removed, each hop counting against the cap', async () => {
+      const site = {
+        'http://example.test/': { status: 301, location: 'https://www.example.test/' },
+        'https://www.example.test/': { status: 302, location: 'https://example.test/home' },
+        'https://example.test/home': { status: 200, body: 'home' },
+      }
+      stubSite(site)
+      await expect(provider({ maxRedirects: 2 }).fetch({ url: 'http://example.test/' }))
+        .resolves.toMatchObject({ url: 'https://example.test/home', body: { content: 'home' } })
+      const requested = stubSite(site)
+      await expect(provider({ maxRedirects: 1 }).fetch({ url: 'http://example.test/' }))
+        .rejects.toThrow(expect.objectContaining({ code: 'WEB_REDIRECT_BLOCKED', message: 'exceeded the maximum of 1 redirects' }))
+      expect(requested).toEqual(['http://example.test/', 'https://www.example.test/'])
+    })
+
+    it.each([
+      ['a downgrade to http', 'https://example.test/', 'http://example.test/', 'http://example.test'],
+      ['another host', 'https://example.test/', 'https://other.test/', 'https://other.test'],
+      ['another subdomain', 'https://example.test/', 'https://login.example.test/', 'https://login.example.test'],
+      ['another port', 'http://example.test/', 'https://example.test:8443/', 'https://example.test:8443'],
+    ])('refuses %s with the cross-origin message and never requests the target', async (_label, from, to, origin) => {
+      const requested = stubSite({ [from]: { status: 302, location: to } })
+      await expect(provider().fetch({ url: from })).rejects.toThrow(expect.objectContaining({
+        code: 'WEB_REDIRECT_BLOCKED',
+        message: `cross-origin redirect to ${origin} is not followed automatically; retry against that URL directly`,
+      }))
+      expect(requested).toEqual([from])
+    })
+
+    it('validates the upgraded target as a request URL before following it', async () => {
+      const requested = stubSite({ 'http://example.test/': { status: 301, location: 'https://user:secret@example.test/' } })
+      await expect(provider().fetch({ url: 'http://example.test/' }))
+        .rejects.toThrow(expect.objectContaining({ code: 'WEB_BLOCKED_URL' }))
+      expect(requested).toEqual(['http://example.test/'])
+    })
+  })
+
   it('follows a relative same-origin redirect', async () => {
     handler = (req, res) => {
       if (req.url === '/a') { res.writeHead(301, { location: 'b' }); res.end() }
@@ -563,6 +668,17 @@ describe('HttpFetchProvider SSRF address guard', () => {
       code: 'WEB_PROVIDER_ERROR',
       message: 'web fetch failed: could not resolve host "nope.invalid" (ENOTFOUND)',
     }))
+  })
+
+  it('runs the private-address pre-flight on every followed hop, and refuses a www host that resolves privately', async () => {
+    lookupMock.mockClear()
+    lookupMock.mockImplementation(async host => [{ address: host === 'www.example.test' ? '10.0.0.7' : '93.184.216.34', family: 4 }])
+    const fetchSpy = vi.fn(async () => new Response(null, { status: 301, headers: { location: 'https://www.example.test/' } }))
+    vi.stubGlobal('fetch', fetchSpy)
+    const error = await guarded().fetch({ url: 'http://example.test/' }).catch((reason: unknown) => reason)
+    expect(error).toMatchObject({ code: 'WEB_BLOCKED_URL', message: 'host "www.example.test" resolves to a private or reserved address (10.0.0.7)' })
+    expect(lookupMock.mock.calls.map(([host]) => host)).toEqual(['example.test', 'www.example.test'])
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
 
   it('pins the connection: a host public at pre-flight but private at connect is blocked (rebinding)', async () => {

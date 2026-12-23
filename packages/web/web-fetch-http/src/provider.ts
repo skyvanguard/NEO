@@ -1,7 +1,8 @@
 /**
- * Safe HTTP(S) retrieval for `ctx.web`: validates URLs, follows only same-origin redirects,
- * enforces time and size limits, classifies and decodes text, and leaves presentation to
- * `@neo/tool-web`. Requests carry no browser cookies or ambient credentials.
+ * Safe HTTP(S) retrieval for `ctx.web`: validates URLs, follows only redirects that stay on the
+ * same host (see staysOnSameHost), enforces time and size limits, classifies and decodes text,
+ * and leaves presentation to `@neo/tool-web`. Requests carry no browser cookies or ambient
+ * credentials.
  *
  * SSRF protection: every hop's target is checked against a deny-list of private /
  * loopback / link-local / reserved ranges (see isBlockedAddress). A literal-IP host is
@@ -21,7 +22,7 @@ import { lookup } from 'node:dns/promises'
 import { lookup as lookupCb } from 'node:dns'
 import type { LookupAddress, LookupOptions } from 'node:dns'
 import { Agent } from 'undici'
-import { classifyContentType, decoderForCharset, isBlockedAddress, isSameOrigin, parseCharset, validateFetchUrl } from './policy.ts'
+import { classifyContentType, decoderForCharset, isBlockedAddress, parseCharset, staysOnSameHost, validateFetchUrl } from './policy.ts'
 import { describeNetworkFailure } from './network-failure.ts'
 
 /** Resolved provider limits (the plugin's schemastery Config supplies defaults). */
@@ -34,7 +35,7 @@ export interface HttpFetchLimits {
   maxBodyChars: number
   /** Default fetch timeout in milliseconds. */
   timeoutMs: number
-  /** Maximum number of (same-origin) redirect hops to follow. */
+  /** Maximum number of same-host redirect hops to follow. */
   maxRedirects: number
   /** `User-Agent` header sent on every request. */
   userAgent: string
@@ -77,7 +78,10 @@ export class HttpFetchProvider implements WebFetchProvider {
     return await this.followAndRead(request.url, d.signal)
   }
 
-  /** Follow same-origin redirects up to the hop cap, then read the final response. */
+  /**
+   * Follow same-host redirects up to the hop cap, then read the final response. Every hop is
+   * validated as a request URL and passes the private-address pre-flight before it is requested.
+   */
   private async followAndRead(initialUrl: string, signal: AbortSignal): Promise<WebFetchResult> {
     let currentUrl = validateFetchUrl(initialUrl, this.limits.maxUrlLength)
     let redirectsFollowed = 0
@@ -106,7 +110,7 @@ export class HttpFetchProvider implements WebFetchProvider {
         let validatedTarget: URL
         try {
           validatedTarget = validateFetchUrl(target.toString(), this.limits.maxUrlLength)
-          if (!isSameOrigin(validatedTarget, currentUrl)) {
+          if (!staysOnSameHost(validatedTarget, currentUrl)) {
             throw new WebError(
               `cross-origin redirect to ${validatedTarget.origin} is not followed automatically; retry against that URL directly`,
               'WEB_REDIRECT_BLOCKED',

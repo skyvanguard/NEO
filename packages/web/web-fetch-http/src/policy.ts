@@ -40,17 +40,27 @@ export function validateFetchUrl(input: string, maxUrlLength: number): URL {
   return url
 }
 
+/** Drop one leading `www.` label from a host name. */
+function withoutWww(hostname: string): string {
+  return hostname.startsWith('www.') ? hostname.slice('www.'.length) : hostname
+}
+
 /**
- * Two URLs are same-origin when scheme, hostname, and port match. A redirect
- * that crosses origins is refused so each new origin requires a fresh tool call
- * (and thus a fresh provider/permission decision).
+ * Whether a redirect target is the same host as the URL that answered with it, so the provider
+ * follows it without a new request from the caller. True when the two share scheme, host name
+ * and port, or differ only in these ways: the host name gains or loses one leading `www.` label
+ * (scheme and port unchanged), and/or the scheme goes from `http` to `https` with both URLs on
+ * their scheme's default port. A downgrade to `http`, any other host name, and any other port
+ * change are a different origin, which the provider refuses.
  *
- * @param a - one of the two URLs to compare.
- * @param b - the other URL to compare.
- * @returns true when `a` and `b` share scheme, hostname, and port.
+ * @param target - the validated redirect target.
+ * @param current - the validated URL whose response carried the redirect.
+ * @returns true when the provider may follow the redirect automatically.
  */
-export function isSameOrigin(a: URL, b: URL): boolean {
-  return a.protocol === b.protocol && a.hostname === b.hostname && a.port === b.port
+export function staysOnSameHost(target: URL, current: URL): boolean {
+  if (withoutWww(target.hostname) !== withoutWww(current.hostname)) return false
+  if (target.protocol === current.protocol) return target.port === current.port
+  return current.protocol === 'http:' && target.protocol === 'https:' && current.port === '' && target.port === ''
 }
 
 /**
