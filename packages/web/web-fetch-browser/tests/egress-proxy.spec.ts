@@ -332,6 +332,27 @@ describe('a plain-HTTP request through the proxy', () => {
 
     expect(answer).not.toContain('Connection Established')
     expect(proxy.connects).toEqual([`${PUBLIC}:80`])
+    expect(proxy.events).toContainEqual({ kind: 'refused', via: 'connect', reason: 'http_request_error' })
+  })
+
+  it('closes the destination\'s side of the pending request with that connection', async () => {
+    let destination: Socket | undefined
+    const origin = await startTcp((socket) => {
+      // Reading is what lets this side see the proxy close the connection. It never answers.
+      socket.resume()
+      destination = socket
+    })
+    const proxy = await startProxy({ routes: { [`${PUBLIC}:80`]: origin, [`${PUBLIC}:443`]: origin } })
+    const socket = netConnect(proxy.port, LOCAL)
+    socket.on('error', () => { /* the proxy closed the connection */ })
+    socket.write(`GET http://${PUBLIC}/silent HTTP/1.1\r\nHost: ${PUBLIC}\r\n\r\n`)
+    await until(() => destination !== undefined)
+
+    // The client keeps its side open: only the proxy's refusal ends the connection to the destination.
+    socket.write(`CONNECT ${PUBLIC}:443 HTTP/1.1\r\nHost: ${PUBLIC}:443\r\n\r\n`)
+
+    await closed(destination as Socket)
+    expect(proxy.connects).toEqual([`${PUBLIC}:80`])
   })
 
   it('takes the next request on the same connection once the first is answered', async () => {

@@ -339,8 +339,9 @@ describe('a render that gives no page', () => {
 
     await renderer(browser, { settleMs: 9_000 }).render('https://site.test/', 5_000, idle)
 
-    // 5 s less the 0.3 s the context took and the half second kept for reading the document.
-    expect(browser.contexts[0]?.pages[0]?.idleCalls[0]?.timeout).toBeLessThanOrEqual(4_200)
+    // 5 s less the 0.3 s the context took and the half second kept for reading the document: 4.2 s,
+    // against 4.5 s were the opening not counted. The bound leaves room for a timer that fires early.
+    expect(browser.contexts[0]?.pages[0]?.idleCalls[0]?.timeout).toBeLessThanOrEqual(4_300)
   })
 
   it('fails when the page goes to another document while its HTML is read', async () => {

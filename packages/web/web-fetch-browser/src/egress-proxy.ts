@@ -381,8 +381,10 @@ export function createEgressProxy(options: EgressProxyOptions): Server {
   // closed and the process goes on serving the others.
   server.on('connect', (request, client, head) => {
     // A tunnel asked for behind a request that is still being answered would be a second
-    // destination connection on this client's, and its answer would go out ahead of the first.
+    // destination connection on this client's, and its answer would go out ahead of the first:
+    // the refusal is counted and the connection closed without one.
     if (busy.has(client as Socket)) {
+      options.onEvent({ kind: 'refused', via: 'connect', reason: 'http_request_error' })
       client.destroy()
       return
     }
