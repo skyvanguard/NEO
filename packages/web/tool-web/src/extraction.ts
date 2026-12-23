@@ -102,7 +102,8 @@ export function runWorker<Task extends ExtractionTask>(
 
     let settled = false
     const settle = (outcome: () => void): void => {
-      // The first event decides. The `exit` that follows the termination below finds this settled.
+      // The first of a reply, a limit, the caller's abort and the worker's exit decides. The `exit` that
+      // follows the termination below finds this settled.
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -130,12 +131,16 @@ export function runWorker<Task extends ExtractionTask>(
     worker.once('message', (reply: ReplyTo<Task>) => {
       settle(() => { resolve(reply) })
     })
+    // An error does not settle the run. It travels on another port than a reply and can overtake one
+    // the worker posted just before it; `exit` follows every error, and Node delivers the messages
+    // still on their way before it emits `exit`, so by then a reply that was posted has settled the run.
+    let failure: ExtractionFailure | undefined
     worker.once('error', (error: Error) => {
       const detail = error.message.slice(0, MAX_FAILURE_DETAIL_CHARS).toWellFormed()
-      settle(() => { reject(new ExtractionFailure(`extraction failed: ${detail}`, { cause: error })) })
+      failure = new ExtractionFailure(`extraction failed: ${detail}`, { cause: error })
     })
     worker.once('exit', (code) => {
-      settle(() => { reject(new ExtractionFailure(`the extraction worker exited with code ${code} before replying`)) })
+      settle(() => { reject(failure ?? new ExtractionFailure(`the extraction worker exited with code ${code} before replying`)) })
     })
   })
 }
