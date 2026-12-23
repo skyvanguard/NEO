@@ -16,7 +16,8 @@ import WebRuntime from '@neo/web'
 import { HttpFetchProvider, LOCAL_FETCH_PROVIDER_ID } from '@neo/web-fetch-http'
 import type { HttpFetchLimits } from '@neo/web-fetch-http'
 import * as fetchPlugin from '@neo/web-fetch-http'
-import { classifyContentType, decoderForCharset, isBlockedAddress, parseCharset, staysOnSameHost, validateFetchUrl } from '../src/policy.ts'
+import { isBlockedAddress } from '@neo/web-fetch-http/address'
+import { classifyContentType, decoderForCharset, parseCharset, staysOnSameHost, validateFetchUrl } from '../src/policy.ts'
 
 const limits: HttpFetchLimits = {
   maxUrlLength: 2048,

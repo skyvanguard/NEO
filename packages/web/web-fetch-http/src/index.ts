@@ -18,8 +18,12 @@ const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647
 export {
   LOCAL_FETCH_PROVIDER_ID,
   HttpFetchProvider,
+  assertPublicHost,
 } from './provider.ts'
 export type { HttpFetchLimits } from './provider.ts'
+// The URL checks every fetch provider applies before it contacts a host: a second provider reuses
+// them instead of restating them.
+export { staysOnSameHost, validateFetchUrl } from './policy.ts'
 
 /** Default `User-Agent`: an explicit product agent, never a browser disguise. */
 export const DEFAULT_USER_AGENT = 'NEO/0.1'

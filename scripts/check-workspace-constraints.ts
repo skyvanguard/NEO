@@ -144,6 +144,9 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
   // also shares its generated FFI code through a hashed runtime chunk.
   '@neo/sandbox-windows-acl': ['lib/runner.js', 'lib/types-*.js'],
   '@neo/subprocess-local': ['scripts/ensure-spawn-helper.mjs'],
+  // The address deny-list ships as its own import-free bundle: the egress proxy of
+  // web-fetch-browser embeds it without the provider and its HTTP client.
+  '@neo/web-fetch-http': ['lib/address.js'],
 }
 
 function sameStringList(actual: readonly string[] | undefined, expected: readonly string[]): boolean {

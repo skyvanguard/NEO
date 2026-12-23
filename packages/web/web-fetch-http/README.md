@@ -14,6 +14,19 @@ The provider's `timeoutMs` is a resource backstop for direct `ctx.web.fetch()` c
 
 A shipping web-tool deployment sets the provider backstop above the tool budget, so model calls normally return `TOOL_TIMEOUT`. If the outer deadline reaches the provider first, the provider reports `WEB_ABORTED` and the outer policy replaces it with `TOOL_TIMEOUT`. `WEB_FETCH_TIMEOUT` therefore identifies a direct service caller whose provider budget elapsed.
 
+## What other packages use
+
+Besides the plugin, the package exports the checks it applies, so that another fetch provider applies the same ones and not a copy that drifts:
+
+| Export | From | What it is |
+|---|---|---|
+| `validateFetchUrl(url, maxUrlLength)` | `@neo/web-fetch-http` | The request-URL check: `http:` or `https:`, no credentials, bounded length. |
+| `assertPublicHost(url, signal)` | `@neo/web-fetch-http` | The private-address pre-flight: classifies a literal address, resolves a name and classifies every answer. Throws `WEB_BLOCKED_URL`. |
+| `staysOnSameHost(target, current)` | `@neo/web-fetch-http` | The redirect rule below: whether `target` is the same host as `current`. |
+| `isBlockedAddress(ip)` | `@neo/web-fetch-http/address` | The deny-list itself: whether an IPv4 or IPv6 literal is private, loopback, link-local, shared (100.64.0.0/10), multicast or reserved. |
+
+`@neo/web-fetch-http/address` is built as a file of its own with no import (`lib/address.js`). The egress proxy of [`@neo/web-fetch-browser`](../web-fetch-browser/README.md) runs in a container where this package's HTTP client is not installed, and embeds that file.
+
 ## Transport hygiene
 
 - Accepts only `http:` and `https:` URLs; rejects credentials in URLs (`WEB_BLOCKED_URL`) and over-long/malformed URLs (`WEB_INVALID_URL`).

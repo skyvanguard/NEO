@@ -40,6 +40,7 @@
       "@neo/node-addon-landlock-run": ["./native/landlock-run/packages/entry/src/index.ts"],
       "@neo/invariants": ["./packages/runtime-diagnostics/invariants/src/index.ts"],
       "@neo/tool-call-timeout-policy": ["./packages/guard/timeout-policy/src"],
+      "@neo/web-fetch-http/address": ["./packages/web/web-fetch-http/src/address.ts"],
       "@neo/tool-call-timeout-policy/invariant": ["./packages/guard/timeout-policy/src/invariant.ts"],
       "@neo/typert-registry": ["./packages/typert/registry/src/index.ts"],
       "@neo/typert-registry/client": ["./packages/typert/registry/src/client/index.ts"],
