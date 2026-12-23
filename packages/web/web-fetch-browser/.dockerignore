@@ -1,0 +1,5 @@
+# The images are built from two things: the service bundle and the render image's dependency pin.
+*
+!lib/bin.js
+!docker/render-package.json
+!docker/render-package-lock.json

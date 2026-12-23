@@ -1,0 +1,36 @@
+# Added to compose.yml by `neo-browser.sh test`: the local web server the throwaway pair of
+# containers reads its test pages from. It sits in the pair's internal network, whose range is a
+# documentation range, so the pair's proxy treats it as a public site; it has no other network.
+services:
+  web:
+    container_name: neo-browser-test-web
+    image: neo-browser-proxy:${NEO_BROWSER_IMAGE_TAG:-local}
+    entrypoint: ["node", "/test/web-server.mjs"]
+    command: []
+    user: "65534:65534"
+    networks:
+      internal:
+        ipv4_address: "${NEO_BROWSER_TEST_WEB_IP:?start the test with neo-browser.sh}"
+    volumes:
+      - type: bind
+        source: ./test
+        target: /test
+        read_only: true
+    read_only: true
+    cap_drop: [ALL]
+    # Port 80 as a user without privileges.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 32
+    restart: "no"
+
+  proxy:
+    restart: "no"
+
+  render:
+    depends_on: [proxy, web]
+    # A browser that stops answering ends the service on purpose; the functional test checks that it comes back.
+    restart: on-failure

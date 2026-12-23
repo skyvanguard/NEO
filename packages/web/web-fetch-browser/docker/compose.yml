@@ -1,0 +1,115 @@
+# The two containers of the browser fetch provider and the two networks between them.
+#
+#   NEO (host) --unix socket--> neo-browser-render --neo-browser-internal--> neo-browser-proxy --neo-browser-egress--> public web
+#
+# Run it through ./neo-browser.sh, which supplies the variables marked required and checks the
+# isolation before it leaves the containers running. Every name starts with "neo-browser"; the
+# functional test starts a second pair from this same file under the prefix "neo-browser-test".
+name: neo-browser
+
+services:
+  proxy:
+    container_name: ${NEO_BROWSER_PREFIX:-neo-browser}-proxy
+    image: neo-browser-proxy:${NEO_BROWSER_IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: docker/proxy.Dockerfile
+    command: ["proxy"]
+    user: "65534:65534"
+    environment:
+      # Listens on its address in the browser's network only, and serves the browser container only.
+      NEO_BROWSER_PROXY_LISTEN: "${NEO_BROWSER_PROXY_IP:-172.30.251.2}:3128"
+      NEO_BROWSER_PROXY_CLIENTS: "${NEO_BROWSER_RENDER_IP:-172.30.251.3}"
+      # Every address of this host: refused as a destination even when one of them is a public address.
+      NEO_BROWSER_PROXY_DENY: "${NEO_BROWSER_PROXY_DENY:?start the containers with neo-browser.sh, which lists the addresses of this host}"
+    networks:
+      internal:
+        ipv4_address: "${NEO_BROWSER_PROXY_IP:-172.30.251.2}"
+      egress: {}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 1.0
+    pids_limit: 64
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+  render:
+    container_name: ${NEO_BROWSER_PREFIX:-neo-browser}-render
+    image: neo-browser-render:${NEO_BROWSER_IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: docker/render.Dockerfile
+    command: ["render"]
+    depends_on: [proxy]
+    # The uid that owns the socket directory on the host, so that NEO can open the socket. Never root.
+    user: "${NEO_BROWSER_UID:?start the containers with neo-browser.sh}:${NEO_BROWSER_GID:?start the containers with neo-browser.sh}"
+    environment:
+      NEO_BROWSER_SOCKET: /run/neo-browser/render.sock
+      NEO_BROWSER_PROXY_URL: "http://${NEO_BROWSER_PROXY_IP:-172.30.251.2}:3128"
+      NEO_BROWSER_MAX_RENDERS: "${NEO_BROWSER_MAX_RENDERS:-2}"
+      NEO_BROWSER_MAX_HTML_BYTES: "${NEO_BROWSER_MAX_HTML_BYTES:-5000000}"
+      HOME: /tmp/home
+    networks:
+      internal:
+        ipv4_address: "${NEO_BROWSER_RENDER_IP:-172.30.251.3}"
+    volumes:
+      # The one thing shared with the host: the directory the render socket is created in.
+      - type: bind
+        source: "${NEO_BROWSER_RUN_DIR:?start the containers with neo-browser.sh}"
+        target: /run/neo-browser
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m,mode=1777
+    shm_size: 512m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      # Playwright's profile plus one rule; it lets Chromium build its own sandbox with no capability.
+      - seccomp=${NEO_BROWSER_SECCOMP:?start the containers with neo-browser.sh}
+    mem_limit: "${NEO_BROWSER_RENDER_MEMORY:-2g}"
+    memswap_limit: "${NEO_BROWSER_RENDER_MEMORY:-2g}"
+    cpus: "${NEO_BROWSER_RENDER_CPUS:-2.0}"
+    pids_limit: 512
+    init: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "/app/service.mjs", "health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+networks:
+  # The browser's only network. Internal: no route out. Gateway mode isolated: the host has no
+  # address on its bridge, so the host is not on this network either. No IPv6.
+  internal:
+    name: ${NEO_BROWSER_PREFIX:-neo-browser}-internal
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: ${NEO_BROWSER_BRIDGE_INTERNAL:-neo-browser-int}
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+    ipam:
+      config:
+        - subnet: "${NEO_BROWSER_INTERNAL_SUBNET:-172.30.251.0/29}"
+  # The proxy's way out: an ordinary bridge, IPv4 only.
+  egress:
+    name: ${NEO_BROWSER_PREFIX:-neo-browser}-egress
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: ${NEO_BROWSER_BRIDGE_EGRESS:-neo-browser-egr}
+    ipam:
+      config:
+        - subnet: "${NEO_BROWSER_EGRESS_SUBNET:-172.30.252.0/29}"
