@@ -51,8 +51,7 @@ Any other code is followed by the cause's own message. An error without a code i
 | Key | Default | Meaning |
 |---|---|---|
 | `maxUrlLength` | `2048` | Maximum accepted request URL length. |
-| `maxResponseBytes` | `5_000_000` | Maximum response body size in bytes. |
-| `maxBodyChars` | `100_000` | Maximum decoded body length in characters. |
+| `maxResponseBytes` | `5_000_000` | Maximum response body size in bytes. A longer body is cut there and the result says `truncated`. This is the only size limit: the whole decoded text of what was downloaded is returned. |
 | `timeoutMs` | `30_000` | Fetch timeout within Node's timer range — a resource backstop for direct `ctx.web.fetch()` callers, not the model-facing tool-call budget (that is `dsh-tool-call-timeout-policy`). |
 | `maxRedirects` | `5` | Maximum same-host redirect hops (`0` follows none, the `http` to `https` upgrade included). |
 | `userAgent` | `NEO/0.1` | `User-Agent` header. |
@@ -60,9 +59,11 @@ Any other code is followed by the cause's own message. An error without a code i
 
 The numeric limits are validated at plugin construction: every cap except `maxRedirects` must be a positive finite number, and `maxRedirects` must be a non-negative integer. An invalid value throws rather than silently constructing a provider with nonsensical limits.
 
+`maxBodyChars` (default 100,000) no longer exists. It cut the decoded text before the consumer saw it, so a long article reached [`@neo/tool-web`](../tool-web/README.md) as its first 100,000 characters of HTML, most of them navigation, and the main content could not be extracted from what was left. The consumer now bounds what the model reads by returning the text in parts. A deployment that still sets the key loads as before and the value is ignored.
+
 ## Model Experience
 
-Indirectly, through [`dsh-tool-web`](../tool-web/README.md), which places this provider's `maxBodyChars`-bounded decoded text or markdown-shaped HTML under its fetch-result wrapper and retains provider failures, including the `web fetch failed: <reason> (<CODE>)` text of a network failure, while redirects, headers, and transport mechanics remain hidden.
+Indirectly, through [`@neo/tool-web`](../tool-web/README.md), which turns this provider's decoded body into the text it returns in parts (an HTML page as the markdown of its main content) and retains provider failures, including the `web fetch failed: <reason> (<CODE>)` text of a network failure, while redirects, headers, and transport mechanics remain hidden.
 
 #### KV Cache effect
 

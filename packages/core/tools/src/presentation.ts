@@ -381,9 +381,9 @@ export interface WebFetchResultView {
   /** HTTP status code of the fetched response. */
   statusCode: number
   /**
-   * True when the provider capped the decoded body, or the output cap or a
-   * pre-conversion source cut trimmed the rendered text (the effective
-   * truncation the model-facing text also reflects).
+   * True when the result holds less than the whole page: the download was cut
+   * at the provider's size cap, or the text continues in a later part (the
+   * model-facing text says which).
    */
   truncated: boolean
 }

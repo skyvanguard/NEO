@@ -7,7 +7,7 @@
  * deliberate spill notice (the full formatted result lands in the spill file).
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { AddressInfo } from 'node:net'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -37,6 +37,15 @@ let ctx: Context
 
 const BODY = 'X'.repeat(4000) // formatted result is well over the policy cap
 const MAX_INLINE_BYTES = 1000 // leaves room for a head/tail preview beside the notice
+let maxInlineBytes = MAX_INLINE_BYTES
+
+/**
+ * The threshold the shipped base bundle configures. Read from the bundle, not copied, so that
+ * changing it there re-asks the question the last describe answers.
+ */
+const DEPLOYED_INLINE_BYTES = Number(/^\s*maxInlineBytes: (\d+)$/m.exec(
+  readFileSync(new URL('../../../bundle/base/cordis.patch.yml', import.meta.url), 'utf8'),
+)?.[1])
 
 beforeEach(async () => {
   handler = (_req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end(BODY) }
@@ -49,12 +58,11 @@ beforeEach(async () => {
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(WebRuntime, { fetchProvider: WebFetchLocal.LOCAL_FETCH_PROVIDER_ID })
-  // Provider cap generous so the tool returns a large formatted result; the
-  // policy cap is what triggers the spill (the Agent Note's separation of concerns).
+  // The policy cap is what triggers the spill (the Agent Note's separation of concerns).
   // The showcase server is loopback (127.0.0.1), so opt out of the private-address guard.
-  await ctx.plugin(WebFetchLocal, { maxBodyChars: 500_000, allowPrivateAddresses: true })
+  await ctx.plugin(WebFetchLocal, { allowPrivateAddresses: true })
   await ctx.plugin(LocalSpillStore, { root: spillRoot })
-  await ctx.plugin(SpillPolicy, { maxInlineBytes: MAX_INLINE_BYTES })
+  await ctx.plugin(SpillPolicy, { maxInlineBytes })
   await ctx.plugin(ToolWeb)
 })
 
@@ -64,9 +72,9 @@ afterEach(async () => {
 })
 
 /** A web_fetch call carrying a session owner (so the policy can scope the spill). */
-function fetchCall(): Promise<{ isError: boolean; content: { type: string; text?: string }[] }> {
+function fetchCall(args: Record<string, unknown> = {}): Promise<{ isError: boolean; content: { type: string; text?: string }[] }> {
   const agent = { session: { header: { id: SessionId('web-sess') } } }
-  const exec = { callId: CallId('call-1'), name: 'web_fetch', arguments: { url: base }, agent, signal: testToolSignal } as unknown as ToolExecution
+  const exec = { callId: CallId('call-1'), name: 'web_fetch', arguments: { url: base, ...args }, agent, signal: testToolSignal } as unknown as ToolExecution
   return ctx.tools.execute(exec)
 }
 
@@ -88,11 +96,42 @@ describe('web_fetch spill showcase', () => {
     expect(match).not.toBeNull()
     const spillPath = match![1]!
     const saved = readFileSync(spillPath, 'utf8')
-    // The provider cap was generous, so the tool did not truncate: the spill file
-    // holds the full formatted result (header + the complete body), far larger
+    // The spill file holds the full formatted result (header + the complete body), far larger
     // than the model-facing preview.
     expect(saved).toContain('(HTTP 200)')
     expect(saved).toContain(BODY)
     expect(saved.length).toBeGreaterThan(text.length)
+  })
+})
+
+describe('a default web_fetch part and the deployed spill threshold', () => {
+  // A long page in each script: one, two, three and four UTF-8 bytes per character.
+  const PAGES = [['Latin', 'lorem ipsum '], ['accented', 'ñandú áéíóú '], ['CJK', '東京都の天気は晴れ'], ['emoji', '😀🎉']] as const
+
+  beforeAll(() => {
+    maxInlineBytes = DEPLOYED_INLINE_BYTES
+  })
+  afterAll(() => {
+    maxInlineBytes = MAX_INLINE_BYTES
+  })
+
+  it('reads the threshold the base bundle ships', () => {
+    expect(DEPLOYED_INLINE_BYTES).toBe(50_000)
+  })
+
+  it.each(PAGES)('stays inline for a long %s page', async (_script, unit) => {
+    const body = unit.repeat(Math.ceil(200_000 / unit.length))
+    handler = (_req, res) => { res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }); res.end(body) }
+    const out = await fetchCall()
+    const text = out.content.map(b => b.text).join('')
+    expect(text).not.toContain('Full formatted result stored at:')
+    expect(text).toContain('More follows: call web_fetch again with the same url and start=')
+    expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(DEPLOYED_INLINE_BYTES)
+  })
+
+  it('spills when the model asks for the largest part', async () => {
+    handler = (_req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('lorem ipsum '.repeat(20_000)) }
+    const text = (await fetchCall({ max_chars: 100_000 })).content.map(b => b.text).join('')
+    expect(text).toContain('Full formatted result stored at:')
   })
 })

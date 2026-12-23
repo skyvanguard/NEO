@@ -212,7 +212,7 @@ The seam request stays smaller than OpenCode's model-facing tool:
 
 - `url`: required HTTP(S) URL.
 
-The seam request deliberately does not include a per-call timeout, `format`, `prompt`, or provider-specific extraction controls. Cancellation is the direct optional execution signal, while the fetch provider owns one deployment-configured timeout backstop. `format` is a presentation decision over a fetched resource; `prompt` is a higher-level LLM summarization instruction; extraction APIs such as Firecrawl, Exa, Tavily, or Parallel may not expose a concrete HTTP response. If the product later needs provider-backed page extraction, that is a separate `web_extract` capability or a deliberate widening of this seam — extract semantics are never smuggled into `web_fetch` by making every HTTP field optional.
+The seam request deliberately does not include a per-call timeout, `format`, `prompt`, or provider-specific extraction controls. Cancellation is the direct optional execution signal, while the fetch provider owns one deployment-configured timeout backstop. `format` is a presentation decision over a fetched resource, which `dsh-tool-web` now offers the model as its own `format` argument (`markdown` or `raw`) without widening this request; `prompt` is a higher-level LLM summarization instruction; extraction APIs such as Firecrawl, Exa, Tavily, or Parallel may not expose a concrete HTTP response. If the product later needs provider-backed page extraction, that is a separate `web_extract` capability or a deliberate widening of this seam — extract semantics are never smuggled into `web_fetch` by making every HTTP field optional.
 
 HTTP status is part of the fetched resource state, not automatically a tool failure. A successful network fetch of a `404` or `500` response returns `WebFetchResult` with the status code and a bounded decoded body when the content type is supported. `WebError` is for failures to safely retrieve or represent the resource: invalid or blocked URL, redirect policy violation, timeout, abort, response too large, unsupported content type, provider failure, or network failure.
 
@@ -237,12 +237,12 @@ export type WebFetchBody =
 
 `WebFetchBody` is a closed discriminated union because body kinds require coordinated changes to the seam, provider, and tool rather than independent plugin extension. Exhaustive switches make a new kind fail compilation at every renderer until handled. Separate object arms leave room for kind-specific fields.
 
-The provider owns safe resource retrieval: URL validation, HTTP transport, redirect policy, timeout, abort propagation, byte caps, charset decoding, content-type classification, and binary rejection. `dsh-tool-web` owns presentation: HTML-to-markdown, HTML-to-text, truncation formatting for the model, and future summaries.
+The provider owns safe resource retrieval: URL validation, HTTP transport, redirect policy, timeout, abort propagation, byte caps, charset decoding, content-type classification, and binary rejection. `dsh-tool-web` owns presentation: extracting an HTML page's main content as markdown ([main-content extraction](../feature/2026-12-23-web-fetch-extracts-main-content.md), run [in a worker thread](2026-12-23-web-fetch-extraction-worker.md)), returning the text in parts ([reading pages in parts](../feature/2026-12-23-web-fetch-reads-pages-in-parts.md)), and future summaries.
 
 The fetch provider's resource controls:
 
 - Only `http:` and `https:` URLs are accepted; credentials in URLs are rejected.
-- Maximum URL length, response byte cap, decoded body character cap, timeout, and redirect hop cap are enforced.
+- Maximum URL length, response byte cap, timeout, and redirect hop cap are enforced. The decoded body character cap this list once named is gone: it cut a long page before its main content could be extracted, and the tool now bounds what the model reads by returning parts.
 - Abort signals propagate through network fetches and expensive decoding.
 - Only redirects that stay on the same host are followed automatically: the same origin, an upgrade from `http` to `https` between the default ports, and a leading `www.` label added or removed ([same-host redirects](2026-12-23-web-fetch-follows-same-host-redirects.md) records why the original same-origin-only rule was relaxed that far). Any other cross-origin redirect fails with `WEB_REDIRECT_BLOCKED`, requiring a fresh tool call and therefore a fresh provider/permission decision. (Claude Code's WebFetch uses this same model — it does not auto-follow a cross-host redirect; it returns the redirect target to the model for a fresh call.)
 - Requests carry an explicit product user agent rather than silently impersonating a browser.
@@ -327,7 +327,7 @@ Rejected for the seam. `prompt` turns fetch into LLM summarization and couples p
 
 **Fetch is a network boundary, not just a read-only tool.** `web_fetch` can reach sensitive network targets or exfiltrate data through URLs. The provider blocks private and reserved destinations on every hop by default, alongside the transport hygiene (http/https-only, credential rejection, byte/time caps, cross-origin redirect blocking); a deployment that sets `allowPrivateAddresses: true` gives that up and must not expose `web_fetch` where it can reach sensitive internal targets.
 
-**Large web content can damage context quality.** Providers enforce byte/character caps and report `truncated`; `tool-web` formats bounded model output with clear continuation or follow-up guidance.
+**Large web content can damage context quality.** The provider enforces a byte cap and reports `truncated`; `tool-web` returns the extracted text one bounded part at a time, and each part says where the next one starts.
 
 ## Deferred work
 

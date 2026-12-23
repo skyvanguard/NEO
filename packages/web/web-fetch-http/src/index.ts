@@ -36,8 +36,6 @@ export interface Config {
   maxUrlLength?: number
   /** Maximum response body size in bytes. */
   maxResponseBytes?: number
-  /** Maximum decoded body length in characters. */
-  maxBodyChars?: number
   /** Default fetch timeout in milliseconds, within Node's timer range. */
   timeoutMs?: number
   /** Maximum number of same-host redirect hops to follow. */
@@ -51,7 +49,6 @@ export interface Config {
 export const Config: z<Config> = z.object({
   maxUrlLength: z.number().default(2048),
   maxResponseBytes: z.number().default(5_000_000),
-  maxBodyChars: z.number().default(100_000),
   timeoutMs: z.number().default(30_000),
   maxRedirects: z.number().default(5),
   userAgent: z.string().default(DEFAULT_USER_AGENT),
@@ -61,7 +58,7 @@ export const Config: z<Config> = z.object({
 /** Complete config after schemastery applies every field default. */
 type ResolvedConfig = Required<Config>
 
-/** A resource limit (byte/char/length/timeout cap) must be a positive finite number. */
+/** A resource limit (byte/length/timeout cap) must be a positive finite number. */
 function assertPositiveFinite(name: string, value: number): void {
   if (!Number.isFinite(value) || value <= 0) {
     throw new Error(`web-fetch-http: ${name} must be a positive finite number`)
@@ -89,13 +86,11 @@ export function apply(ctx: Context, config: Config): void {
   const resolved = config as ResolvedConfig
   assertPositiveFinite('maxUrlLength', resolved.maxUrlLength)
   assertPositiveFinite('maxResponseBytes', resolved.maxResponseBytes)
-  assertPositiveFinite('maxBodyChars', resolved.maxBodyChars)
   assertTimeoutMs(resolved.timeoutMs)
   assertNonNegativeInteger('maxRedirects', resolved.maxRedirects)
   const limits: HttpFetchLimits = {
     maxUrlLength: resolved.maxUrlLength,
     maxResponseBytes: resolved.maxResponseBytes,
-    maxBodyChars: resolved.maxBodyChars,
     timeoutMs: resolved.timeoutMs,
     maxRedirects: resolved.maxRedirects,
     userAgent: resolved.userAgent,

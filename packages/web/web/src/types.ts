@@ -88,7 +88,7 @@ export interface WebFetchResult {
   readonly statusCode: number
   /** Decoded body, classified by content kind. */
   readonly body: WebFetchBody
-  /** True when the provider capped the decoded body. */
+  /** True when the provider cut the body at its size cap, so `body` holds only the start of the resource. */
   readonly truncated: boolean
 }
 

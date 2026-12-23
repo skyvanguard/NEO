@@ -14,8 +14,20 @@ import { applyWebFetchTool } from './fetch.ts'
 
 export { WEB_SEARCH_MAX_RESULTS, applyWebSearchTool, formatSearchOutput, parseSearchArgs, presentSearchCall, presentSearchResult, searchMetaFromValue, searchMetaFromResult } from './search.ts'
 export type { WebSearchArgs, WebSearchMeta } from './search.ts'
-export { applyWebFetchTool, formatFetchOutput, parseFetchArgs, presentFetchCall, presentFetchResult, fetchMetaFromValue, fetchMetaFromResult } from './fetch.ts'
-export type { WebFetchMeta } from './fetch.ts'
+export {
+  WEB_FETCH_DEFAULT_CHARS,
+  WEB_FETCH_MAX_CHARS,
+  applyWebFetchTool,
+  formatFetchOutput,
+  parseFetchArgs,
+  partOfDocument,
+  presentFetchCall,
+  presentFetchResult,
+  fetchMetaFromValue,
+  fetchMetaFromResult,
+} from './fetch.ts'
+export type { WebFetchArgs, WebFetchInput, WebFetchMeta, WebFetchOutput } from './fetch.ts'
+export type { WebDocument, WebDocumentKind, WebFetchFormat } from './document.ts'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'tool-web'
@@ -27,13 +39,20 @@ export const inject = ['tools', 'web', 'systemPrompt']
 export const DEFAULT_WEB_TOOL_TIMEOUT_MS = 30_000
 
 /**
- * Default cap on one `web_fetch` output and on source characters converted
- * synchronously. This leaves headroom above the local provider's default
- * 100,000-character body cap while bounding custom providers and rendered output.
+ * Default wall-clock budget (ms) for extracting one page's main content in the worker thread.
+ * A 2 MB article takes about four seconds on the reference host, so this leaves room for a page
+ * at the 5 MB download cap and for a slower machine, and with the whole-page fallback's half
+ * share on top it still fits inside the default 30-second tool-call budget.
  */
-export const DEFAULT_FETCH_MAX_OUTPUT_CHARS = 200_000
+export const DEFAULT_FETCH_EXTRACT_TIMEOUT_MS = 15_000
 
-/** Plugin config: which web tools to register, the source cap, per-tool budgets, and the fetch output cap. */
+/**
+ * Default old-generation heap limit (MiB) of the extraction worker. Extracting a 5 MB page peaks
+ * well below it; a page built to exhaust memory kills its worker, not the host.
+ */
+export const DEFAULT_FETCH_EXTRACT_MEMORY_MB = 512
+
+/** Plugin config: which web tools to register, the source cap, per-tool budgets, and the extraction worker's limits. */
 export interface Config {
   /** Register `web_search`. Defaults to true. */
   search?: boolean
@@ -45,8 +64,10 @@ export interface Config {
   fetchTimeoutMs?: number
   /** Cooperative timeout budget (ms) for `web_search`. Defaults to 30000. */
   searchTimeoutMs?: number
-  /** Cap on source characters converted and complete `web_fetch` output characters. Defaults to 200000. */
-  fetchMaxOutputChars?: number
+  /** Wall-clock budget (ms) for extracting one page in the worker thread. Defaults to 15000. */
+  fetchExtractTimeoutMs?: number
+  /** Heap limit (MiB) of the extraction worker thread. Defaults to 512. */
+  fetchExtractMemoryMb?: number
 }
 
 export const Config: z<Config> = z.object({
@@ -55,13 +76,14 @@ export const Config: z<Config> = z.object({
   searchMaxResults: z.number().default(WEB_SEARCH_MAX_RESULTS),
   fetchTimeoutMs: z.number().default(DEFAULT_WEB_TOOL_TIMEOUT_MS),
   searchTimeoutMs: z.number().default(DEFAULT_WEB_TOOL_TIMEOUT_MS),
-  fetchMaxOutputChars: z.number().default(DEFAULT_FETCH_MAX_OUTPUT_CHARS),
+  fetchExtractTimeoutMs: z.number().default(DEFAULT_FETCH_EXTRACT_TIMEOUT_MS),
+  fetchExtractMemoryMb: z.number().default(DEFAULT_FETCH_EXTRACT_MEMORY_MB),
 })
 
 /** Complete config after schemastery applies every field default. */
 type ResolvedConfig = Required<Config>
 
-/** Configured count, timeout, and character caps must be positive integers. */
+/** Configured counts, timeouts, and the heap limit must be positive integers. */
 function assertPositiveInteger(name: string, value: number): void {
   if (!Number.isInteger(value) || value < 1) {
     throw new Error(`tool-web: ${name} must be a positive integer`)
@@ -83,9 +105,12 @@ export function apply(ctx: Context, config: Config): void {
   assertPositiveInteger('searchMaxResults', resolved.searchMaxResults)
   assertPositiveInteger('fetchTimeoutMs', resolved.fetchTimeoutMs)
   assertPositiveInteger('searchTimeoutMs', resolved.searchTimeoutMs)
-  assertPositiveInteger('fetchMaxOutputChars', resolved.fetchMaxOutputChars)
+  assertPositiveInteger('fetchExtractTimeoutMs', resolved.fetchExtractTimeoutMs)
+  assertPositiveInteger('fetchExtractMemoryMb', resolved.fetchExtractMemoryMb)
   if (resolved.search) {
     applyWebSearchTool(ctx, resolved.searchMaxResults, resolved.searchTimeoutMs, resolved.fetch)
   }
-  if (resolved.fetch) applyWebFetchTool(ctx, resolved.fetchTimeoutMs, resolved.fetchMaxOutputChars)
+  if (resolved.fetch) {
+    applyWebFetchTool(ctx, resolved.fetchTimeoutMs, { timeoutMs: resolved.fetchExtractTimeoutMs, memoryMb: resolved.fetchExtractMemoryMb })
+  }
 }

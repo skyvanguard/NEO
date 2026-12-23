@@ -31,8 +31,6 @@ export interface HttpFetchLimits {
   maxUrlLength: number
   /** Maximum response body size in bytes (read is aborted past this). */
   maxResponseBytes: number
-  /** Maximum decoded body length in characters (truncated past this). */
-  maxBodyChars: number
   /** Default fetch timeout in milliseconds. */
   timeoutMs: number
   /** Maximum number of same-host redirect hops to follow. */
@@ -185,7 +183,7 @@ export class HttpFetchProvider implements WebFetchProvider {
     }
   }
 
-  /** Read, byte-cap, classify, and decode the final response body. */
+  /** Classify, byte-cap, and decode the final response body. */
   private async readBody(response: Response, finalUrl: URL, signal: AbortSignal): Promise<WebFetchResult> {
     const contentType = response.headers.get('content-type')
     const kind = classifyContentType(contentType)
@@ -205,16 +203,16 @@ export class HttpFetchProvider implements WebFetchProvider {
       throw error
     }
     const { bytes, truncatedByBytes } = await this.readCapped(response, finalUrl, signal)
-    const decoded = decoder.decode(bytes)
-    const truncatedByChars = decoded.length > this.limits.maxBodyChars
-    const content = truncatedByChars ? decoded.slice(0, this.limits.maxBodyChars) : decoded
+    // The whole decoded body is returned: the byte cap above is the size limit, and cutting the
+    // text here would hide most of a long page from the consumer that extracts its main content.
+    const content = decoder.decode(bytes)
     const body: WebFetchBody = kind === 'html' ? { kind: 'html', content } : { kind: 'text', content }
 
     return {
       url: finalUrl.toString(),
       statusCode: response.status,
       body,
-      truncated: truncatedByBytes || truncatedByChars,
+      truncated: truncatedByBytes,
     }
   }
 

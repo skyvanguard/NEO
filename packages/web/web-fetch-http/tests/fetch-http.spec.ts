@@ -21,7 +21,6 @@ import { classifyContentType, decoderForCharset, isBlockedAddress, parseCharset,
 const limits: HttpFetchLimits = {
   maxUrlLength: 2048,
   maxResponseBytes: 5_000_000,
-  maxBodyChars: 100_000,
   timeoutMs: 5_000,
   maxRedirects: 5,
   userAgent: 'test-agent/1.0',
@@ -252,11 +251,14 @@ describe('HttpFetchProvider caps', () => {
     expect(result.truncated).toBe(false)
   })
 
-  it('truncates a decoded body past the character cap', async () => {
-    handler = (_req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('abcdefghij') }
-    const result = await provider({ maxBodyChars: 3 }).fetch({ url: base })
-    expect(result.body.content).toBe('abc')
-    expect(result.truncated).toBe(true)
+  it('returns a long body whole: the byte cap is the only size limit', async () => {
+    // 300,000 characters, three times the character cap this provider used to apply before the
+    // consumer could extract a page's main content.
+    const page = `<html><body>${'<p>paragraph of text</p>'.repeat(12_500)}</body></html>`
+    handler = (_req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(page) }
+    const result = await provider().fetch({ url: base })
+    expect(result.body.content).toBe(page)
+    expect(result.truncated).toBe(false)
   })
 
   it('rejects an unsupported content type', async () => {
@@ -783,6 +785,17 @@ describe('web-fetch-http plugin registration', () => {
     await ctx.plugin(WebRuntime, { fetchProvider: LOCAL_FETCH_PROVIDER_ID })
     await expect(ctx.plugin(fetchPlugin, { maxRedirects: -1 }))
       .rejects.toThrow(/maxRedirects must be a non-negative integer/)
+  })
+
+  it('loads a config that still sets the removed maxBodyChars, and ignores it', async () => {
+    handler = (_req, res) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('abcdefghij') }
+    const ctx = new Context()
+    await ctx.plugin(WebRuntime, { fetchProvider: LOCAL_FETCH_PROVIDER_ID })
+    // A deployed cordis.yml may still carry the key; it must neither fail the load nor cut the body.
+    const legacy = { maxBodyChars: 3, allowPrivateAddresses: true } as fetchPlugin.Config
+    const fiber = await ctx.plugin(fetchPlugin, legacy)
+    await expect(ctx.web.fetch({ url: `${base}/` })).resolves.toMatchObject({ body: { kind: 'text', content: 'abcdefghij' }, truncated: false })
+    await fiber.dispose()
   })
 
   it('accepts maxRedirects: 0 (follow no redirects) as valid config', async () => {
