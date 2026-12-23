@@ -30,7 +30,7 @@ Two constraints bound the answer. No tool description, parameter, output schema 
 
 With the defaults (30 s) and a first reading of 1 to 2 seconds the provider may use 12 to 13 seconds; its own default budget is 10. With a 60-second tool call it may use over 40, and the provider's `timeoutMs` is what bounds it.
 
-**Nothing the model is told changes.** The tool's name, description, parameters and output schema are the same bytes; no prompt section is added. A result read through the fallback has the same shape, and its `Fetched <url> (HTTP <status>)` line carries the URL and status the browser ended on.
+**Nothing the model is told changes.** The tool's name, description, parameters and output schema are the same bytes; no prompt section is added. A result read through the fallback has the same shape, and its `Fetched <url> (HTTP <status>)` line carries the URL and status the browser ended on. The one generated text that does change is the runtime API catalog `cordis_inspect` serves (`packages/extensions/tool-cordis/src/api-catalog.ts`): it lists `fetchFallback` under the `web` service. That text is a tool result, returned when the model asks for that service, and is in no description or prompt.
 
 ## Measurements
 
