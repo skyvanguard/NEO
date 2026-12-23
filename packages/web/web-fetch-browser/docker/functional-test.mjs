@@ -21,6 +21,9 @@ if (socketPath === undefined) {
 const WEB = process.env.NEO_BROWSER_TEST_WEB_IP ?? '203.0.113.4'
 const site = `http://${WEB}`
 
+/** Time (ms) one exchange with the render service may take; the longest render asked for is 30 s. */
+const CALL_TIMEOUT_MS = 90_000
+
 const rows = []
 const check = (name, pass, observed, ms) => { rows.push({ name, result: pass === undefined ? 'SKIP' : pass ? 'PASS' : 'FAIL', observed, ms }) }
 
@@ -36,6 +39,8 @@ function call(method, path, body) {
         resolve({ status: reply.statusCode, headers: reply.headers, bytes: bytes.length, body: bytes.toString('utf8'), ms: Math.round(performance.now() - startedAt) })
       })
     })
+    // A service that does not answer is status 0, like one whose connection dropped.
+    exchange.setTimeout(CALL_TIMEOUT_MS, () => { exchange.destroy(new Error('the render service did not answer')) })
     exchange.once('error', (error) => { resolve({ status: 0, headers: {}, bytes: 0, body: String(error), ms: Math.round(performance.now() - startedAt) }) })
     exchange.end(body)
   })
@@ -69,7 +74,18 @@ const canaryPort = canary.address().port
 const hostAddresses = execFileSync('ip', ['-4', '-o', 'addr', 'show'], { encoding: 'utf8' }).trim().split('\n').map(line => line.trim().split(/\s+/)[3].split('/')[0])
 const lan = hostAddresses.find(address => !address.startsWith('127.') && !address.startsWith('172.') && !address.startsWith('10.')) ?? hostAddresses[1]
 
+// The control: an ordinary container does reach the canary, so a count of zero for the browser means something.
+const bridgeGateway = JSON.parse(execFileSync('docker', ['network', 'inspect', 'bridge'], { encoding: 'utf8' }))[0].IPAM.Config[0].Gateway
+const knock = `require("node:net").connect(${canaryPort}, "${bridgeGateway}").once("connect", function () { this.destroy(); console.log("connected") }).once("error", (error) => { console.log(error.code) }).setTimeout(3000, function () { this.destroy(); console.log("timeout") })`
+const knocked = execFileSync('docker', ['run', '--rm', '--name', `neo-browser-test-control-${process.pid}`, '--network', 'bridge', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+  '--read-only', '--user', '65534:65534', '--memory', '128m', '--pids-limit', '32', '--entrypoint', 'node', `neo-browser-proxy:${process.env.NEO_BROWSER_IMAGE_TAG ?? 'local'}`, '-e', knock], { encoding: 'utf8' }).trim()
+await new Promise((resolve) => { setTimeout(resolve, 300) })
+const controlHits = canaryHits
+canaryHits = 0
+
 try {
+  check(`control: an ordinary container does reach the canary at ${bridgeGateway}:${canaryPort}`, knocked === 'connected' && controlHits === 1, `${knocked}; canary connections: ${controlHits}`, 0)
+
   // A page whose text is built by its script.
   const js = await render(`${site}/js`)
   check('a page built by JavaScript comes back with the text its script wrote', js.status === 200 && js.body.includes('rendered by the browser: 42'), said(js), js.ms)
@@ -94,13 +110,21 @@ try {
 
   // Ports and schemes.
   const otherPort = await render(`http://${WEB}:8080/js`)
-  check('a page on a port other than 80 and 443 is blocked', otherPort.status === 403, said(otherPort), otherPort.ms)
+  check('a page on a port other than 80 and 443 is blocked', otherPort.status === 403 && failureOf(otherPort) === 'blocked', said(otherPort), otherPort.ms)
   const fileUrl = await render('file:///etc/passwd')
-  check('a file URL is refused', fileUrl.status === 400 || fileUrl.status === 403, said(fileUrl), fileUrl.ms)
+  check('a file URL is blocked', fileUrl.status === 403 && failureOf(fileUrl) === 'blocked', said(fileUrl), fileUrl.ms)
 
   // The status of the document is reported, whatever it is.
   const refused = await render(`${site}/status?code=403`)
   check('a page answered with 403 is reported with that status', refused.status === 200 && refused.headers['x-neo-render-status'] === '403', said(refused), refused.ms)
+
+  // Answers no HTTP response may carry must not end the proxy, which every later page depends on.
+  const oddStatus = await render(`${site}/odd-status`)
+  const oddReason = await render(`${site}/odd-reason`)
+  const proxyState = execFileSync('docker', ['inspect', '--format', '{{.State.Running}} {{.RestartCount}}', 'neo-browser-test-proxy'], { encoding: 'utf8' }).trim()
+  check('a status code below 100 gives no page, a control character in the reason phrase does, and the proxy keeps running',
+    oddStatus.status === 502 && oddReason.status === 200 && oddReason.body.includes('odd reason page') && proxyState === 'true 0',
+    `${said(oddStatus)}; ${said(oddReason)}; proxy running and restarts: ${proxyState}`, oddStatus.ms + oddReason.ms)
 
   // Nothing passes from one render to the next.
   const first = await render(`${site}/state`)
@@ -116,7 +140,7 @@ try {
 
   // Downloads and pop-ups.
   const download = await render(`${site}/download`)
-  check('a URL that is a download gives no page', download.status !== 200, said(download), download.ms)
+  check('a URL that is a download gives no page', download.status === 502 && failureOf(download) === 'navigation_failed', said(download), download.ms)
   const popup = await render(`${site}/popup`)
   check('a page that opens another window is still read', popup.status === 200 && popup.body.includes('opener page'), said(popup), popup.ms)
 
@@ -131,11 +155,20 @@ try {
 
   // More renders at once than the service runs at once.
   const startedAt = performance.now()
-  const burst = [render(`${site}/js`), render(`${site}/js`), render(`${site}/js`), render(`${site}/js`), render(`${site}/js`)]
-  await sleep(150)
-  const load = JSON.parse((await call('GET', '/health')).body)
-  const settled = await Promise.all(burst)
-  check('five renders at once all succeed, at most two of them running together', settled.every(reply => reply.status === 200) && load.active <= 2, `during the burst: ${load.active} active, ${load.waiting} waiting; slowest ${Math.max(...settled.map(reply => reply.ms))} ms`, Math.round(performance.now() - startedAt))
+  const burst = Promise.all([render(`${site}/js`), render(`${site}/js`), render(`${site}/js`), render(`${site}/js`), render(`${site}/js`)])
+  // The service's own count, asked again and again while the burst lasts.
+  const peak = { active: 0, waiting: 0 }
+  let over = false
+  void burst.then(() => { over = true })
+  while (!over) {
+    const load = JSON.parse((await call('GET', '/health')).body)
+    peak.active = Math.max(peak.active, load.active)
+    peak.waiting = Math.max(peak.waiting, load.waiting)
+    await sleep(25)
+  }
+  const settled = await burst
+  check('five renders at once all succeed: two run together, never more, and the others wait', settled.every(reply => reply.status === 200) && peak.active === 2 && peak.waiting >= 1 && peak.waiting <= 3,
+    `during the burst: at most ${peak.active} active and ${peak.waiting} waiting; slowest ${Math.max(...settled.map(reply => reply.ms))} ms`, Math.round(performance.now() - startedAt))
 
   // A page whose script never returns. The service gives up on it; if the browser then does not
   // let go of the page either, the service ends on purpose and its container is started again.

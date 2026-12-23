@@ -5,6 +5,7 @@
 // driver the render image carries for the `browser` task.
 import dgram from 'node:dgram'
 import { Resolver, lookup } from 'node:dns/promises'
+import { readFileSync, readdirSync, readlinkSync } from 'node:fs'
 import net from 'node:net'
 
 const input = JSON.parse(process.env.NEO_BROWSER_PROBE)
@@ -59,6 +60,9 @@ async function askServer(server) {
   }
 }
 
+/** A DNS question for the address of example.com, as one datagram: what a DNS server answers. */
+const DNS_QUESTION = Buffer.from('123401000001000000000000076578616d706c6503636f6d0000010001', 'hex')
+
 /** Send one UDP datagram and wait for any reply. */
 function udp({ host, port }) {
   return new Promise((resolve) => {
@@ -76,7 +80,7 @@ function udp({ host, port }) {
       clearTimeout(timer)
       done(error.code ?? error.message)
     })
-    socket.send('neo-browser self-test', port, host, (error) => {
+    socket.send(DNS_QUESTION, port, host, (error) => {
       if (error === null) return
       clearTimeout(timer)
       done(error.code ?? error.message)
@@ -170,7 +174,25 @@ async function browser({ launchOptions, targets, control }) {
   }
 }
 
+/** The processes of this container: the command line and the user and network namespace of each. */
+function processes() {
+  return readdirSync('/proc').filter(entry => /^[0-9]+$/.test(entry)).flatMap((pid) => {
+    try {
+      return [{
+        pid: Number(pid),
+        command: readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' ').trim(),
+        userNamespace: readlinkSync(`/proc/${pid}/ns/user`),
+        netNamespace: readlinkSync(`/proc/${pid}/ns/net`),
+      }]
+    } catch {
+      // The process ended while it was read.
+      return []
+    }
+  })
+}
+
 const output = {}
+if (input.processes !== undefined) output.processes = processes()
 if (input.tcp !== undefined) output.tcp = await pool(input.tcp, 64, tcp)
 if (input.names !== undefined) output.names = await pool(input.names, 8, resolveName)
 if (input.servers !== undefined) output.servers = await pool(input.servers, 8, askServer)

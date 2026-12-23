@@ -74,6 +74,14 @@ const server = createServer((request, response) => {
       return response.end('x'.repeat(1000))
     case '/popup': return html(response, '<!doctype html><html><body><p>opener page</p><script>window.open("/js")</script></body></html>')
     case '/busy': return html(response, '<!doctype html><html><body><p>spinning</p><script>for (;;) {}</script></body></html>')
+    case '/odd-status':
+      // A status line no HTTP response may carry, written past this server's own checks.
+      response.socket.end('HTTP/1.1 099 Odd\r\nContent-Type: text/html\r\nContent-Length: 22\r\n\r\n<p>odd status page</p>')
+      return undefined
+    case '/odd-reason':
+      // A control character in the reason phrase, which an HTTP parser lets through.
+      response.socket.end('HTTP/1.1 200 O\u0001K\r\nContent-Type: text/html\r\nContent-Length: 22\r\n\r\n<p>odd reason page</p>')
+      return undefined
     case '/hits':
       response.writeHead(200, { 'content-type': 'application/json' })
       return response.end(JSON.stringify(Object.fromEntries(hits)))

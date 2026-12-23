@@ -60,7 +60,16 @@ configure() {
     NEO_BROWSER_RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/neo-browser-test-run.XXXXXX")
     compose=(docker compose --project-name neo-browser-test --file "$here/compose.yml" --file "$here/compose.test.yml")
   fi
+  # The directory is mounted into the browser's container: it holds the socket and nothing else.
+  case "$NEO_BROWSER_RUN_DIR" in
+    /*) ;;
+    *) die "NEO_BROWSER_RUN_DIR must be an absolute path" ;;
+  esac
   mkdir -p "$NEO_BROWSER_RUN_DIR"
+  [ ! -L "$NEO_BROWSER_RUN_DIR" ] || die "NEO_BROWSER_RUN_DIR must be a directory, not a link to one"
+  if [ -n "$(find "$NEO_BROWSER_RUN_DIR/" -mindepth 1 ! -name render.sock -print -quit)" ]; then
+    die "$NEO_BROWSER_RUN_DIR holds other files; give the socket a directory of its own"
+  fi
   chmod 700 "$NEO_BROWSER_RUN_DIR"
 }
 
@@ -86,16 +95,26 @@ case "$command" in
     ;;
   up)
     configure live
-    "${compose[@]}" up --detach --no-build
-    if ! wait_ready neo-browser-render; then
-      "${compose[@]}" down
-      die "the render service did not start; the containers were removed"
-    fi
-    if ! node "$here/selftest.mjs"; then
-      "${compose[@]}" down
+    # Until the self-test has passed, every way out of this script removes the containers and the
+    # socket: a start that failed, a self-test that failed, an interrupt, a closed terminal.
+    verified=no
+    withdraw() {
+      [ "$verified" = no ] || return 0
+      # A second interrupt must not stop the removal half way.
+      trap '' INT TERM HUP
       rm -f "$NEO_BROWSER_RUN_DIR/render.sock"
-      die "the isolation self-test failed; the containers were removed, so the provider stays unavailable"
-    fi
+      if "${compose[@]}" down > /dev/null 2>&1; then
+        echo "neo-browser: not verified; the containers were removed, so the provider stays unavailable" >&2
+      else
+        echo "neo-browser: not verified, and the containers could NOT be removed: run \`$0 down\` before anything uses them" >&2
+      fi
+    }
+    trap withdraw EXIT
+    trap 'exit 130' INT TERM HUP
+    "${compose[@]}" up --detach --no-build
+    wait_ready neo-browser-render || die "the render service did not start"
+    node "$here/selftest.mjs" || die "the isolation self-test failed"
+    verified=yes
     echo "neo-browser: running; the render socket is $NEO_BROWSER_RUN_DIR/render.sock"
     ;;
   down)

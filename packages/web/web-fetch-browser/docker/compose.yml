@@ -22,6 +22,16 @@ services:
       NEO_BROWSER_PROXY_CLIENTS: "${NEO_BROWSER_RENDER_IP:-172.30.251.3}"
       # Every address of this host: refused as a destination even when one of them is a public address.
       NEO_BROWSER_PROXY_DENY: "${NEO_BROWSER_PROXY_DENY:?start the containers with neo-browser.sh, which lists the addresses of this host}"
+      # The proxy's bounds: unset or empty means the default of src/service-config.ts. The ports are
+      # not passed on: this deployment serves 80 and 443, which the self-test holds it to.
+      NEO_BROWSER_PROXY_MAX_CONNECTIONS: "${NEO_BROWSER_PROXY_MAX_CONNECTIONS:-}"
+      NEO_BROWSER_PROXY_MAX_HEADER_BYTES: "${NEO_BROWSER_PROXY_MAX_HEADER_BYTES:-}"
+      NEO_BROWSER_PROXY_HEADER_TIMEOUT_MS: "${NEO_BROWSER_PROXY_HEADER_TIMEOUT_MS:-}"
+      NEO_BROWSER_PROXY_CONNECT_TIMEOUT_MS: "${NEO_BROWSER_PROXY_CONNECT_TIMEOUT_MS:-}"
+      NEO_BROWSER_PROXY_IDLE_TIMEOUT_MS: "${NEO_BROWSER_PROXY_IDLE_TIMEOUT_MS:-}"
+      NEO_BROWSER_PROXY_MAX_CONNECTION_MS: "${NEO_BROWSER_PROXY_MAX_CONNECTION_MS:-}"
+      NEO_BROWSER_PROXY_MAX_CONNECTION_BYTES: "${NEO_BROWSER_PROXY_MAX_CONNECTION_BYTES:-}"
+      NEO_BROWSER_PROXY_DNS_TIMEOUT_MS: "${NEO_BROWSER_PROXY_DNS_TIMEOUT_MS:-}"
     networks:
       internal:
         ipv4_address: "${NEO_BROWSER_PROXY_IP:-172.30.251.2}"
@@ -54,6 +64,11 @@ services:
       NEO_BROWSER_PROXY_URL: "http://${NEO_BROWSER_PROXY_IP:-172.30.251.2}:3128"
       NEO_BROWSER_MAX_RENDERS: "${NEO_BROWSER_MAX_RENDERS:-2}"
       NEO_BROWSER_MAX_HTML_BYTES: "${NEO_BROWSER_MAX_HTML_BYTES:-5000000}"
+      # Unset or empty means the default of src/service-config.ts.
+      NEO_BROWSER_MAX_WAITING: "${NEO_BROWSER_MAX_WAITING:-}"
+      NEO_BROWSER_MAX_RENDER_MS: "${NEO_BROWSER_MAX_RENDER_MS:-}"
+      NEO_BROWSER_SETTLE_MS: "${NEO_BROWSER_SETTLE_MS:-}"
+      NEO_BROWSER_CLOSE_GRACE_MS: "${NEO_BROWSER_CLOSE_GRACE_MS:-}"
       HOME: /tmp/home
     networks:
       internal:
