@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { describe, expect, it, vi } from 'vitest'
-import { ExtractionFailure, memoryOutsideHeap, runExtraction, runWorker } from '../src/extraction.ts'
+import { ConcurrencyLimit, ExtractionFailure, extractionTurns, memoryOutsideHeap, runExtraction, runWorker } from '../src/extraction.ts'
 import type { ExtractionLimits } from '../src/extraction.ts'
 import type { PageTask } from '../src/protocol.ts'
 import { buildPdf } from './pdf-fixture.ts'
@@ -125,6 +125,118 @@ describe('cancellation', () => {
   })
 })
 
+/** A piece of work the test settles by hand. */
+interface HeldWork {
+  readonly start: () => Promise<string>
+  readonly started: () => boolean
+  readonly end: (value: string) => void
+  readonly fail: (reason: Error) => void
+}
+
+function heldWork(): HeldWork {
+  const { promise, resolve, reject } = Promise.withResolvers<string>()
+  let hasStarted = false
+  return {
+    start: () => {
+      hasStarted = true
+      return promise
+    },
+    started: () => hasStarted,
+    end: resolve,
+    fail: reject,
+  }
+}
+
+describe('the limit on work that runs at once', () => {
+  it('starts as much work as it has turns, and the next in line each time one ends', async () => {
+    const limit = new ConcurrencyLimit(2)
+    const [first, second, third, fourth] = [heldWork(), heldWork(), heldWork(), heldWork()]
+    const runs = [first, second, third, fourth].map(work => limit.run(live(), work.start))
+    expect([first, second, third, fourth].map(work => work.started())).toEqual([true, true, false, false])
+
+    second.end('second')
+    await expect(runs[1]).resolves.toBe('second')
+    expect([third.started(), fourth.started()]).toEqual([true, false])
+
+    first.end('first')
+    await expect(runs[0]).resolves.toBe('first')
+    expect(fourth.started()).toBe(true)
+
+    third.end('third')
+    fourth.end('fourth')
+    await expect(Promise.all(runs)).resolves.toEqual(['first', 'second', 'third', 'fourth'])
+  })
+
+  it('passes the turn on when the work fails', async () => {
+    const limit = new ConcurrencyLimit(1)
+    const [failing, next] = [heldWork(), heldWork()]
+    const failed = limit.run(live(), failing.start)
+    const after = limit.run(live(), next.start)
+    failing.fail(new Error('the worker died'))
+    await expect(failed).rejects.toThrow('the worker died')
+    expect(next.started()).toBe(true)
+    next.end('next')
+    await expect(after).resolves.toBe('next')
+  })
+
+  it('lets a caller that aborts while waiting leave the line: its work never starts and the one behind it gets the turn', async () => {
+    const limit = new ConcurrencyLimit(1)
+    const [running, abandoned, behind] = [heldWork(), heldWork(), heldWork()]
+    const controller = new AbortController()
+    const reason = new Error('the call timed out while it waited')
+    const first = limit.run(live(), running.start)
+    const second = limit.run(controller.signal, abandoned.start)
+    const third = limit.run(live(), behind.start)
+    controller.abort(reason)
+    await expect(second).rejects.toBe(reason)
+
+    running.end('done')
+    await expect(first).resolves.toBe('done')
+    expect(abandoned.started()).toBe(false)
+    expect(behind.started()).toBe(true)
+    behind.end('behind')
+    await expect(third).resolves.toBe('behind')
+  })
+
+  it('starts nothing for a caller that has already aborted, and spends no turn on it', async () => {
+    const limit = new ConcurrencyLimit(1)
+    const [refused, next] = [heldWork(), heldWork()]
+    const reason = new Error('aborted before asking')
+    await expect(limit.run(AbortSignal.abort(reason), refused.start)).rejects.toBe(reason)
+    expect(refused.started()).toBe(false)
+    const run = limit.run(live(), next.start)
+    expect(next.started()).toBe(true)
+    next.end('next')
+    await expect(run).resolves.toBe('next')
+  })
+
+  it('makes an extraction wait for one of the process\'s turns, in line with the others', async () => {
+    // Every turn is taken. The extraction queues, and a piece of work queued after it stays behind it:
+    // were the extraction not in the line, the first turn freed would start that work instead.
+    const holders = [heldWork(), heldWork(), heldWork(), heldWork()]
+    const held = holders.map(work => extractionTurns.run(live(), work.start))
+    expect(holders.every(work => work.started())).toBe(true)
+    const extraction = runExtraction(TASK, LIMITS, live())
+    const behind = heldWork()
+    const last = extractionTurns.run(live(), behind.start)
+
+    holders[0]?.end('freed')
+    await expect(held[0]).resolves.toBe('freed')
+    expect(behind.started()).toBe(false)
+    await expect(extraction).resolves.toEqual({ markdown: 'x' })
+    expect(behind.started()).toBe(true)
+
+    behind.end('last')
+    for (const work of holders.slice(1)) work.end('freed')
+    await expect(Promise.all([...held, last])).resolves.toHaveLength(5)
+  })
+
+  it('reads more pages at once than there are turns, each to its own reply', async () => {
+    const replies = await Promise.all(Array.from({ length: 6 }, (_, index) => runExtraction({ kind: 'page', html: `<p>page ${index}</p>` }, LIMITS, live())))
+    expect(replies.map(reply => reply.markdown)).toEqual(['page 0', 'page 1', 'page 2', 'page 3', 'page 4', 'page 5'])
+  })
+})
+
 describe('a reply settles the run', () => {
   it('keeps the reply when the worker fails afterwards', async () => {
     await expect(runWorker(fixture('reply-then-throw'), TASK, LIMITS, live())).resolves.toEqual({ markdown: 'replied first' })
@@ -136,8 +248,11 @@ describe('a reply settles the run', () => {
 
   it('stops listening to the caller once it has settled', async () => {
     const controller = new AbortController()
+    const add = vi.spyOn(controller.signal, 'addEventListener')
+    const remove = vi.spyOn(controller.signal, 'removeEventListener')
     await runWorker(fixture('noisy'), TASK, LIMITS, controller.signal)
-    // Aborting after the fact must find no listener left to reject a settled run.
-    expect(() => { controller.abort(new Error('late')) }).not.toThrow()
+    // The listener it added is the one it removed: a signal that outlives many runs keeps none of them.
+    expect(add).toHaveBeenCalledTimes(1)
+    expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0]?.[1])
   })
 })

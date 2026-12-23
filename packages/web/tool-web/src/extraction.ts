@@ -2,7 +2,8 @@
  * Host side of extraction: runs one {@link ExtractionTask} in a worker thread under a time budget
  * and a memory limit, and kills the thread when either is exceeded or the caller aborts. Extraction
  * is CPU-bound for seconds on a large page or a long PDF (a 2 MB article takes about four), so it
- * never runs on the thread that serves every other session.
+ * never runs on the thread that serves every other session. A fixed number of workers run at once
+ * in the process; further extractions wait their turn.
  * @module @neo/tool-web/extraction
  */
 
@@ -136,11 +137,82 @@ export function runWorker<Task extends ExtractionTask>(
 }
 
 /**
- * Run one extraction task in the package's own worker (see worker.ts).
+ * A fixed number of turns, taken in order of arrival: work beyond that number waits until a
+ * running piece settles and passes its turn on.
+ */
+export class ConcurrencyLimit {
+  private free: number
+  private readonly waiting: (() => void)[] = []
+
+  /** @param turns - how many pieces of work may run at once. */
+  constructor(turns: number) {
+    this.free = turns
+  }
+
+  /**
+   * Run `work` once a turn is free.
+   *
+   * @param signal - the caller's cancellation; aborting it while waiting gives up the place in line.
+   * @param work - started only when its turn comes.
+   * @returns what `work` resolves to.
+   * @throws what `work` rejects with; the signal's reason when the caller aborts before its turn,
+   *   in which case `work` never starts.
+   */
+  async run<Result>(signal: AbortSignal, work: () => Promise<Result>): Promise<Result> {
+    signal.throwIfAborted()
+    if (this.free > 0) this.free -= 1
+    else await this.turn(signal)
+    try {
+      return await work()
+    } finally {
+      this.pass()
+    }
+  }
+
+  /** Wait in line: resolves when a settled run passes its turn here, rejects when the caller aborts first. */
+  private turn(signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const take = (): void => {
+        signal.removeEventListener('abort', leave)
+        resolve()
+      }
+      const leave = (): void => {
+        this.waiting.splice(this.waiting.indexOf(take), 1)
+        reject(signal.reason as Error)
+      }
+      signal.addEventListener('abort', leave, { once: true })
+      this.waiting.push(take)
+    })
+  }
+
+  /** Give the turn to whoever has waited longest. It is never free in between, so a newcomer cannot take it first. */
+  private pass(): void {
+    const next = this.waiting.shift()
+    if (next === undefined) this.free += 1
+    else next()
+  }
+}
+
+/**
+ * How many extraction workers run at once in this process, across every session and every
+ * parallel call. The limits of one worker bound one worker: each may hold its memory limit on the
+ * heap and again outside it, and ten documents built to exhaust memory, fetched in one batch,
+ * held 5.5 GB between them before each was killed. Four is enough to read a batch of ordinary
+ * pages side by side.
+ */
+const MAX_CONCURRENT_EXTRACTIONS = 4
+
+/** The turns every extraction in this process shares. */
+export const extractionTurns = new ConcurrencyLimit(MAX_CONCURRENT_EXTRACTIONS)
+
+/**
+ * Run one extraction task in the package's own worker (see worker.ts), once one of the process's
+ * {@link extractionTurns} is free. The time budget starts with the worker, not with the wait: what
+ * bounds the wait is the caller's signal.
  *
  * @param task - what to extract.
  * @param limits - the time budget and memory limit.
- * @param signal - the caller's cancellation.
+ * @param signal - the caller's cancellation, while waiting and while the worker runs.
  * @returns the worker's reply.
  * @throws as {@link runWorker}.
  */
@@ -149,5 +221,5 @@ export function runExtraction<Task extends ExtractionTask>(
   limits: ExtractionLimits,
   signal: AbortSignal,
 ): Promise<ReplyTo<Task>> {
-  return runWorker(WORKER_PATH, task, limits, signal)
+  return extractionTurns.run(signal, () => runWorker(WORKER_PATH, task, limits, signal))
 }

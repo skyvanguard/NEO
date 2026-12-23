@@ -33,7 +33,7 @@ With the watch, the same two files are ended after 3.7 seconds with the process 
 
 - A document that makes the parser allocate without bound outside the heap is ended within about one polling interval of passing the limit, for HTML and PDF alike.
 - The bound is not exact. Between two readings a buffer can double once more, so the process can briefly hold more than the limit: about 740 MB was measured at a 512 MiB limit, the host's own baseline of about 135 MB included.
-- The limit is per worker. Several fetches at once each have their own.
+- The limit is per worker, and each of several fetches at once has its own. [Four workers run at once](2026-12-23-extraction-workers-run-four-at-a-time.md), which is what bounds their sum.
 - Every extraction now asks its worker for heap statistics ten times a second: one interrupt and one read of V8's counters each time.
 - `worker.getHeapStatistics()` exists from Node 22.16; the repository requires 22.19 or later.
 - The worker is still a resource boundary and not a sandbox, as before.
