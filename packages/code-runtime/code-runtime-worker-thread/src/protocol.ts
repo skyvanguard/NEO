@@ -11,6 +11,12 @@ import type { WorkerJsonWire } from './worker-json.ts'
 export interface WorkerBootData {
   /** The type-stripped (plain JS) program body. */
   code: string
+  /**
+   * The program as the model wrote it. The type-strip keeps every line and
+   * column where it was, so a position V8 reports in `code` is the same
+   * position here; a runtime failure shows its line from this text.
+   */
+  program: string
   /** Binding namespaces to materialize; functions themselves stay host-side. */
   namespaces: {
     global: string

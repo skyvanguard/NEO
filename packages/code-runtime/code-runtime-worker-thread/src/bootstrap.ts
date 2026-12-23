@@ -8,11 +8,43 @@
 import { inspect } from 'node:util'
 import type { DoneMessage, ReplyMessage, WorkerBootData, WorkerToHost } from './protocol.ts'
 import { jsonStringBytesUpTo, jsonValueBytesUpTo, truncateJsonStringBytes } from './output-json.ts'
+import { PROBE_BODY, describeRuntimeFailure, measureProgramFrames } from './runtime-failure.ts'
+import type { ProgramFrames } from './runtime-failure.ts'
 import { decodeWorkerJson, encodeWorkerJson, snapshotCodeJsonValue } from './worker-json.ts'
+
+type IntrinsicCallable = (this: unknown, ...args: unknown[]) => unknown
 
 const CapturedError = Error
 const capturedObjectCreate = Object.create
 const capturedObjectDefineProperty = Object.defineProperty
+const capturedReflectApply = Reflect.apply as (
+  target: IntrinsicCallable,
+  thisArgument: unknown,
+  argumentsList: readonly unknown[],
+) => unknown
+const capturedWeakMapGet = Reflect.get(WeakMap.prototype, 'get') as IntrinsicCallable
+const capturedWeakMapSet = Reflect.get(WeakMap.prototype, 'set') as IntrinsicCallable
+
+/**
+ * One binding call, kept for the rejection that may answer it. The host's
+ * failure reply arrives in the port's message handler, so the rejection built
+ * there has a stack without a single frame of the program; only the call
+ * itself knows where the program made it.
+ */
+interface BindingCall {
+  /** The call as the program writes it: `<global>.<member>`. */
+  name: string
+  /** An error created inside the call and never thrown, kept for its stack, which V8 formats only if it is read. */
+  site: Error
+}
+
+/**
+ * The call each binding rejection answers. Held outside the rejection so the
+ * program sees the same error as before, and through captured methods because
+ * a rejection is recorded after the program has had its turn with the
+ * built-ins.
+ */
+const bindingCalls = new WeakMap<Error, BindingCall>()
 
 /** Define one public binding-error field without consulting mutable globals or descriptor prototypes. */
 function defineBindingErrorField(error: Error, key: string, value: string): void {
@@ -205,18 +237,59 @@ function prepareFailure(
   return { error: { kind, message } }
 }
 
+/** What a thrown error is located with: the program's text and how V8 writes the program's frames. */
+export interface ProgramSource {
+  /** The program as the model wrote it, whose lines a failure shows. */
+  readonly program: string
+  /** How V8 marks and numbers a frame of the compiled program, as measured before the program ran. */
+  readonly frames: ProgramFrames
+}
+
+/** Read what a thrown error says about itself and describe it against the program. */
+function describeThrown(error: unknown, stack: string, source: ProgramSource): string | undefined {
+  // Only an error was reported by its stack: any other thrown value was rendered as text, which is not V8's to read frames from.
+  if (!(error instanceof CapturedError)) return undefined
+  const call = capturedReflectApply(capturedWeakMapGet, bindingCalls, [error]) as BindingCall | undefined
+  const failure = { stack, message: error.message as unknown, call: call && { name: call.name, stack: call.site.stack } }
+  return describeRuntimeFailure(failure, source.program, source.frames)
+}
+
+/**
+ * The failure message with the place in the program added to it, or the
+ * message as it is when the thrown value supports no place. Best effort by
+ * construction: this runs after the program, which may have replaced any
+ * built-in the description is made with and owns every property read from the
+ * thrown value, so a description that throws, or that is not text, is dropped.
+ */
+function locatedMessage(error: unknown, message: string, source: ProgramSource): string {
+  let description: unknown
+  try {
+    description = describeThrown(error, message, source)
+  } catch {
+    return message
+  }
+  return typeof description === 'string' ? description : message
+}
+
 /**
  * Prepare a thrown program value without sending an unbounded stack or
- * string across the worker port.
+ * string across the worker port. With a `source`, an error whose stack has a
+ * frame inside the program is reported by its own text, the program line of
+ * that frame and the frames inside the program, in place of V8's stack. That
+ * message passes the same measurement as the stack would, and where it does
+ * not fit the stack is measured in its place, so locating a failure never
+ * turns one that fitted into an overflow.
  * @param error - the value thrown by the program.
  * @param remainingOutputBytes - exact bytes left after captured logs.
  * @param maxOutputBytes - the configured cap named in an overflow diagnostic.
+ * @param source - the program and its frame measurement; omitted, the message is V8's stack as it is.
  * @returns a bounded exception or fixed output-limit fragment.
  */
 export function prepareException(
   error: unknown,
   remainingOutputBytes: number,
   maxOutputBytes: number = remainingOutputBytes,
+  source?: ProgramSource,
 ): Omit<DoneMessage, 'type'> {
   let message: string
   try {
@@ -225,7 +298,10 @@ export function prepareException(
   } catch {
     message = 'program threw an unrenderable value'
   }
-  return prepareFailure('exception', message, remainingOutputBytes, maxOutputBytes)
+  const located = source === undefined ? message : locatedMessage(error, message, source)
+  // The place is an addition, never a cost: where the located message does not fit, V8's stack is measured as before.
+  const reported = located !== message && jsonStringBytesUpTo(located, remainingOutputBytes) === undefined ? message : located
+  return prepareFailure('exception', reported, remainingOutputBytes, maxOutputBytes)
 }
 
 /**
@@ -276,9 +352,11 @@ function makeBindingErrorClass(
   }
 }
 
-/** Create the namespace-specific rejection for one failed binding call. */
-function bindingFailure(errorClass: BindingErrorConstructor | undefined, memberName: string, message: string): Error {
-  return errorClass ? new errorClass(memberName, message) : new CapturedError(message)
+/** Create the namespace-specific rejection for one failed binding call and record the call it answers. */
+function bindingFailure(errorClass: BindingErrorConstructor | undefined, memberName: string, message: string, call: BindingCall): Error {
+  const failure = errorClass ? new errorClass(memberName, message) : new CapturedError(message)
+  capturedReflectApply(capturedWeakMapSet, bindingCalls, [failure, call])
+  return failure
 }
 
 /**
@@ -379,6 +457,8 @@ export function makeNamespaces(
       Object.defineProperty(namespace, name, {
         enumerable: true,
         value: (args?: unknown): Promise<unknown> => {
+          // Captured here, while the program's frames are on the stack, for a rejection built after they are gone.
+          const call: BindingCall = { name: `${global}.${name}`, site: new CapturedError() }
           // A zero-argument call (`tools.foo()`) arrives as undefined. Treat it
           // as an empty argument object so parameterless tools work, and a tool
           // with required parameters called without them rejects with the
@@ -391,14 +471,14 @@ export function makeNamespaces(
             detached = undefined
           }
           if (detached === undefined) {
-            return Promise.reject(bindingFailure(errorClass, name, `binding arguments must be lossless JSON${undefinedArgsHint(args)}`))
+            return Promise.reject(bindingFailure(errorClass, name, `binding arguments must be lossless JSON${undefinedArgsHint(args)}`, call))
           }
           return new Promise((resolve, reject) => {
             const id = nextId.value++
             pending.set(id, {
               resolve,
               reject: (error) => {
-                reject(bindingFailure(errorClass, name, error.message))
+                reject(bindingFailure(errorClass, name, error.message, call))
               },
             })
             try {
@@ -406,7 +486,7 @@ export function makeNamespaces(
             } catch (error: unknown) {
               pending.delete(id)
               const message = `binding arguments must be structured-cloneable: ${error instanceof CapturedError ? error.message : String(error)}`
-              reject(bindingFailure(errorClass, name, message))
+              reject(bindingFailure(errorClass, name, message, call))
             }
           })
         },
@@ -414,6 +494,28 @@ export function makeNamespaces(
     }
     return namespace
   })
+}
+
+/**
+ * Source the worker puts before a program's first line. It ends in a line
+ * break, so the program's first line starts a line of its own whatever V8
+ * writes before the prefix, and a column V8 reports on that line needs no
+ * correction. How many lines precede the program is not assumed from this
+ * text: {@link measureProgramFrames} reads it from a probe.
+ */
+const PROGRAM_PREFIX = '\'use strict\';\n'
+
+/**
+ * Compile one body as the program is compiled: a strict-mode async function
+ * over the program's globals. The program and the probe that measures its
+ * frames are both compiled by this one expression, which is what makes V8
+ * write the same origin into the frames of both.
+ */
+function compileProgram(parameters: readonly string[], body: string): (...args: unknown[]) => Promise<unknown> {
+  // The async function constructor, reached through an instance because `AsyncFunction` is not a global.
+  /* v8 ignore next -- the arrow exists only to reach the AsyncFunction constructor; it is never invoked. */
+  const AsyncFunction = (async () => {}).constructor as new (...args: string[]) => (...fnArgs: unknown[]) => Promise<unknown>
+  return new AsyncFunction(...parameters, `${PROGRAM_PREFIX}${body}`)
 }
 
 /**
@@ -454,22 +556,14 @@ export async function runWorkerMain(
     errorClassValues.push(errorClass)
   }
   const consoleShim = makeConsoleShim(logs)
+  const parameters = [...data.namespaces.map(namespace => namespace.global), ...errorClassParameters, 'console']
 
   // Compile the program separately from running it: a failure here is a
   // compile-time error in the generated code, so the report can say that
   // nothing ran instead of reading like a failure halfway through.
   let fn: (...fnArgs: unknown[]) => Promise<unknown>
   try {
-    // The async function constructor, reached through an instance because
-    // `AsyncFunction` is not a global. The program body is strict-mode.
-    /* v8 ignore next -- the arrow exists only to reach the AsyncFunction constructor; it is never invoked. */
-    const AsyncFunction = (async () => {}).constructor as new (...args: string[]) => (...fnArgs: unknown[]) => Promise<unknown>
-    fn = new AsyncFunction(
-      ...data.namespaces.map(namespace => namespace.global),
-      ...errorClassParameters,
-      'console',
-      `'use strict';\n${data.code}`,
-    )
+    fn = compileProgram(parameters, data.code)
   } catch (error: unknown) {
     port.postMessage({
       type: 'done',
@@ -477,6 +571,12 @@ export async function runWorkerMain(
     })
     return
   }
+
+  // Measured before the program runs, while the stack format is V8's own, and after the program compiled, so the
+  // probe, which has the same parameters, compiles too. The probe always throws: its rejection is the measurement.
+  const probe: unknown = await compileProgram(parameters, PROBE_BODY)().catch((thrown: unknown) => thrown)
+  const frames = measureProgramFrames(String((probe as Error).stack))
+  const source = frames && { program: data.program, frames }
 
   let done: DoneMessage
   try {
@@ -488,7 +588,7 @@ export async function runWorkerMain(
   } catch (error: unknown) {
     done = {
       type: 'done',
-      ...prepareException(error, logs.remainingOutputBytes(), data.maxOutputBytes),
+      ...prepareException(error, logs.remainingOutputBytes(), data.maxOutputBytes, source),
     }
   }
   port.postMessage(done)
