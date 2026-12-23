@@ -1,0 +1,576 @@
+/**
+ * The `read_video` tool over the REAL local filesystem and attachment store,
+ * with a scripted subprocess service standing in for ffprobe/ffmpeg: argument
+ * validation, the gates that run before any process, the exact argv handed to
+ * both programs, which frame answers for each sampled instant, and how the
+ * tool registers. `video-programs.spec.ts` covers what the programs can do
+ * wrong, and `video-frames.spec.ts` the pure helpers.
+ */
+
+import { describe, expect, it } from 'vitest'
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { Context } from '@neo/cordis'
+import { CallId } from '@neo/llm'
+import SystemPrompt from '@neo/system-prompt'
+import ToolRuntime, { RUN_CODE_NAME } from '@neo/tools'
+import LocalFileSystem from '@neo/fs-local'
+import LocalAttachmentStore from '@neo/attachment-local'
+import { AttachmentId, AttachmentStore } from '@neo/attachment'
+import type { ImageAttachmentLimits, ImageAttachmentRef, SaveImageAttachment, StoredImageAttachment } from '@neo/attachment'
+import * as ToolFs from '@neo/tool-fs'
+import {
+  applyReadVideoTool,
+  formatVideoReadOutput,
+  videoDemuxerForPath,
+  VIDEO_DEFAULT_FRAMES,
+  VIDEO_DEFAULT_WIDTH,
+  VIDEO_MAX_FRAMES,
+  VIDEO_MAX_PIXELS,
+  VIDEO_TIMEOUT_MS,
+} from '../src/read-video.ts'
+import { formatSeconds } from '../src/video-frames.ts'
+import {
+  agentOn, call, clip, clipWith, CONFINED, FakeRuntime, FakeSubprocess, grabbedAt, grabs, homeDir, isGrab, isListing, JPEG_16X16,
+  PROBE_JSON, PROBED, readVideo, setup, STEADY, testToolSignal, text, useVideoWorkspace, workDir,
+} from './read-video-kit.ts'
+
+useVideoWorkspace()
+
+describe('videoDemuxerForPath', () => {
+  it('fixes one container parser per extension, case-insensitively, and rejects everything else', () => {
+    expect(videoDemuxerForPath('a.mp4')).toBe('mov')
+    expect(videoDemuxerForPath('a.M4V')).toBe('mov')
+    expect(videoDemuxerForPath('dir/b.mov')).toBe('mov')
+    expect(videoDemuxerForPath('c.mkv')).toBe('matroska')
+    expect(videoDemuxerForPath('c.WebM')).toBe('matroska')
+    expect(videoDemuxerForPath('d.avi')).toBe('avi')
+    expect(videoDemuxerForPath('playlist.m3u8')).toBeUndefined()
+    expect(videoDemuxerForPath('stream.ts')).toBeUndefined()
+    expect(videoDemuxerForPath('mp4')).toBeUndefined()
+  })
+})
+
+describe('formatVideoReadOutput', () => {
+  it('lists when each frame was on screen, in the order the images follow', () => {
+    expect(formatVideoReadOutput('/w/clip.mp4', { ...PROBED, hasAudio: true }, [{ atSeconds: 7.5 }, { atSeconds: 22.5, untilSeconds: 52.5 }]))
+      .toBe([
+        '<path>/w/clip.mp4</path>',
+        '<type>video</type>',
+        '<content>',
+        'h264 video, 640x360 px, 25 fps, 60 s, with an audio track (not included)',
+        '2 frames follow as images, in this order:',
+        '1. 7.5 s',
+        '2. 22.5 s to 52.5 s (unchanged)',
+        '</content>',
+      ].join('\n'))
+  })
+
+  it('says so ahead of the frames when the file was not read cleanly', () => {
+    const caution = { complaint: 'File ended prematurely', lastFrameSeconds: 17.96 }
+    expect(formatVideoReadOutput('clip.mkv', PROBED, [{ atSeconds: 7.5 }, { atSeconds: 22.5, untilSeconds: 52.5 }], caution))
+      .toContain([
+        'h264 video, 640x360 px, 25 fps, 60 s, no audio track',
+        'Warning: the file was not read cleanly (File ended prematurely); it may be incomplete. Its last readable frame is at 17.96 s, '
+        + 'and whatever is listed past that time is that frame again, not what the video held then.',
+        '2 frames follow as images, in this order:',
+      ].join('\n'))
+  })
+
+  it('renders seconds to the millisecond, without trailing zeros', () => {
+    expect(formatSeconds(12.3456)).toBe('12.346 s')
+    expect(formatSeconds(60)).toBe('60 s')
+  })
+
+  it('words a single frame and a video without frame rate or audio', () => {
+    expect(formatVideoReadOutput('clip.mkv', { durationSeconds: 1.2346, width: 320, height: 240, codec: 'vp9', hasAudio: false }, [{ atSeconds: 0.617 }]))
+      .toBe('<path>clip.mkv</path>\n<type>video</type>\n<content>\nvp9 video, 320x240 px, 1.235 s, no audio track\n1 frame follows as an image:\n1. 0.617 s\n</content>')
+  })
+})
+
+describe('read_video happy path', () => {
+  it('probes the file, grabs evenly spread frames and renders the envelope ahead of the images', async () => {
+    const path = await clip()
+    const { ctx } = await setup()
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 3 })
+
+    expect(result.isError).toBe(false)
+    expect(result.content.map(block => block.type)).toEqual(['text', 'image', 'image', 'image'])
+    expect(text(result)).toBe(formatVideoReadOutput(path, PROBED, [{ atSeconds: 10 }, { atSeconds: 30 }, { atSeconds: 50 }]))
+    const images = result.content.slice(1) as unknown as { attachment: ImageAttachmentRef }[]
+    expect(images[0]?.attachment).toMatchObject({ mediaType: 'image/jpeg', width: 16, height: 16, bytes: JPEG_16X16.length, name: 'clip.mp4 at 10 s.jpg' })
+    expect(images[2]?.attachment.name).toBe('clip.mp4 at 50 s.jpg')
+
+    // The committed frame reads back verbatim through the store.
+    const stored = await ctx.attachments.readImage(images[0]!.attachment)
+    expect(Buffer.from(stored.data)).toEqual(JPEG_16X16)
+  })
+
+  it('hands both programs a memory cap, a fixed parser, local-file access only, a picture-size bound, few threads and no stdin', async () => {
+    const path = await clip('take one.MOV')
+    const { ctx, subprocess } = await setup({ storeConfig: { maxImagePixels: 5_000_000 } })
+    const result = await readVideo(ctx, { file_path: 'take one.MOV', frames: 1, width: 448 })
+    expect(result.isError).toBe(false)
+
+    const guards = [
+      '-hide_banner', '-v', 'error', '-protocol_whitelist', 'file', '-max_pixels', '5000000', '-threads', '2',
+      '-enable_drefs', '0', '-use_absolute_path', '0', '-f', 'mov',
+    ]
+    expect(subprocess.spawns.map(spec => [...spec.argv])).toEqual([
+      [
+        ...CONFINED, '/usr/bin/ffprobe', ...guards,
+        '-show_entries', 'format=duration,start_time:stream=codec_type,codec_name,width,height,avg_frame_rate,duration:stream_side_data=rotation',
+        '-of', 'json', `file:${path}`,
+      ],
+      [...CONFINED, '/usr/bin/ffprobe', ...guards, '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,dts_time', '-of', 'csv=p=0', `file:${path}`],
+      [
+        ...CONFINED, '/usr/bin/ffmpeg', '-nostdin', '-filter_threads', '1', ...guards, '-ss', '30.000000', '-i', `file:${path}`,
+        '-map', '0:v:0', '-an', '-sn', '-dn', '-frames:v', '1', '-vf', 'scale=w=\'min(448,iw)\':h=-2',
+        '-threads', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1',
+      ],
+    ])
+    for (const spec of subprocess.spawns) {
+      expect(spec.cwd).toBe(workDir())
+      expect(spec.stdio.stdin).toBe('ignore')
+      expect(spec.signal).toBe(testToolSignal)
+      expect(spec.env).toBeUndefined()
+    }
+    expect(subprocess.spawns.map(spec => spec.stdio.stdout)).toEqual([{ maxBytes: 64 * 1024 }, 'pipe', 'pipe'])
+    // Every pipe was read to its end.
+    expect(subprocess.drained).toBe(2)
+  })
+
+  it('runs the programs without the memory cap on a host that has no prlimit', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.missing.add('prlimit')
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    expect(result.isError).toBe(false)
+    expect(subprocess.spawns.map(spec => spec.argv[0])).toEqual(['/usr/bin/ffprobe', '/usr/bin/ffprobe', '/usr/bin/ffmpeg'])
+  })
+
+  it('defaults to eight frames of the default width over the whole video', async () => {
+    await clip('clip.webm')
+    const { ctx, subprocess } = await setup()
+    const result = await readVideo(ctx, { file_path: 'clip.webm' })
+    expect(result.isError).toBe(false)
+    expect(grabbedAt(subprocess)).toHaveLength(VIDEO_DEFAULT_FRAMES)
+    // The instant sampled is 3.75 s; the frame on screen then started at 3.72 s.
+    expect(grabbedAt(subprocess)[0]).toBe('3.720000')
+    expect(text(result)).toContain('8 frames follow as images, in this order:\n1. 3.75 s\n2. 11.25 s\n')
+    const grab = subprocess.spawns.find(isGrab)!.argv
+    expect(grab[grab.indexOf('-f') + 1]).toBe('matroska')
+    // The switches that only the QuickTime parser knows are not handed to another parser.
+    expect(grab).not.toContain('-enable_drefs')
+    // The deployment accepts larger still images than a video frame may be.
+    expect(ctx.attachments.imageLimits.maxImagePixels).toBeGreaterThan(VIDEO_MAX_PIXELS)
+    expect(grab[grab.indexOf('-max_pixels') + 1]).toBe(String(VIDEO_MAX_PIXELS))
+    expect(grab[grab.indexOf('-vf') + 1]).toBe(`scale=w='min(${VIDEO_DEFAULT_WIDTH},iw)':h=-2`)
+  })
+
+  it('samples a time range, clamps its end to the video and takes one frame at an instant', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    await readVideo(ctx, { file_path: 'clip.mp4', start: 20, end: 30, frames: 2 })
+    expect(grabbedAt(subprocess)).toEqual(['22.480000', '27.480000'])
+
+    subprocess.spawns = []
+    await readVideo(ctx, { file_path: 'clip.mp4', start: 50, end: 500, frames: 2 })
+    expect(grabbedAt(subprocess)).toEqual(['52.480000', '57.480000'])
+
+    subprocess.spawns = []
+    const instant = await readVideo(ctx, { file_path: 'clip.mp4', start: 12.3456, end: 12.3456 })
+    expect(grabbedAt(subprocess)).toEqual(['12.320000'])
+    expect(text(instant)).toContain('1 frame follows as an image:\n1. 12.346 s\n</content>')
+  })
+
+  it('runs in the process directory when the session names none, and reassembles a frame split across chunks', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    const halves = [JPEG_16X16.subarray(0, 100), JPEG_16X16.subarray(100)]
+    subprocess.handler = grabs({ stdout: halves })
+    const result = await readVideo(ctx, { file_path: path, frames: 1 }, agentOn('vision-model', {}))
+    expect(result.isError).toBe(false)
+    expect(subprocess.spawns[0]?.cwd).toBe(process.cwd())
+    expect((result.content[1] as unknown as { attachment: ImageAttachmentRef }).attachment.bytes).toBe(JPEG_16X16.length)
+  })
+
+  it('leaves out a frame the decoder gives no picture for and keeps the others', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = grabs(spec => (spec.argv.includes('50.000000') ? { stdout: [] } : { stdout: [JPEG_16X16] }))
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 3 })
+    expect(result.isError).toBe(false)
+    expect(result.content.map(block => block.type)).toEqual(['text', 'image', 'image'])
+    expect(text(result)).toContain('2 frames follow as images, in this order:\n1. 10 s\n2. 30 s\n</content>')
+  })
+
+  it('returns the frame on screen at each instant of a recording that only stores a frame when the picture changes', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    // One minute holding three pictures: from 0 s, from 2 s and from 12 s.
+    subprocess.handler = clipWith([0, 12, 2])
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 6 })
+    expect(result.isError).toBe(false)
+    // Seeking to 5 s itself would return the 12 s picture, and nothing at all from 15 s on.
+    expect(grabbedAt(subprocess)).toEqual(['2.000000', '12.000000'])
+    expect(text(result)).toContain('2 frames follow as images, in this order:\n1. 5 s\n2. 15 s to 55 s (unchanged)\n</content>')
+    const images = result.content.slice(1) as unknown as { attachment: ImageAttachmentRef }[]
+    expect(images.map(image => image.attachment.name)).toEqual(['clip.mp4 at 5 s.jpg', 'clip.mp4 at 15 s.jpg'])
+
+    // The single frame of a range with no length is the one on screen then, even past the last change.
+    subprocess.spawns = []
+    const instant = await readVideo(ctx, { file_path: 'clip.mp4', start: 59.5, end: 59.5 })
+    expect(instant.isError).toBe(false)
+    expect(grabbedAt(subprocess)).toEqual(['12.000000'])
+  })
+
+  it('counts frame times from where the container starts its clock', async () => {
+    await clip('clip.mkv')
+    await clip('clip.mp4')
+    const { ctx, subprocess } = await setup()
+    const probing = (format: object) => JSON.stringify({ ...JSON.parse(PROBE_JSON) as object, format })
+    // A minute of video on a clock that starts at 100 s: Matroska states where it ends, MP4 how long it runs.
+    for (const [name, duration] of [['clip.mkv', '160.000000'], ['clip.mp4', '60.000000']] as const) {
+      subprocess.spawns = []
+      subprocess.handler = clipWith(STEADY, 100, probing({ start_time: '100.000000', duration }))
+      const result = await readVideo(ctx, { file_path: name, frames: 2 })
+      expect(result.isError).toBe(false)
+      expect(grabbedAt(subprocess)).toEqual(['15.000000', '45.000000'])
+      expect(text(result)).toContain('25 fps, 60 s, no audio track\n2 frames follow as images, in this order:\n1. 15 s\n2. 45 s\n</content>')
+      // The stated duration was enough: the frames were listed once.
+      expect(subprocess.spawns.filter(isListing)).toHaveLength(1)
+    }
+  })
+
+  it('takes the length of a video that states none from its frames', async () => {
+    await clip('clip.webm')
+    const { ctx, subprocess } = await setup()
+    const unstated = (stream: object) => JSON.stringify({ streams: [{ codec_type: 'video', codec_name: 'vp8', width: 640, height: 360, ...stream }], format: { start_time: '0.000000' } })
+    // Four seconds at 25 frames a second: the last frame appears at 3.96 s and stays for one interval.
+    subprocess.handler = clipWith(STEADY.slice(0, 100), 0, unstated({ avg_frame_rate: '25/1' }))
+    const result = await readVideo(ctx, { file_path: 'clip.webm', frames: 2 })
+    expect(result.isError).toBe(false)
+    expect(text(result)).toContain('vp8 video, 640x360 px, 25 fps, 4 s, no audio track\n2 frames follow as images, in this order:\n1. 1 s\n2. 3 s\n</content>')
+    expect(grabbedAt(subprocess)).toEqual(['1.000000', '3.000000'])
+    expect(subprocess.spawns.filter(isListing)).toHaveLength(2)
+
+    // Without a frame rate the last frame counts for an instant, so it can still be asked for.
+    subprocess.handler = clipWith([0, 2.5, 1], 0, unstated({}))
+    const unrated = await readVideo(ctx, { file_path: 'clip.webm', frames: 1 })
+    expect(text(unrated)).toContain('vp8 video, 640x360 px, 2.501 s, no audio track\n1 frame follows as an image:\n')
+    subprocess.spawns = []
+    const last = await readVideo(ctx, { file_path: 'clip.webm', start: 2.5, end: 2.5 })
+    expect(last.isError).toBe(false)
+    expect(grabbedAt(subprocess)).toEqual(['2.500000'])
+
+    // A single picture that states neither a duration nor a rate is still a video of one frame.
+    subprocess.spawns = []
+    subprocess.handler = clipWith([0], 0, unstated({}))
+    const still = await readVideo(ctx, { file_path: 'clip.webm' })
+    expect(still.isError).toBe(false)
+    expect(grabbedAt(subprocess)).toEqual(['0.000000'])
+    expect(text(still)).toContain('1 frame follows as an image:\n1. 0 s to 0.001 s (unchanged)\n</content>')
+  })
+
+  it('subtracts the start of the clock from the end a Matroska file states, and measures when that leaves nothing', async () => {
+    await clip('clip.mkv')
+    const { ctx, subprocess } = await setup()
+    const probing = (format: object) => JSON.stringify({ ...JSON.parse(PROBE_JSON) as object, format })
+    // A clock that starts before zero is not added to the length.
+    subprocess.handler = clipWith(STEADY, -0.5, probing({ start_time: '-0.500000', duration: '60.000000' }))
+    const early = await readVideo(ctx, { file_path: 'clip.mkv', frames: 1 })
+    expect(text(early)).toContain('25 fps, 60 s, no audio track')
+    expect(subprocess.spawns.filter(isListing)).toHaveLength(1)
+
+    // An end stated at or before the start says nothing about the length: the frames do.
+    subprocess.spawns = []
+    subprocess.handler = clipWith(STEADY.slice(0, 100), 100, probing({ start_time: '100.000000', duration: '100.000000' }))
+    const measured = await readVideo(ctx, { file_path: 'clip.mkv', frames: 1 })
+    expect(text(measured)).toContain('25 fps, 4 s, no audio track')
+    expect(subprocess.spawns.filter(isListing)).toHaveLength(2)
+  })
+
+  it('refuses a video whose length neither the file nor its frames give', async () => {
+    const path = await clip('clip.webm')
+    const { ctx, subprocess } = await setup()
+    const unstated = JSON.stringify({ streams: [{ codec_type: 'video', width: 640, height: 360 }], format: {} })
+    // No frame at all, or none at or after the start of the clock.
+    for (const frames of [[], [-2, -1]]) {
+      subprocess.handler = clipWith(frames, 0, unstated)
+      const result = await readVideo(ctx, { file_path: 'clip.webm' })
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain(`cannot read "${path}" as a video: its duration could not be determined`)
+      expect(grabbedAt(subprocess)).toEqual([])
+    }
+  })
+
+  it('warns when the frames were listed with complaints, as those of a file cut short are', async () => {
+    await clip('clip.mkv')
+    const { ctx, subprocess } = await setup({ toolMode: 'code' })
+    // The file still states a minute, but only its first 18 seconds are there.
+    // Listed in the order the file stores them, which is not always the order they are shown in.
+    const there = [...STEADY.slice(0, 448), STEADY[449] as number, STEADY[448] as number]
+    subprocess.handler = (spec) => {
+      const run = clipWith(there)(spec)
+      return isListing(spec) ? { ...run, stderr: '[matroska,webm @ 0x55ed1662ea00] File ended prematurely\n' } : run
+    }
+    const runtime = ctx.codeRuntime as FakeRuntime
+    runtime.behavior = async (request) => {
+      const value = await request.bindings[0]!.functions.read_video!({ file_path: 'clip.mkv', frames: 4 })
+      return { logs: [], value }
+    }
+    const result = await call(ctx, RUN_CODE_NAME, { code: 'return await tools.read_video({ file_path: "clip.mkv", frames: 4 })', description: 'Watch a cut clip' }, agentOn('vision-model'))
+    expect(result.isError).toBe(false)
+    // A program gets the complaint as a value, and the model reads it ahead of the frames.
+    expect(text(result)).toContain('"complaint": "[matroska,webm @ 0x55ed1662ea00] File ended prematurely"')
+    expect(text(result)).toMatch(/"lastFrameSeconds": 17\.96\b/)
+    const forwarded = result.additionalContexts?.[0]?.content
+    expect(forwarded?.[0]?.type === 'text' ? forwarded[0].text : '').toContain([
+      'Warning: the file was not read cleanly ([matroska,webm @ 0x55ed1662ea00] File ended prematurely); it may be incomplete. Its last readable frame is at 17.96 s, '
+      + 'and whatever is listed past that time is that frame again, not what the video held then.',
+      '2 frames follow as images, in this order:',
+      '1. 7.5 s',
+      '2. 22.5 s to 52.5 s (unchanged)',
+    ].join('\n'))
+  })
+
+  it('returns no more frames than the deployment accepts images in one message', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup({ storeConfig: { maxImagesPerMessage: 4 } })
+    const byDefault = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(byDefault.isError).toBe(false)
+    expect(grabbedAt(subprocess)).toHaveLength(4)
+
+    subprocess.spawns = []
+    const asked = await readVideo(ctx, { file_path: 'clip.mp4', frames: 5 })
+    expect(asked.isError).toBe(true)
+    expect(text(asked)).toContain('frames must be an integer between 1 and 4 (the most images this deployment accepts in one message)')
+    expect(subprocess.spawns).toEqual([])
+  })
+
+  it('forwards a nested Code Mode read through the outer run_code context', async () => {
+    await clip()
+    const { ctx } = await setup({ toolMode: 'code' })
+    const runtime = ctx.codeRuntime as FakeRuntime
+    runtime.behavior = async (request) => {
+      const value = await request.bindings[0]!.functions.read_video!({ file_path: 'clip.mp4', frames: 2 })
+      return { logs: [], value }
+    }
+    const result = await call(ctx, RUN_CODE_NAME, {
+      code: 'return await tools.read_video({ file_path: "clip.mp4", frames: 2 })',
+      description: 'Watch the clip through Code Mode',
+    }, agentOn('vision-model'))
+
+    expect(result.isError).toBe(false)
+    expect(result.content.every(block => block.type === 'text')).toBe(true)
+    expect(text(result)).toMatch(/"atSeconds": 15\b/)
+    expect(result.additionalContexts).toHaveLength(1)
+    const forwarded = result.additionalContexts?.[0]?.content
+    expect(forwarded?.map(block => block.type)).toEqual(['text', 'image', 'image'])
+    expect(forwarded?.[0]?.type === 'text' ? forwarded[0].text : '').toContain('<type>video</type>')
+  })
+
+  it('omits the display name when the store returns a reference without one', async () => {
+    /** Store echoing a nameless reference; deployments may strip names entirely. */
+    class NamelessStore extends AttachmentStore {
+      readonly imageLimits: ImageAttachmentLimits = Object.freeze({
+        maxImageBytes: 1024,
+        maxImagesPerMessage: 1,
+        maxMessageImageBytes: 1024,
+        maxImagePixels: 100,
+        mediaTypes: Object.freeze(['image/jpeg'] as const),
+      })
+
+      validateImage(_input: SaveImageAttachment): Promise<void> {
+        return Promise.resolve()
+      }
+
+      async saveImage(input: SaveImageAttachment): Promise<ImageAttachmentRef> {
+        return { attachmentId: AttachmentId('sha256:feed'), mediaType: input.mediaType, bytes: input.data.length, width: 16, height: 16 }
+      }
+
+      readImage(_ref: ImageAttachmentRef): Promise<StoredImageAttachment> {
+        throw new Error('unreachable in this test')
+      }
+
+      readonly fileLimits = Object.freeze({ maxFileBytes: 0 })
+      saveFile(): Promise<never> { return Promise.reject(new Error('unused')) }
+      readFile(): Promise<never> { return Promise.reject(new Error('unused')) }
+    }
+    await clip()
+    const { ctx } = await setup({ attachments: false })
+    await ctx.plugin(NamelessStore)
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    expect(result.isError).toBe(false)
+    expect((result.content[1] as unknown as { attachment: ImageAttachmentRef }).attachment.name).toBeUndefined()
+  })
+})
+
+describe('argument validation runs before any process', () => {
+  it.each([
+    [{ file_path: '   ' }, 'file_path must be a non-empty string'],
+    [{ file_path: 'notes.txt' }, 'read_video only accepts MP4/M4V/MOV/MKV/WebM/AVI paths'],
+    [{ file_path: 'list.m3u8' }, 'read_video only accepts MP4/M4V/MOV/MKV/WebM/AVI paths'],
+    [{ file_path: 'clip.mp4', start: -1 }, 'start must be a number of seconds, zero or more'],
+    [{ file_path: 'clip.mp4', start: 5, end: 4 }, 'end must be a number of seconds, not less than start'],
+    [{ file_path: 'clip.mp4', frames: 2.5 }, '"frames" must be an integer'],
+    [{ file_path: 'clip.mp4', width: 640.5 }, '"width" must be an integer'],
+    [{ file_path: 'clip.mp4', start: '3' }, '"start"'],
+    [{ file_path: 'clip.mp4', frames: 0 }, `frames must be an integer between 1 and ${VIDEO_MAX_FRAMES}`],
+    [{ file_path: 'clip.mp4', frames: VIDEO_MAX_FRAMES + 1 }, `frames must be an integer between 1 and ${VIDEO_MAX_FRAMES}`],
+    [{ file_path: 'clip.mp4', width: 159 }, 'width must be an integer between 160 and 1920'],
+    [{ file_path: 'clip.mp4', width: 1921 }, 'width must be an integer between 160 and 1920'],
+  ])('refuses %j', async (args, message) => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    const result = await readVideo(ctx, args)
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(message)
+    expect(subprocess.spawns).toEqual([])
+  })
+})
+
+describe('gates before the file is touched', () => {
+  it('is not registered without a subprocess service or without an attachment store', async () => {
+    const withoutSubprocess = await setup({ subprocess: false })
+    expect(withoutSubprocess.ctx.tools.get('read_video')).toBeUndefined()
+    expect(withoutSubprocess.ctx.tools.get('read_image')).toBeDefined()
+
+    const withoutAttachments = await setup({ attachments: false })
+    expect(withoutAttachments.ctx.tools.get('read_video')).toBeUndefined()
+
+    const both = await setup()
+    expect(both.ctx.tools.schemas().map(schema => schema.name).sort()).toEqual(['attach_file', 'edit', 'list_dir', 'read', 'read_image', 'read_video', 'write'])
+  })
+
+  it('defensively refuses execution without an attachment service', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup({ attachments: false })
+    applyReadVideoTool(ctx)
+    const result = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('cannot read "clip.mp4" as a video: no attachment service is mounted')
+    expect(subprocess.spawns).toEqual([])
+  })
+
+  it('refuses when the deployment does not accept JPEG images', async () => {
+    /** Store whose deployment accepts PNG only. */
+    class PngOnlyStore extends AttachmentStore {
+      readonly imageLimits: ImageAttachmentLimits = Object.freeze({
+        maxImageBytes: 1024,
+        maxImagesPerMessage: 1,
+        maxMessageImageBytes: 1024,
+        maxImagePixels: 100,
+        mediaTypes: Object.freeze(['image/png'] as const),
+      })
+
+      validateImage(_input: SaveImageAttachment): Promise<void> {
+        throw new Error('unreachable: admission refuses before validation')
+      }
+
+      saveImage(_input: SaveImageAttachment): Promise<ImageAttachmentRef> {
+        throw new Error('unreachable: admission refuses before save')
+      }
+
+      readImage(_ref: ImageAttachmentRef): Promise<StoredImageAttachment> {
+        throw new Error('unreachable in this test')
+      }
+
+      readonly fileLimits = Object.freeze({ maxFileBytes: 0 })
+      saveFile(): Promise<never> { return Promise.reject(new Error('unused')) }
+      readFile(): Promise<never> { return Promise.reject(new Error('unused')) }
+    }
+    await clip()
+    const { ctx, subprocess } = await setup({ attachments: false })
+    await ctx.plugin(PngOnlyStore)
+    const result = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('JPEG images are not accepted by this deployment')
+    expect(subprocess.spawns).toEqual([])
+  })
+
+  it('refuses on a model that does not take images, naming the video', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    const result = await readVideo(ctx, { file_path: 'clip.mp4' }, agentOn('text-model'))
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('cannot read "clip.mp4" as a video: model "text-model" does not declare image input; switch to an image-capable model to read videos')
+
+    const noRoute = await readVideo(ctx, { file_path: 'clip.mp4' }, agentOn(undefined))
+    expect(noRoute.isError).toBe(true)
+    expect(text(noRoute)).toContain('cannot read "clip.mp4" as a video: the current model route could not be resolved')
+    expect(subprocess.spawns).toEqual([])
+  })
+
+  it('reports a missing file and a directory through the fs vocabulary', async () => {
+    await mkdir(join(workDir(), 'folder.mp4'))
+    const { ctx, subprocess } = await setup()
+    const observed: { path: string; kind: string }[] = []
+    ctx.on('fs/observed', (target, observation) => void observed.push({ path: target.displayPath, kind: observation.kind }))
+    const missing = await readVideo(ctx, { file_path: 'absent.mp4' })
+    expect(missing.isError).toBe(true)
+    expect(text(missing)).toContain('not found')
+    expect(observed).toEqual([{ path: join(workDir(), 'absent.mp4'), kind: 'absent' }])
+
+    const directory = await readVideo(ctx, { file_path: 'folder.mp4' })
+    expect(directory.isError).toBe(true)
+    expect(text(directory)).toContain('not a regular file')
+    expect(subprocess.spawns).toEqual([])
+  })
+
+  it('does not count as a read of the file for the edit policy', async () => {
+    await clip()
+    const { ctx } = await setup()
+    const observed: string[] = []
+    ctx.on('fs/observed', (_target, observation) => void observed.push(observation.kind))
+    await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    expect(observed).toEqual([])
+  })
+
+  it.each(['ffprobe', 'ffmpeg'])('says how to fix a host without %s', async (program) => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.missing.add(program)
+    const result = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(`cannot read "${path}" as a video: ffmpeg and ffprobe were not found on the host; install ffmpeg to read videos`)
+    expect(subprocess.spawns).toEqual([])
+  })
+})
+
+describe('registration surface', () => {
+  it('withdraws read_video when the subprocess service is disposed and restores it on remount', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime, { mode: 'native' })
+    await ctx.plugin(LocalFileSystem, { cwd: workDir() })
+    await ctx.plugin(LocalAttachmentStore, { neoHome: homeDir() })
+    const subprocessFiber = await ctx.plugin(FakeSubprocess)
+    await ctx.plugin(ToolFs)
+    const names = () => ctx.tools.schemas().map(schema => schema.name).sort()
+    expect(names()).toContain('read_video')
+
+    await subprocessFiber.dispose()
+    expect(names()).toEqual(['attach_file', 'edit', 'list_dir', 'read', 'read_image', 'write'])
+
+    await ctx.plugin(FakeSubprocess)
+    expect(names()).toContain('read_video')
+  })
+
+  it('keeps read_video calls from overlapping, time-boxes them, and presents a read-family card', async () => {
+    const { ctx } = await setup()
+    // A decoder's memory is up to the file it is given, so sibling calls take turns.
+    expect(ctx.tools.executionMode({
+      signal: testToolSignal, callId: CallId('video-parallel'), name: 'read_video', arguments: { file_path: 'a.mp4' },
+    })).toEqual({ kind: 'exclusive' })
+    const tool = ctx.tools.get('read_video')
+    expect(tool?.timeoutMs).toBe(VIDEO_TIMEOUT_MS)
+    expect(tool?.presentCall?.({ file_path: 'demo.mp4' })).toEqual({
+      card: 'generic',
+      title: 'Read video demo.mp4',
+      kind: 'read',
+      locations: [{ path: 'demo.mp4' }],
+    })
+  })
+})

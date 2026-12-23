@@ -5,6 +5,8 @@
   ],
   "ignoreBinaries": [
     "bwrap",
+    "ffmpeg",
+    "ffprobe",
     "icacls",
     "musl-gcc",
     "python3",

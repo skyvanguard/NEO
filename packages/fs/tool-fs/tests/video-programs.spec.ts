@@ -1,0 +1,437 @@
+/**
+ * How `read_video` deals with ffprobe and ffmpeg when they do not simply
+ * succeed: every refusal that comes from a program, cancellation at each step,
+ * and the line that keeps the reads of one process from overlapping. The
+ * programs are the scripted ones of `read-video-kit.ts`.
+ */
+
+import { getEventListeners } from 'node:events'
+import { describe, expect, it, vi } from 'vitest'
+import type { SubprocessSpawnSpec } from '@neo/subprocess'
+import {
+  ABORTED, agentOn, clip, clipWith, defaultRun, grabbedAt, grabs, isGrab, isListing, JPEG_16X16, readVideo, setup, text, useVideoWorkspace,
+} from './read-video-kit.ts'
+import type { FakeSubprocess } from './read-video-kit.ts'
+
+useVideoWorkspace()
+
+describe('refusals from the programs', () => {
+  it('reports a file the fixed parser rejects, quoting a bounded, cleaned first line', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => ({ exitCode: 1, stderr: '\n[mov,mp4 @ 0x55]\tmoov atom\u0007 not found\nclip.mp4: Invalid data found when processing input\n' })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(`cannot read "${path}" as a video: it is not a readable .mp4 file ([mov,mp4 @ 0x55] moov atom  not found)`)
+    expect(subprocess.spawns).toHaveLength(1)
+
+    subprocess.handler = () => ({ exitCode: 1, stderr: 'x'.repeat(500) })
+    const long = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(text(long)).toContain(`(${'x'.repeat(200)}…)`)
+    expect(text(long)).not.toContain('x'.repeat(201))
+
+    // Characters that would reorder or break up the text around the quote do not reach the model.
+    subprocess.handler = () => ({ exitCode: 1, stderr: 'moov\u202Eatom\u2028not\u0085found\u200B\r\n' })
+    const disguised = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(text(disguised)).toContain('it is not a readable .mp4 file (moov atom not found)')
+
+    // The cut counts whole characters: one that takes two code units is kept or dropped, never halved.
+    subprocess.handler = () => ({ exitCode: 1, stderr: `${'x'.repeat(199)}😀😀` })
+    const paired = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(text(paired)).toContain(`(${'x'.repeat(199)}😀…)`)
+  })
+
+  it('reports a probe that fails silently, was killed, or left no readers', async () => {
+    const path = await clip('clip.MKV')
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => ({ exitCode: null })
+    const killed = await readVideo(ctx, { file_path: 'clip.MKV' })
+    expect(killed.isError).toBe(true)
+    expect(text(killed)).toContain(`cannot read "${path}" as a video: it is not a readable .mkv file`)
+    expect(text(killed)).not.toContain('(')
+
+    subprocess.dropReaders = true
+    subprocess.handler = () => ({})
+    const blind = await readVideo(ctx, { file_path: 'clip.MKV' })
+    expect(blind.isError).toBe(true)
+    expect(text(blind)).toContain('it has no video stream')
+  })
+
+  it('names the pixel limit when a decoder refuses the picture, at the probe or at a frame', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup({ storeConfig: { maxImagePixels: 1000 } })
+    const stderr = '[mpeg4 @ 0x607860d319c0] [IMGUTILS @ 0x7ffd145267d0] Picture size 320x240 exceeds specified max pixel count 1000, see the documentation if you wish to increase it\n'
+    const refusal = `cannot read "${path}" as a video: its pictures exceed the 1000 pixel limit for video frames`
+    // One decoder fails the probe outright; another lets it finish with a 0x0 picture.
+    const zeroSized = JSON.stringify({ streams: [{ codec_type: 'video', width: 0, height: 0 }], format: { duration: '2' } })
+    for (const run of [{ exitCode: 1, stderr }, { stdout: [zeroSized], stderr }]) {
+      subprocess.spawns = []
+      subprocess.handler = () => run
+      const result = await readVideo(ctx, { file_path: 'clip.mp4' })
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain(refusal)
+      expect(subprocess.spawns).toHaveLength(1)
+    }
+
+    subprocess.handler = grabs({ exitCode: 234, stderr })
+    const atFrame = await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    expect(atFrame.isError).toBe(true)
+    expect(text(atFrame)).toContain(refusal)
+  })
+
+  it('refuses a start at or past the end of the video', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', start: 60 })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(`cannot read "${path}" as a video: start (60 s) is at or past its end (60 s)`)
+    expect(subprocess.spawns).toHaveLength(1)
+  })
+
+  it('reports a frame that fails to decode, with and without a reason', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = grabs({ exitCode: 183, stderr: 'Error while decoding stream #0:0' })
+    const explained = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+    expect(explained.isError).toBe(true)
+    expect(text(explained)).toContain(`cannot read "${path}" as a video: the frame at 15 s could not be decoded (Error while decoding stream #0:0)`)
+    expect(subprocess.spawns).toHaveLength(3)
+
+    subprocess.handler = grabs({ exitCode: 1 })
+    const silent = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+    expect(text(silent)).toMatch(/the frame at 15 s could not be decoded$/)
+  })
+
+  it('stops a frame that outgrows the image byte limit and keeps none of it', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup({ storeConfig: { maxImageBytes: 150 } })
+    const oversized = { stdout: [JPEG_16X16.subarray(0, 100), JPEG_16X16.subarray(100, 200), JPEG_16X16.subarray(200)], exitCode: null }
+    subprocess.handler = grabs(oversized)
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('the frame at 30 s is larger than the 150 bytes this deployment accepts for one image; ask for a smaller width')
+    expect(subprocess.terminated).toBe(1)
+    // The rest of the output was still read, so the process was not left blocked on a full pipe: the listing's and the frame's.
+    expect(subprocess.drained).toBe(2)
+
+    // A provider that closes the pipe under the process it terminates changes nothing about the refusal.
+    subprocess.closesPipeOnTerminate = true
+    const closed = await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    expect(closed.isError).toBe(true)
+    expect(text(closed)).toContain('the frame at 30 s is larger than the 150 bytes this deployment accepts for one image; ask for a smaller width')
+    expect(subprocess.terminated).toBe(2)
+  })
+
+  it('refuses frames that together outgrow the image bytes of one message', async () => {
+    const path = await clip()
+    const limit = JPEG_16X16.length * 2
+    const { ctx, subprocess } = await setup({ storeConfig: { maxMessageImageBytes: limit } })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 3 })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(
+      `cannot read "${path}" as a video: its frames exceed the ${limit} bytes of images this deployment accepts in one message; ask for fewer frames or a smaller width`,
+    )
+    expect(grabbedAt(subprocess)).toHaveLength(3)
+
+    const fitting = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+    expect(fitting.isError).toBe(false)
+  })
+
+  it('reports a file whose frames cannot be listed', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = spec => (isListing(spec) ? { exitCode: 1, stderr: 'clip.mp4: Invalid data found when processing input' } : defaultRun(spec))
+    const result = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(`cannot read "${path}" as a video: it is not a readable .mp4 file (clip.mp4: Invalid data found when processing input)`)
+    expect(subprocess.spawns).toHaveLength(2)
+  })
+
+  it('refuses a video that lists no frame at all', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = clipWith([])
+    const result = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(`cannot read "${path}" as a video: no frame could be decoded between 0 s and 60 s`)
+    expect(grabbedAt(subprocess)).toEqual([])
+
+    // The same when the listing complained on its way to finding none.
+    subprocess.handler = spec => (isListing(spec) ? { stdout: [], stderr: 'Invalid NAL unit size' } : defaultRun(spec))
+    const complained = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(complained.isError).toBe(true)
+    expect(text(complained)).toContain('no frame could be decoded between 0 s and 60 s')
+  })
+
+  it('refuses when no instant of the range yields a picture', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = grabs({ stdout: [] })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', start: 58, frames: 2 })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(`cannot read "${path}" as a video: no frame could be decoded between 58 s and 60 s`)
+  })
+
+  it('surfaces what the attachment store says about a frame it rejects', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = grabs({ stdout: ['these bytes are not a JPEG'] })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('Unsupported or malformed image data.')
+    expect(result.content.every(block => block.type === 'text')).toBe(true)
+  })
+
+  it('reports a program that cannot be started', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = () => ({ throws: new Error('spawn EACCES') })
+    const thrown = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(thrown.isError).toBe(true)
+    expect(text(thrown)).toContain('read_video could not run ffprobe')
+
+    subprocess.handler = grabs({ reject: new Error('spawn ENOMEM') })
+    const rejected = await readVideo(ctx, { file_path: 'clip.mp4' })
+    expect(rejected.isError).toBe(true)
+    expect(text(rejected)).toContain('read_video could not run ffmpeg')
+  })
+
+  it('reports a program that fails to start while its pipe is still open, leaving no rejection unobserved', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    const unobserved: unknown[] = []
+    const note = (reason: unknown): void => { unobserved.push(reason) }
+    process.on('unhandledRejection', note)
+    try {
+      subprocess.handler = grabs({ stdout: [JPEG_16X16], rejectsEarly: new Error('spawn EAGAIN') })
+      const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain('read_video could not run ffmpeg')
+      // An unobserved rejection is reported a turn of the event loop later.
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(unobserved).toEqual([])
+    } finally {
+      process.off('unhandledRejection', note)
+    }
+  })
+
+  it('reports a program whose output pipe breaks on its own', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = grabs({ stdout: [JPEG_16X16.subarray(0, 100)], breaksPipe: new Error('read EPIPE') })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('read_video could not run ffmpeg')
+    // Nothing reads its output any more, so the program is not left running.
+    expect(subprocess.terminated).toBe(1)
+  })
+})
+
+describe('cancellation', () => {
+  it('spawns nothing once the call is already cancelled', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    const controller = new AbortController()
+    // Resolving the programs is the last step before the first spawn.
+    subprocess.resolveExecutable = (command) => {
+      if (command === 'ffmpeg') controller.abort()
+      return Promise.resolve(`/usr/bin/${command}`)
+    }
+    const result = await readVideo(ctx, { file_path: 'clip.mp4' }, agentOn('vision-model'), controller.signal)
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(ABORTED)
+    expect(subprocess.spawns).toEqual([])
+  })
+
+  it('reports a lookup that fails because the call was cancelled as a cancellation, not as a missing program', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    const controller = new AbortController()
+    subprocess.resolveExecutable = () => {
+      controller.abort()
+      return Promise.reject(new Error('the lookup was aborted'))
+    }
+    const result = await readVideo(ctx, { file_path: 'clip.mp4' }, agentOn('vision-model'), controller.signal)
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(ABORTED)
+    expect(text(result)).not.toContain('not found on the host')
+    expect(subprocess.spawns).toEqual([])
+  })
+
+  it('reports a cancellation that kills a running program, however the program ends', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    const failing = new AbortController()
+    subprocess.handler = () => ({ beforeExit: () => { failing.abort() }, reject: new Error('killed') })
+    const rejected = await readVideo(ctx, { file_path: 'clip.mp4' }, agentOn('vision-model'), failing.signal)
+    expect(rejected.isError).toBe(true)
+    expect(text(rejected)).toContain(ABORTED)
+
+    const exiting = new AbortController()
+    subprocess.handler = () => ({ beforeExit: () => { exiting.abort() }, exitCode: null })
+    const exited = await readVideo(ctx, { file_path: 'clip.mp4' }, agentOn('vision-model'), exiting.signal)
+    expect(exited.isError).toBe(true)
+    expect(text(exited)).toContain(ABORTED)
+  })
+
+  it('reports a cancellation while a frame is being decoded or the frames are being listed', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    for (const isCancelled of [isListing, isGrab]) {
+      const controller = new AbortController()
+      subprocess.spawns = []
+      const cancelling = { beforeExit: () => { controller.abort() }, exitCode: null }
+      subprocess.handler = spec => (isCancelled(spec) ? { ...defaultRun(spec), ...cancelling } : defaultRun(spec))
+      const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 3 }, agentOn('vision-model'), controller.signal)
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain(ABORTED)
+      // Nothing was started after the cancelled program.
+      expect(isCancelled(subprocess.spawns.at(-1)!)).toBe(true)
+      expect(subprocess.spawns.filter(isGrab).length).toBeLessThanOrEqual(1)
+    }
+  })
+})
+
+describe('cancellation between programs', () => {
+  it('starts no further program once the call is cancelled between two of them', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    const controller = new AbortController()
+    const save = ctx.attachments.saveImage.bind(ctx.attachments)
+    // The first frame is decoded and stored; the call is cancelled before the second is asked for.
+    vi.spyOn(ctx.attachments, 'saveImage').mockImplementation(async (input) => {
+      const stored = await save(input)
+      controller.abort()
+      return stored
+    })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }, agentOn('vision-model'), controller.signal)
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(ABORTED)
+    expect(grabbedAt(subprocess)).toHaveLength(1)
+  })
+})
+
+describe('one read at a time', () => {
+  /** The file a program was started on. */
+  const fileOf = (spec: SubprocessSpawnSpec): string => spec.argv.find(argument => argument.startsWith('file:')) as string
+
+  /** Resolves once `count` calls have looked up their three programs and reached the line. */
+  async function inLine(subprocess: FakeSubprocess, count: number): Promise<void> {
+    await vi.waitFor(() => { expect(subprocess.lookups).toBe(count * 3) })
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+
+  it('runs reads made at the same moment one after another, each whole', async () => {
+    for (const name of ['a.mp4', 'b.mp4', 'c.mp4']) await clip(name)
+    const { ctx, subprocess } = await setup()
+    // Three agents, or three sessions: nothing above the tool keeps these calls apart.
+    const results = await Promise.all([
+      readVideo(ctx, { file_path: 'a.mp4', frames: 3 }),
+      readVideo(ctx, { file_path: 'b.mp4', frames: 3 }),
+      readVideo(ctx, { file_path: 'c.mp4', frames: 2 }),
+    ])
+    expect(results.map(result => result.isError)).toEqual([false, false, false])
+    expect(subprocess.spawns).toHaveLength(14)
+    expect(subprocess.mostAlive).toBe(1)
+    // Not program by program: every program of one read ran before the first of the next.
+    const order = subprocess.spawns.map(fileOf)
+    expect(order.filter((file, index) => file !== order[index - 1])).toHaveLength(3)
+  })
+
+  it('lets a call cancelled while in line give up at once, without letting the one behind it start early', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    let release = (): void => undefined
+    const held = new Promise<void>((resolve) => { release = resolve })
+    subprocess.handler = spec => (subprocess.spawns.length === 1 ? { ...defaultRun(spec), holds: held } : defaultRun(spec))
+    const first = readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    await inLine(subprocess, 1)
+    expect(subprocess.spawns).toHaveLength(1)
+
+    const controller = new AbortController()
+    const second = readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }, agentOn('vision-model'), controller.signal)
+    const third = readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    try {
+      await inLine(subprocess, 3)
+      controller.abort()
+      const cancelled = await second
+      expect(cancelled.isError).toBe(true)
+      expect(text(cancelled)).toContain(ABORTED)
+      // The first call's program is still running: the cancelled call did not wait for it, and the third did not jump ahead.
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect(subprocess.spawns).toHaveLength(1)
+    } finally {
+      // The line outlives a test: a held program would block every test after this one.
+      release()
+    }
+    expect((await first).isError).toBe(false)
+    expect((await third).isError).toBe(false)
+    expect(subprocess.spawns).toHaveLength(6)
+    expect(subprocess.mostAlive).toBe(1)
+  })
+
+  it('keeps the line moving after a read fails', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = spec => (subprocess.spawns.length === 1 ? { throws: new Error('spawn EACCES') } : defaultRun(spec))
+    const results = await Promise.all([
+      readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }),
+      readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }),
+    ])
+    // Whichever reached the line first met the failing program; the other read went through.
+    expect(results.map(result => result.isError).sort()).toEqual([false, true])
+  })
+
+  it('does not hand the line on while a program it had to stop is still alive', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    let isBroken = false
+    // One listing loses its pipe and only dies a moment after it is told to.
+    subprocess.handler = (spec) => {
+      if (!isListing(spec) || isBroken) return defaultRun(spec)
+      isBroken = true
+      return { ...defaultRun(spec), breaksPipe: new Error('read EPIPE'), holds: new Promise<void>(() => undefined) }
+    }
+    const results = await Promise.all([
+      readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }),
+      readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }),
+    ])
+    expect(results.map(result => result.isError).sort()).toEqual([false, true])
+    expect(subprocess.terminated).toBe(1)
+    expect(subprocess.mostAlive).toBe(1)
+  })
+
+  it('waits for a cancelled program to be gone even when the provider closes its pipe first', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.closesPipeOnTerminate = true
+    const controller = new AbortController()
+    // The first read's listing runs until its call is cancelled, and then takes a moment to die.
+    const endless = new Promise<void>(() => undefined)
+    subprocess.handler = spec => (subprocess.spawns.length === 2 ? { ...defaultRun(spec), holds: endless } : defaultRun(spec))
+    const first = readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }, agentOn('vision-model'), controller.signal)
+    await vi.waitFor(() => { expect(subprocess.spawns).toHaveLength(2) })
+    const second = readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    await inLine(subprocess, 2)
+    controller.abort()
+    const cancelled = await first
+    expect(cancelled.isError).toBe(true)
+    expect(text(cancelled)).toContain(ABORTED)
+    expect((await second).isError).toBe(false)
+    expect(subprocess.mostAlive).toBe(1)
+  })
+
+  it('leaves nothing listening on the signal of a call once it is over', async () => {
+    await clip()
+    const { ctx } = await setup()
+    const controller = new AbortController()
+    const listening = (): number => getEventListeners(controller.signal, 'abort').length
+    const before = listening()
+    const read = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }, agentOn('vision-model'), controller.signal)
+    expect(read.isError).toBe(false)
+    const refused = await readVideo(ctx, { file_path: 'clip.mp4', start: 99 }, agentOn('vision-model'), controller.signal)
+    expect(refused.isError).toBe(true)
+    // A session-long signal would otherwise gather one listener for every read.
+    expect(listening()).toBe(before)
+  })
+})

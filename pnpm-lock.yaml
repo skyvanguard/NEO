@@ -4376,6 +4376,9 @@ importers:
       '@neo/session':
         specifier: workspace:^
         version: link:../../core/session
+      '@neo/subprocess':
+        specifier: workspace:^
+        version: link:../../subprocess/subprocess
       '@neo/system-prompt':
         specifier: workspace:^
         version: link:../../core/system-prompt

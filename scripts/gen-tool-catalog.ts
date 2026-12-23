@@ -321,18 +321,28 @@ const TOOL_PACKAGES: ToolPackage[] = [
     pkg: '@neo/tool-fs',
     dir: 'tool-fs',
     source: 'packages/fs/tool-fs/src/index.ts',
-    requires: ['ctx.tools', 'ctx.fs', 'ctx.systemPrompt', 'ctx.attachments (read_image registration)', 'ctx.llm + an image-capable route (read_image execution)'],
-    writes: ['tool/call', 'fs/write-intent or fs/edit-intent for mutations', 'fs/observed after read presence/absence or successful file operation', 'durable attachment (read_image)', 'tool/result'],
+    requires: [
+      'ctx.tools', 'ctx.fs', 'ctx.systemPrompt', 'ctx.attachments (read_image and read_video registration)',
+      'ctx.subprocess (read_video registration)', 'ctx.llm + an image-capable route (read_image and read_video execution)',
+      'ffmpeg and ffprobe on the host (read_video execution)',
+    ],
+    writes: [
+      'tool/call', 'fs/write-intent or fs/edit-intent for mutations', 'fs/observed after read presence/absence or successful file operation',
+      'durable attachment (read_image, one per read_video frame)', 'tool/result',
+    ],
     async mount(ctx) {
       // The tool needs `fs`; the bare provider is sufficient because policy
       // changes behavior, not schema shape. The catalog seam marker opts into
-      // the attachments-conditional read_image schema without attachment I/O.
+      // the attachments-conditional read_image schema without attachment I/O,
+      // and the subprocess provider into read_video, which spawns nothing
+      // until a call runs.
       await ctx.plugin(LocalFileSystem)
       await ctx.plugin(CatalogAttachmentStore)
+      await ctx.plugin(LocalSubprocessRuntime)
       await ctx.plugin(ToolFs)
     },
     note:
-      'The read-before-write/edit policy is added by `@neo/fs-observation-policy` (an `fs/*` event-gate plugin, no schema change); a deployment that loads these tools is expected to also load it. `read_image` is not registered without `ctx.attachments`; its schema is route-independent, and execution refuses unless the exact routed model declares image input.',
+      'The read-before-write/edit policy is added by `@neo/fs-observation-policy` (an `fs/*` event-gate plugin, no schema change); a deployment that loads these tools is expected to also load it. `read_image` is not registered without `ctx.attachments`; its schema is route-independent, and execution refuses unless the exact routed model declares image input. `read_video` additionally needs `ctx.subprocess` to register and the host\'s ffmpeg to run; it returns sampled frames as images, so it has the same route requirement.',
   },
   {
     pkg: '@neo/tool-fs-search',
