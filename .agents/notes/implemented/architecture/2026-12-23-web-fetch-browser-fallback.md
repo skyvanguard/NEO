@@ -14,11 +14,11 @@ Two constraints bound the answer. No tool description, parameter, output schema 
 
 **The seam gets a named fallback slot.** `WebRuntimeConfig.fetchFallbackProvider` (or `$NEO_WEB_FETCH_FALLBACK_PROVIDER`) names one registered fetch provider, and `ctx.web.fetchFallback(request, signal)` runs it and nothing else. It resolves `undefined` when the deployment names none, and throws the configured-provider codes when the named one is missing or unavailable. `fetch()` is unchanged and never runs the fallback. The slot has no auto-selection, and the service refuses to load when a fallback is named without `fetchProvider`, or with the same id in both: otherwise `fetch()` would have two candidates, or would select the fallback while the first provider is unavailable.
 
-**The consumer decides when to ask.** Whether a result is good enough is known only after extraction, which `@neo/tool-web` owns. `packages/web/tool-web/src/fallback.ts` asks for a second reading when all of this holds: the call asked for `markdown`; the body is HTML and was converted; the status is 2xx, or 401, 403, 429 or 503; the converted text has fewer than 40 words (`MIN_READABLE_WORDS`, the floor the extraction already uses to treat main content as next to nothing); and the HTML has a `<script>` element. The second HTML goes through `documentFromFetch`, the same worker and the same limits, and replaces the first reading only when it is a 2xx HTML page that converts to more text. The document that is kept is the one remembered for the session, so a later part does not ask either provider again. The fallback is asked at most once per call.
+**The consumer decides when to ask.** Whether a result is good enough is known only after extraction, which `@neo/tool-web` owns. `packages/web/tool-web/src/fallback.ts` asks for a second reading when all of this holds: the call asked for `markdown`; the body is HTML and was converted; the status is 2xx, or 401, 403, 429 or 503; the converted text has fewer than 40 words (`MIN_READABLE_WORDS`, the floor the extraction already uses to treat main content as next to nothing; like the extraction library, the count takes a character of a script written without spaces as one word); and the HTML has a `<script>` element. The second HTML goes through `documentFromFetch`, the same worker and the same limits, and replaces the first reading only when it is a 2xx HTML page that converts to 40 words or more, or, when the first reading was itself a 2xx page, to more text than the first. A refusal is replaced only by readable text: the few words a site refused a program with say what happened, and a few words of a consent or login page shown to the browser instead do not. The document that is kept is the one remembered for the session, so a later part does not ask either provider again. The fallback is asked at most once per call.
 
 **The provider is an ordinary fetch provider.** [`@neo/web-fetch-browser`](../../../../packages/web/web-fetch-browser/README.md) registers under the id `browser` and returns a `WebFetchResult` with an HTML body. It applies the URL checks of `@neo/web-fetch-http` before it asks its render service, and the same-host rule to the URL the page ended on. How the browser is isolated is [its own note](2026-12-23-isolated-browser-render-service.md).
 
-**A failed second reading is not a failed call.** Every failure of the fallback (no provider, socket absent, service busy, page blocked, timeout, extraction failure) is caught, logged as a warning and answered with the first reading. Only the caller's cancellation and the tool-call deadline end the call, as they do today.
+**A failed second reading is not a failed call.** Every failure of the fallback (no provider, socket absent, service busy, page blocked, timeout, extraction failure) is caught, logged as a warning and answered with the first reading. Only the caller's cancellation and the tool-call deadline end the call, as they do today. The wait for the provider is raced against its deadline, because a provider may have a step it cannot stop (a name lookup): the deadline holds whatever the provider does with its signal.
 
 **The budget is derived from the tool call's.** The second reading is paid from what the first left of `fetchTimeoutMs`:
 
@@ -34,18 +34,18 @@ With the defaults (30 s) and a first reading of 1 to 2 seconds the provider may 
 
 ## Measurements
 
-One run through the real tool against the running containers, on the reference host, with the default budgets (2026-12-23):
+Two runs through the real tool against the running containers, on the reference host under a load average of about 40, with the default budgets (2026-12-23). Word counts are of the tool's whole text, its header lines included:
 
 | Page | Before | After | Call | Of which browser |
 |---|---|---|---|---|
-| `quotes.toscrape.com/js/` (built by a script) | 19 words | 189 words, the quotes | 5.0 s | 2.5 s |
-| `react.dev/learn` | read | read, browser not asked | 1.6 s | none |
-| `en.wikipedia.org/wiki/Paraguay` | read | read, browser not asked | 3.5 s | none |
-| `www.npmjs.com/package/left-pad` (403 to a program) | HTTP 403 | HTTP 403: the browser got the same challenge page | 4.3 s | 3.5 s |
-| `stackoverflow.com/questions/11227809` (403 to a program) | HTTP 403 | HTTP 403: the same | 4.5 s | 3.6 s |
-| `example.com` (27 words and a script) | 27 words | 141 words | 2.3 s | 0.8 s |
+| `quotes.toscrape.com/js/` (built by a script) | 27 words | 189 words, the quotes | 4.4 and 5.2 s | 2.3 and 2.4 s |
+| `react.dev/learn` | read | read, browser not asked | 1.6 s both | none |
+| `en.wikipedia.org/wiki/Paraguay` | read | read, browser not asked | 3.6 and 4.1 s | none |
+| `www.npmjs.com/package/left-pad` (403 to a program) | HTTP 403 | HTTP 403: the browser got the same challenge page | 3.1 and 4.3 s | 2.1 and 3.5 s |
+| `stackoverflow.com/questions/11227809` (403 to a program) | HTTP 403 | HTTP 403: the same | 4.2 and 10.1 s | 3.4 and 9.1 s |
+| `example.com` (34 words and a script) | 34 words | 141 words | 2.4 and 4.3 s | 0.8 and 1.2 s |
 
-The two sites behind an interactive challenge stay unread. The browser names itself (`HeadlessChrome` in its `User-Agent`) and uses no evasion; waiting 25 seconds on the challenge page changed nothing.
+A third run with a 60-second tool call gave the same results in 2.3 to 6.5 seconds per call. The two sites behind an interactive challenge stay unread, and cost the most: the browser waits on the challenge page until the network goes quiet, once for 9 seconds. The browser names itself (`HeadlessChrome` in its `User-Agent`) and uses no evasion; waiting 25 seconds on the challenge page changed nothing.
 
 ## Alternatives considered
 

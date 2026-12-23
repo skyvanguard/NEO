@@ -21,7 +21,7 @@ Besides the plugin, the package exports the checks it applies, so that another f
 | Export | From | What it is |
 |---|---|---|
 | `validateFetchUrl(url, maxUrlLength)` | `@neo/web-fetch-http` | The request-URL check: `http:` or `https:`, no credentials, bounded length. |
-| `assertPublicHost(url, signal)` | `@neo/web-fetch-http` | The private-address pre-flight: classifies a literal address, resolves a name and classifies every answer. Throws `WEB_BLOCKED_URL`. |
+| `assertPublicHost(url, signal)` | `@neo/web-fetch-http` | The private-address pre-flight: classifies a literal address, resolves a name and classifies every answer. Throws `WEB_BLOCKED_URL` for a private or reserved address and `WEB_PROVIDER_ERROR` when the name does not resolve. The lookup itself cannot be cancelled: the signal is checked before it starts. |
 | `staysOnSameHost(target, current)` | `@neo/web-fetch-http` | The redirect rule below: whether `target` is the same host as `current`. |
 | `isBlockedAddress(ip)` | `@neo/web-fetch-http/address` | The deny-list itself: whether an IPv4 or IPv6 literal is private, loopback, link-local, shared (100.64.0.0/10), multicast or reserved. |
 
