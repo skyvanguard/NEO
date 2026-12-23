@@ -3,11 +3,14 @@
  * kinds of request from one client address list: `CONNECT host:port`, answered with a byte tunnel,
  * and a plain-HTTP request in absolute form, which it sends on as a new request of its own. Either
  * way the destination passes `decideEgress` first and the connection goes to the address that was
- * checked. Every connection is bounded in number, idle time, lifetime and bytes.
+ * checked. Every client connection is bounded in number, idle time, lifetime and bytes, and serves
+ * one request at a time, so the connections to destinations are bounded with it: each belongs to
+ * one client connection and is closed with it.
  *
  * Requests are parsed by Node's HTTP server in its strict mode, and a forwarded request is written
- * again from its parsed parts on a connection used for that request alone, so bytes a client hides
- * in one request cannot become a second request upstream.
+ * again from its parsed parts, with the framing of its body stated by the proxy, on a connection
+ * used for that request alone, so bytes a client hides in one request cannot become a second
+ * request upstream.
  *
  * @module @neo/web-fetch-browser/egress-proxy
  */
@@ -81,10 +84,12 @@ const HOP_BY_HOP: ReadonlySet<string> = new Set([
 ])
 
 /**
- * Request headers the proxy sets itself: `Host` from the request target, and `Expect`, which
- * Node's server has already answered with `100 Continue`.
+ * Request headers the proxy sets itself: `Host` from the request target; `Expect`, which Node's
+ * server has already answered with `100 Continue`; and `Content-Length`, which {@link bodyFraming}
+ * writes again from what the server parsed, so that a client cannot have it removed by naming it
+ * in `Connection`.
  */
-const REPLACED_REQUEST_HEADERS: ReadonlySet<string> = new Set(['host', 'expect'])
+const REPLACED_REQUEST_HEADERS: ReadonlySet<string> = new Set(['host', 'expect', 'content-length'])
 
 const NONE: ReadonlySet<string> = new Set()
 
@@ -109,6 +114,21 @@ export function endToEndHeaders(raw: readonly string[], replaced: ReadonlySet<st
     kept.push(raw[index] as string, raw[index + 1] as string)
   }
   return kept
+}
+
+/**
+ * The headers that frame the body of a forwarded request, from what Node's server parsed: chunked
+ * when the client sent chunks, else the length it declared. Node's client states neither by itself
+ * for a method that usually has no body, and would then write the body as bytes the destination
+ * reads as a second request.
+ *
+ * @param request - the client's request.
+ * @returns the framing headers, names and values alternating; none for a request without a body.
+ */
+function bodyFraming(request: IncomingMessage): string[] {
+  if (request.headers['transfer-encoding'] !== undefined) return ['Transfer-Encoding', 'chunked']
+  const length = request.headers['content-length']
+  return length === undefined ? [] : ['Content-Length', length]
 }
 
 /** The destination, path and `Host` value of a plain-HTTP proxy request. */
@@ -224,9 +244,30 @@ async function tunnel(options: EgressProxyOptions, request: IncomingMessage, cli
   client.once('close', () => { upstream.destroy() })
 }
 
-/** Serve one plain-HTTP request: check the destination, send the request on as a new one, relay the answer. */
-async function forward(options: EgressProxyOptions, request: IncomingMessage, response: ServerResponse): Promise<void> {
+/**
+ * Serve one plain-HTTP request: check the destination, send the request on as a new one, relay the answer.
+ *
+ * @param options - the proxy's policy, connector and bounds.
+ * @param request - the client's request.
+ * @param response - the answer to the client.
+ * @param busy - the client connections that have a request in progress.
+ */
+async function forward(
+  options: EgressProxyOptions,
+  request: IncomingMessage,
+  response: ServerResponse,
+  busy: WeakSet<Socket>,
+): Promise<void> {
   const { limits } = options
+  const client = request.socket
+  // One request at a time per client connection. A browser sends the next one after the answer; a
+  // client that sends several at once would open one destination connection for each.
+  if (busy.has(client)) {
+    refuseRequest(options, response, 400, 'http_request_error')
+    return
+  }
+  busy.add(client)
+  response.once('close', () => { busy.delete(client) })
   const target = parseForwardTarget(request.url as string)
   if (target === undefined) {
     refuseRequest(options, response, 400, 'http_request_error')
@@ -242,6 +283,9 @@ async function forward(options: EgressProxyOptions, request: IncomingMessage, re
 
   const startedAt = performance.now()
   const socket = options.connect(decision.address, decision.port)
+  socket.on('error', () => {
+    // Refused, reset or unreachable, possibly before the request below listens. Its close handler answers.
+  })
   let answered = false
   let failure: EgressFailure = 'connection_refused'
   let bytes = 0
@@ -260,7 +304,7 @@ async function forward(options: EgressProxyOptions, request: IncomingMessage, re
   const upstream = httpRequest({
     method: request.method,
     path: target.path,
-    headers: [...endToEndHeaders(request.rawHeaders, REPLACED_REQUEST_HEADERS), 'Host', target.hostHeader],
+    headers: [...endToEndHeaders(request.rawHeaders, REPLACED_REQUEST_HEADERS), 'Host', target.hostHeader, ...bodyFraming(request)],
     setHost: false,
     // One connection per forwarded request, to the checked address, never reused. No `agent` option
     // at all: Node uses `createConnection` only then, and an agent, even `false`, would open its own
@@ -297,6 +341,8 @@ async function forward(options: EgressProxyOptions, request: IncomingMessage, re
     }
     options.onEvent({ kind: 'served', via: 'http', port: decision.port, bytes, ms: Math.round(performance.now() - startedAt) })
   })
+  // The destination's side lives no longer than the answer it is for, and so no longer than the
+  // client connection, whose idle time and lifetime the server bounds.
   response.once('close', () => { socket.destroy() })
   request.on('data', account).pipe(upstream)
 }
@@ -330,8 +376,15 @@ export function createEgressProxy(options: EgressProxyOptions): Server {
     const lifetime = setTimeout(() => { socket.destroy() }, limits.maxConnectionMs)
     socket.once('close', () => { clearTimeout(lifetime) })
   })
-  // The socket of a CONNECT is the TCP socket the server accepted.
-  server.on('connect', (request, client, head) => { void tunnel(options, request, client as Socket, head) })
-  server.on('request', (request, response) => { void forward(options, request, response) })
+  const busy = new WeakSet<Socket>()
+  // What either handler throws is a fault of this proxy, not an answer: the client's connection is
+  // closed and the process goes on serving the others.
+  server.on('connect', (request, client, head) => {
+    // The socket of a CONNECT is the TCP socket the server accepted.
+    tunnel(options, request, client as Socket, head).catch(() => { client.destroy() })
+  })
+  server.on('request', (request, response) => {
+    forward(options, request, response, busy).catch(() => { request.socket.destroy() })
+  })
   return server
 }

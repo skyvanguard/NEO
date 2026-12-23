@@ -287,6 +287,74 @@ describe('a plain-HTTP request through the proxy', () => {
     expect(proxy.resolved).toEqual([])
   })
 
+  it.each([
+    ['chunks on a method that usually has no body', ['Transfer-Encoding: chunked'], '5\r\nhello\r\n0\r\n\r\n'],
+    ['a length the client asked to have removed', ['Content-Length: 5', 'Connection: content-length'], 'hello'],
+  ])('frames a body sent as %s, so that the destination reads one request', async (_case, framing, body) => {
+    const seen: string[] = []
+    const origin = await startOrigin((request, response) => {
+      const chunks: Buffer[] = []
+      request.on('data', (chunk: Buffer) => { chunks.push(chunk) })
+      request.on('end', () => {
+        seen.push(`${request.method} ${request.url} [${Buffer.concat(chunks).toString('utf8')}]`)
+        response.end('ok')
+      })
+    })
+    const proxy = await startProxy({ routes: { [`${PUBLIC}:80`]: origin } })
+
+    const answer = await raw(proxy, [`DELETE http://${PUBLIC}/item HTTP/1.1`, `Host: ${PUBLIC}`, ...framing, 'Connection: close', '', body].join('\r\n'))
+
+    expect(answer.startsWith('HTTP/1.1 200 OK')).toBe(true)
+    expect(seen).toEqual(['DELETE /item [hello]'])
+  })
+
+  it('serves one request at a time on a connection: a second sent before the answer is refused and opens nothing', async () => {
+    const origin = await startOrigin((_request, response) => {
+      setTimeout(() => { response.end('first') }, 60)
+    })
+    const proxy = await startProxy({ routes: { [`${PUBLIC}:80`]: origin } })
+    const one = `GET http://${PUBLIC}/one HTTP/1.1\r\nHost: ${PUBLIC}\r\n\r\n`
+
+    const answer = await raw(proxy, `${one}${one}`)
+
+    expect(answer.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 200', 'HTTP/1.1 400'])
+    expect(answer).toContain(refusal('http_request_error'))
+    expect(proxy.connects).toEqual([`${PUBLIC}:80`])
+  })
+
+  it('takes the next request on the same connection once the first is answered', async () => {
+    const origin = await startOrigin((request, response) => { response.end(`answer to ${request.url}`) })
+    const proxy = await startProxy({ routes: { [`${PUBLIC}:80`]: origin } })
+    const socket = netConnect(proxy.port, LOCAL)
+    cleanup.push(() => { socket.destroy() })
+    let seen = ''
+    socket.on('data', (chunk: Buffer) => { seen += chunk.toString('latin1') })
+
+    socket.write(`GET http://${PUBLIC}/one HTTP/1.1\r\nHost: ${PUBLIC}\r\n\r\n`)
+    await until(() => seen.includes('answer to /one'))
+    socket.write(`GET http://${PUBLIC}/two HTTP/1.1\r\nHost: ${PUBLIC}\r\n\r\n`)
+    await until(() => seen.includes('answer to /two'))
+
+    expect(seen.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 200', 'HTTP/1.1 200'])
+  })
+
+  it('closes the destination\'s side when the client connection closes before the answer', async () => {
+    let destination: Socket | undefined
+    const origin = await startTcp((socket) => {
+      // Reading is what lets this side see the proxy close the connection.
+      socket.resume()
+      destination = socket
+    })
+    const proxy = await startProxy({ routes: { [`${PUBLIC}:80`]: origin } })
+    const socket = netConnect(proxy.port, LOCAL)
+    socket.write(`GET http://${PUBLIC}/silent HTTP/1.1\r\nHost: ${PUBLIC}\r\n\r\n`)
+    await until(() => destination !== undefined)
+
+    socket.destroy()
+
+    await closed(destination as Socket)
+  })
+
   it('does not follow a redirect: the answer goes back as it is, and the next request is judged on its own', async () => {
     const origin = await startOrigin((_request, response) => {
       response.writeHead(302, { location: 'http://192.168.1.10:8080/admin' })
@@ -689,6 +757,17 @@ describe('who may use the proxy, and for how long', () => {
 
     expect(performance.now() - startedAt).toBeLessThan(3_000)
     await until(() => upstreamClosed)
+  })
+
+  it('closes the client\'s connection, and keeps serving, when a handler fails', async () => {
+    // No route for this address: the connector of these tests throws, as a fault inside the proxy would.
+    const origin = await startOrigin((_request, response) => { response.end('still serving') })
+    const proxy = await startProxy({ routes: { [`${PUBLIC}:80`]: origin } })
+
+    expect(await raw(proxy, 'GET http://203.0.113.99/ HTTP/1.1\r\nHost: 203.0.113.99\r\n\r\n')).toBe('')
+    expect(await raw(proxy, 'CONNECT 203.0.113.99:443 HTTP/1.1\r\nHost: 203.0.113.99:443\r\n\r\n')).toBe('')
+
+    expect((await viaProxy(proxy, `http://${PUBLIC}/`)).body).toBe('still serving')
   })
 
   it('refuses a request that hides a second one behind two lengths', async () => {
