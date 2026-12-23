@@ -392,39 +392,39 @@ describe('runWorkerMain', () => {
     })
   })
 
-  it('compileErrorMessage: hints a SyntaxError and passes other errors through bare', () => {
-    const hinted = compileErrorMessage(new SyntaxError('Unexpected token'))
-    expect(hinted).toContain('Unexpected token')
-    expect(hinted).toContain('template literal')
-    // Another Error subclass is not a parse failure: its message, no hint.
+  it('compileErrorMessage: says nothing ran for a SyntaxError and passes other errors through bare', () => {
+    expect(compileErrorMessage(new SyntaxError('Unexpected token'))).toBe(
+      'Unexpected token\nThe program did not run: it parsed, and V8 then rejected it at compile time. Fix this and send the whole program again.',
+    )
+    // Another Error subclass is not a compile failure: its message, nothing appended.
     expect(compileErrorMessage(new RangeError('nope'))).toBe('nope')
-    // A non-Error value is stringified, also without the hint.
+    // A non-Error value is stringified, also with nothing appended.
     expect(compileErrorMessage('raw')).toBe('raw')
   })
 
-  it('reports a syntax error in the generated program with an actionable hint', async () => {
+  it('reports a program V8 refuses to compile, saying that nothing ran', async () => {
     const port = new FakePort()
-    // A string literal with a real newline — the dominant model mistake; this
-    // fails to compile, so the program never runs.
-    await runWorkerMain(port, { ...BOOT, code: 'const x = "line one\nline two"; return x', namespaces: [] }, fakeStreams())
+    // A name declared twice passes the host's type-strip, which checks syntax
+    // only, and fails here: the kind of mistake that reaches this compile.
+    await runWorkerMain(port, { ...BOOT, code: 'console.log("ran"); const a = 1; const a = 2; return a', namespaces: [] }, fakeStreams())
     const done = port.done()
     expect(done?.type).toBe('done')
     const message = done?.type === 'done' ? done.error?.message ?? '' : ''
     expect(done?.type === 'done' ? done.error?.kind : undefined).toBe('exception')
-    // The bare parser message is kept, and the hint is appended.
-    expect(message).toContain('template literal')
-    expect(message).toContain('failed to parse')
+    // V8's message names the cause; the appended line says the program never started.
+    expect(message).toContain("Identifier 'a' has already been declared")
+    expect(message).toContain('rejected it at compile time')
     expect(done?.type === 'done' ? done.value : undefined).toBeUndefined()
     // The log capture never saw output: the program did not run.
     expect(port.logs()).toEqual([])
   })
 
-  it('does not append the syntax hint to an ordinary runtime throw', async () => {
+  it('does not say a program did not run when it threw while running', async () => {
     const port = new FakePort()
     await runWorkerMain(port, { ...BOOT, code: 'throw new Error("boom")', namespaces: [] }, fakeStreams())
     const message = (() => { const d = port.done(); return d?.type === 'done' ? d.error?.message ?? '' : '' })()
     expect(message).toContain('boom')
-    expect(message).not.toContain('failed to parse')
+    expect(message).not.toContain('did not run')
   })
 
   it('reports a thrown program error on the done message', async () => {
