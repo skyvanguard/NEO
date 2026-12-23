@@ -1,6 +1,7 @@
 /**
  * Builds small, valid PDF files for the tests, so the suite carries no opaque binary for the
- * ordinary cases: text pages, pages without any text, and a document-information dictionary.
+ * ordinary cases: text pages, pages without any text, a document-information dictionary, and a
+ * page tree with one damaged entry.
  */
 
 /** What goes into a generated PDF. */
@@ -11,6 +12,8 @@ export interface PdfSpec {
   readonly title?: string
   /** The document's author, written to its information dictionary. */
   readonly author?: string
+  /** Index of a page whose entry in the page tree points at an object the file does not have, as a damaged file can. */
+  readonly damagedPage?: number
 }
 
 /** A PDF literal string: parentheses and backslashes escaped. */
@@ -35,9 +38,10 @@ export function buildPdf(spec: PdfSpec): Uint8Array {
   const pageCount = spec.pages.length
   // Object numbers: 1 catalog, 2 page tree, 3 font, 4 information, then a page and its content per page.
   const pageObject = (index: number): number => 5 + index * 2
+  const missingObject = pageObject(pageCount)
   const objects: string[] = [
     '<< /Type /Catalog /Pages 2 0 R >>',
-    `<< /Type /Pages /Kids [${spec.pages.map((_, index) => `${pageObject(index)} 0 R`).join(' ')}] /Count ${pageCount} >>`,
+    `<< /Type /Pages /Kids [${spec.pages.map((_, index) => `${index === spec.damagedPage ? missingObject : pageObject(index)} 0 R`).join(' ')}] /Count ${pageCount} >>`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     `<<${spec.title === undefined ? '' : ` /Title ${literal(spec.title)}`}${spec.author === undefined ? '' : ` /Author ${literal(spec.author)}`} >>`,
   ]

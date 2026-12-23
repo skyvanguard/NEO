@@ -615,6 +615,25 @@ describe('web_fetch through the real registry and the real extraction worker', (
     await fiber.dispose()
   })
 
+  it('remembers a document for the session that read it, and fetches again for another session', async () => {
+    const lines = Array.from({ length: 4_000 }, (_, index) => `line ${index} of the page`).join('\n')
+    const { provider, requested } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'text', content: lines } }))
+    const { ctx, fiber } = await mountTools({ webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    type Reader = NonNullable<Parameters<typeof ctx.tools.execute>[0]['agent']>
+    let counter = 0
+    const callAs = (session: string, args: unknown): Promise<ToolExecutionResult> => ctx.tools.execute({
+      signal: testToolSignal, callId: CallId(`reader-${++counter}`), name: 'web_fetch', arguments: args, agent: { id: session } as Reader,
+    })
+
+    const first = fetchValue(await callAs('session-a', { url: 'https://a.test/long?token=once' }))
+    expect(fetchValue(await callAs('session-a', { url: 'https://a.test/long?token=once', start: first.next })).start).toBe(30_000)
+    expect(requested).toHaveLength(1)
+    // One registration serves every session, and the same request from another one is a new fetch, not session a's snapshot.
+    expect(fetchValue(await callAs('session-b', { url: 'https://a.test/long?token=once', start: first.next })).start).toBe(30_000)
+    expect(requested).toHaveLength(2)
+    await fiber.dispose()
+  })
+
   it('fetches the page when a later part is asked for and the document is not remembered', async () => {
     const { provider, requested } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'text', content: '0123456789' } }))
     const { fiber, call } = await mountTools({ webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
@@ -651,11 +670,15 @@ describe('web_fetch through the real registry and the real extraction worker', (
   it('falls back to the HTML as received when extraction cannot finish within its budget', async () => {
     // One millisecond is less than a worker needs to start, so both attempts time out.
     const { provider } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'html', content: ARTICLE } }))
-    const { fiber, call } = await mountTools({ config: { fetchExtractTimeoutMs: 1 }, webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    const { ctx, fiber, call } = await mountTools({ config: { fetchExtractTimeoutMs: 1 }, webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    const warn = vi.spyOn(ctx.logger, 'warn')
     const out = await call('web_fetch', { url: 'https://a.test/tides', max_chars: 100_000 })
     expect(out.isError).toBe(false)
     expect(out.value).toMatchObject({ kind: 'html', content: ARTICLE })
     expect(textOf(out)).toContain('(This page could not be converted to markdown; the text above is its HTML as received.)')
+    // The model reads a fallback; the host's log is where each worker that did not reply is named.
+    const lost = 'web_fetch: an extraction worker ended without a reply: Error: extraction exceeded its 1 ms budget'
+    expect(warn.mock.calls).toEqual([[lost], [lost]])
     await fiber.dispose()
   })
 
@@ -728,7 +751,7 @@ describe('web_fetch reads a PDF through the real registry and the real extractio
     const { fiber, call } = await mountPdf(buildPdf({ pages: [['First.'], ['Second.'], ['Third.']] }), { fetchPdfMaxPages: 2 })
     const out = await call('web_fetch', { url: 'https://a.test/long.pdf' })
     expect(out.value).toMatchObject({ kind: 'pdf', pages: 3, truncated: true, content: '[Page 1 of 3]\n\nFirst.\n\n[Page 2 of 3]\n\nSecond.' })
-    expect(textOf(out).endsWith('(Only the first pages of this PDF were read, so the text ends before the document does.)')).toBe(true)
+    expect(textOf(out).endsWith('(Only part of the text of this PDF is returned, so it ends before the document does.)')).toBe(true)
     expect(out.meta).toEqual({ url: 'https://a.test/long.pdf', statusCode: 200, truncated: true })
     await fiber.dispose()
   })
@@ -756,12 +779,22 @@ describe('web_fetch reads a PDF through the real registry and the real extractio
     await damaged.fiber.dispose()
   })
 
-  it('fails with the budget it exceeded when the worker cannot finish in time', async () => {
+  it('fails with the budget it exceeded when the worker cannot finish in time, and logs the worker it lost', async () => {
     // One millisecond is less than a worker needs to start.
-    const { fiber, call } = await mountPdf(buildPdf({ pages: [['First.']] }), { fetchExtractTimeoutMs: 1 })
+    const { ctx, fiber, call } = await mountPdf(buildPdf({ pages: [['First.']] }), { fetchExtractTimeoutMs: 1 })
+    const warn = vi.spyOn(ctx.logger, 'warn')
     const out = await call('web_fetch', { url: 'https://a.test/slow.pdf' })
     expect(out.error?.info?.code).toBe('WEB_PDF_UNREADABLE')
     expect(textOf(out)).toContain('could not read this PDF: extraction exceeded its 1 ms budget')
+    expect(warn.mock.calls).toEqual([['web_fetch: an extraction worker ended without a reply: Error: extraction exceeded its 1 ms budget']])
+    await fiber.dispose()
+  })
+
+  it('returns the pages before a damaged one, and says the document was not read to its end', async () => {
+    const { fiber, call } = await mountPdf(buildPdf({ pages: [['First.'], ['Second.'], ['Third.']], damagedPage: 2 }))
+    const out = await call('web_fetch', { url: 'https://a.test/damaged.pdf' })
+    expect(out.value).toMatchObject({ kind: 'pdf', pages: 3, truncated: true, content: '[Page 1 of 3]\n\nFirst.\n\n[Page 2 of 3]\n\nSecond.' })
+    expect(textOf(out)).toContain('(Only part of the text of this PDF is returned, so it ends before the document does.)')
     await fiber.dispose()
   })
 })
@@ -779,6 +812,17 @@ describe('the extraction limits are plugin config', () => {
     await ctx.plugin(WebRuntime, {})
     await expect(ctx.plugin(ToolWeb, config))
       .rejects.toThrow(new RegExp(`tool-web: ${key} must be a positive integer`))
+  })
+
+  it('rejects an extraction budget longer than a timer can wait, which Node would turn into one millisecond', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(WebRuntime, {})
+    await expect(ctx.plugin(ToolWeb, { fetchExtractTimeoutMs: 2_147_483_648 }))
+      .rejects.toThrow('tool-web: fetchExtractTimeoutMs must be no greater than 2147483647')
+    const fiber = await ctx.plugin(ToolWeb, { fetchExtractTimeoutMs: 2_147_483_647 })
+    await fiber.dispose()
   })
 
   it('loads a config that still sets the removed fetchMaxOutputChars, and ignores it', async () => {

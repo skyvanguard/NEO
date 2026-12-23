@@ -52,7 +52,7 @@ describe('the source closure of the extraction worker', () => {
   const { files, edges } = closure(join(srcDir, 'worker.ts'))
 
   it('is the worker entry and the pure extraction modules, and nothing of the host side', () => {
-    expect(files).toEqual(['extract.ts', 'html-markdown.ts', 'metadata.ts', 'pdf.ts', 'worker.ts'])
+    expect(files).toEqual(['bounds.ts', 'extract.ts', 'html-markdown.ts', 'pdf.ts', 'worker.ts'])
   })
 
   it('imports relative modules by their .ts file name', () => {

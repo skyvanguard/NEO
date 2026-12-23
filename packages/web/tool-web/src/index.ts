@@ -27,7 +27,7 @@ export {
   fetchMetaFromResult,
 } from './fetch.ts'
 export type { WebFetchArgs, WebFetchInput, WebFetchMeta, WebFetchOutput } from './fetch.ts'
-export type { DocumentLimits, WebDocument, WebDocumentKind, WebFetchFormat } from './document.ts'
+export type { DocumentLimits, ExtractionFailureReport, WebDocument, WebDocumentKind, WebFetchFormat } from './document.ts'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'tool-web'
@@ -95,6 +95,9 @@ export const Config: z<Config> = z.object({
 /** Complete config after schemastery applies every field default. */
 type ResolvedConfig = Required<Config>
 
+/** The longest delay a Node timer takes; a longer one is coerced to 1 ms. */
+const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647
+
 /** Configured counts, timeouts, the memory limit, and the page limit must be positive integers. */
 function assertPositiveInteger(name: string, value: number): void {
   if (!Number.isInteger(value) || value < 1) {
@@ -118,6 +121,10 @@ export function apply(ctx: Context, config: Config): void {
   assertPositiveInteger('fetchTimeoutMs', resolved.fetchTimeoutMs)
   assertPositiveInteger('searchTimeoutMs', resolved.searchTimeoutMs)
   assertPositiveInteger('fetchExtractTimeoutMs', resolved.fetchExtractTimeoutMs)
+  // This one is a timer in this package: past Node's maximum it would fire at once and fail every extraction.
+  if (resolved.fetchExtractTimeoutMs > MAX_NODE_TIMER_DELAY_MS) {
+    throw new Error(`tool-web: fetchExtractTimeoutMs must be no greater than ${MAX_NODE_TIMER_DELAY_MS}`)
+  }
   assertPositiveInteger('fetchExtractMemoryMb', resolved.fetchExtractMemoryMb)
   assertPositiveInteger('fetchPdfMaxPages', resolved.fetchPdfMaxPages)
   if (resolved.search) {

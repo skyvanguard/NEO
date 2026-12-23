@@ -65,6 +65,21 @@ describe('the limits of one reading', () => {
   })
 })
 
+describe('a damaged page', () => {
+  it('ends the reading, and the pages before it are returned', async () => {
+    expect(await extractPdf(buildPdf({ ...report, damagedPage: 2 }), NO_PAGE_LIMIT, NO_TIME_LIMIT)).toEqual({
+      text: '[Page 1 of 3]\n\nQuarterly report\nRevenue rose (slightly).\n\n[Page 2 of 3]\n\nSecond page of the report.',
+      pages: 3,
+      pagesRead: 2,
+    })
+  })
+
+  it('makes the file unreadable when it is the first page', async () => {
+    expect(await extractPdf(buildPdf({ ...report, damagedPage: 0 }), NO_PAGE_LIMIT, NO_TIME_LIMIT))
+      .toEqual({ unreadable: 'it is not a readable PDF (UnknownErrorException: Page dictionary kid reference points to wrong type of object.)' })
+  })
+})
+
 describe('a PDF without text to return', () => {
   it('reports empty text for a document whose pages have no text layer', async () => {
     expect(await extractPdf(buildPdf({ pages: [[], [], []] }), NO_PAGE_LIMIT, NO_TIME_LIMIT)).toEqual({ text: '', pages: 3, pagesRead: 3 })

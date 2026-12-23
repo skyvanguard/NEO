@@ -14,14 +14,15 @@ import { buildPdf } from './pdf-fixture.ts'
  */
 
 const LIMITS: ExtractionLimits = { timeoutMs: 20_000, memoryMb: 256 }
-const TASK: PageTask = { kind: 'page', html: '<p>x</p>' }
+const NO_CUT = 1_000_000
+const TASK: PageTask = { kind: 'page', html: '<p>x</p>', maxChars: NO_CUT }
 const article = readFileSync(new URL('./fixtures/article.html', import.meta.url), 'utf8')
 const fixture = (name: string): string => fileURLToPath(new URL(`./fixtures/workers/${name}.mjs`, import.meta.url))
 const live = (): AbortSignal => new AbortController().signal
 
 describe('the extraction worker, from source', () => {
   it('extracts the main content and the metadata of an article', async () => {
-    const reply = await runExtraction({ kind: 'article', html: article, url: 'https://harbour.test/tides' }, LIMITS, live())
+    const reply = await runExtraction({ kind: 'article', html: article, url: 'https://harbour.test/tides', maxChars: NO_CUT }, LIMITS, live())
     expect(reply.title).toBe('How tides work')
     expect(reply.author).toBe('Ada Marsh')
     expect(reply.site).toBe('Harbour Notes')
@@ -36,7 +37,7 @@ describe('the extraction worker, from source', () => {
   })
 
   it('converts a whole page when asked for no main-content selection', async () => {
-    const reply = await runExtraction({ kind: 'page', html: article }, LIMITS, live())
+    const reply = await runExtraction({ kind: 'page', html: article, maxChars: NO_CUT }, LIMITS, live())
     // No metadata: the whole-page conversion selects nothing and reads nothing about the page.
     expect(Object.keys(reply)).toEqual(['markdown'])
     expect(reply.markdown).toContain('Popular posts')
@@ -44,16 +45,27 @@ describe('the extraction worker, from source', () => {
   })
 
   it('replies without markdown for a page nested too deeply to convert', async () => {
-    const reply = await runExtraction({ kind: 'article', html: '<div>'.repeat(5_000), url: 'https://deep.test/' }, LIMITS, live())
+    const reply = await runExtraction({ kind: 'article', html: '<div>'.repeat(5_000), url: 'https://deep.test/', maxChars: NO_CUT }, LIMITS, live())
     expect(reply).toEqual({})
   })
 
   it('reads the text of a PDF, page by page', async () => {
     const data = buildPdf({ pages: [['First page.'], ['Second page.']], title: 'Two pages' })
-    const reply = await runExtraction({ kind: 'pdf', data, maxPages: 10, softBudgetMs: 60_000 }, LIMITS, live())
+    const reply = await runExtraction({ kind: 'pdf', data, maxPages: 10, softBudgetMs: 60_000, maxChars: NO_CUT }, LIMITS, live())
     expect(reply).toEqual({ text: '[Page 1 of 2]\n\nFirst page.\n\n[Page 2 of 2]\n\nSecond page.', pages: 2, pagesRead: 2, title: 'Two pages' })
     // The task was copied into the worker: the caller's bytes are still its own.
     expect(data.byteLength).toBeGreaterThan(0)
+  })
+
+  it('replies with no more text than the task allows, and marks what it cut', async () => {
+    const page = await runExtraction({ kind: 'page', html: `<p>${'word '.repeat(200)}</p>`, maxChars: 14 }, LIMITS, live())
+    expect(page).toEqual({ markdown: 'word word word', cut: true })
+    const main = await runExtraction({ kind: 'article', html: article, url: 'https://harbour.test/tides', maxChars: 30 }, LIMITS, live())
+    expect(main.markdown).toHaveLength(30)
+    expect(main).toMatchObject({ title: 'How tides work', cut: true })
+    const data = buildPdf({ pages: [['First page.'], ['Second page.']] })
+    const pdf = await runExtraction({ kind: 'pdf', data, maxPages: 10, softBudgetMs: 60_000, maxChars: 13 }, LIMITS, live())
+    expect(pdf).toEqual({ text: '[Page 1 of 2]', pages: 2, pagesRead: 2, cut: true })
   })
 
   it('has no network globals inside the worker', async () => {
@@ -89,6 +101,13 @@ describe('a worker that ends without a reply', () => {
 
   it('fails when the worker throws', async () => {
     await expect(runWorker(fixture('throw'), TASK, LIMITS, live())).rejects.toThrow(new ExtractionFailure('extraction failed: boom'))
+  })
+
+  it('quotes no more than 200 characters of what the worker threw, and keeps the whole error as the cause', async () => {
+    const failure = await runWorker(fixture('throw-long'), TASK, LIMITS, live()).catch((error: unknown) => error)
+    expect(failure).toBeInstanceOf(ExtractionFailure)
+    expect((failure as Error).message).toBe(`extraction failed: ${'x'.repeat(200)}`)
+    expect(((failure as Error).cause as Error).message).toHaveLength(5_000)
   })
 
   it('fails when the worker exits cleanly before replying', async () => {
@@ -198,6 +217,26 @@ describe('the limit on work that runs at once', () => {
     await expect(third).resolves.toBe('behind')
   })
 
+  it('ignores an abort that comes after the turn was taken: the work runs on and the line behind it is intact', async () => {
+    const limit = new ConcurrencyLimit(1)
+    const [running, waited, behind] = [heldWork(), heldWork(), heldWork()]
+    const controller = new AbortController()
+    const first = limit.run(live(), running.start)
+    const second = limit.run(controller.signal, waited.start)
+    const third = limit.run(live(), behind.start)
+    running.end('done')
+    await expect(first).resolves.toBe('done')
+    expect(waited.started()).toBe(true)
+
+    // Its place in line is already spent: were it still listening, this abort would drop the last waiter instead.
+    controller.abort(new Error('aborted while it runs'))
+    waited.end('ran on')
+    await expect(second).resolves.toBe('ran on')
+    expect(behind.started()).toBe(true)
+    behind.end('behind')
+    await expect(third).resolves.toBe('behind')
+  })
+
   it('starts nothing for a caller that has already aborted, and spends no turn on it', async () => {
     const limit = new ConcurrencyLimit(1)
     const [refused, next] = [heldWork(), heldWork()]
@@ -232,7 +271,8 @@ describe('the limit on work that runs at once', () => {
   })
 
   it('reads more pages at once than there are turns, each to its own reply', async () => {
-    const replies = await Promise.all(Array.from({ length: 6 }, (_, index) => runExtraction({ kind: 'page', html: `<p>page ${index}</p>` }, LIMITS, live())))
+    const pages = Array.from({ length: 6 }, (_, index): PageTask => ({ kind: 'page', html: `<p>page ${index}</p>`, maxChars: NO_CUT }))
+    const replies = await Promise.all(pages.map(task => runExtraction(task, LIMITS, live())))
     expect(replies.map(reply => reply.markdown)).toEqual(['page 0', 'page 1', 'page 2', 'page 3', 'page 4', 'page 5'])
   })
 })

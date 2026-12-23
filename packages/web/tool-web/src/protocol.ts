@@ -14,12 +14,16 @@ export type PageTask =
     readonly html: string
     /** The page's final URL: it resolves relative links and selects site-specific extraction. */
     readonly url: string
+    /** The most characters of markdown to reply with. */
+    readonly maxChars: number
   }
   | {
     /** Convert the whole page, with no main-content selection. */
     readonly kind: 'page'
     /** The decoded HTML body. */
     readonly html: string
+    /** The most characters of markdown to reply with. */
+    readonly maxChars: number
   }
 
 /** A request to read the text of one PDF. */
@@ -32,6 +36,8 @@ export interface PdfTask {
   readonly maxPages: number
   /** Milliseconds after which the worker starts no further page and replies with those it has read. */
   readonly softBudgetMs: number
+  /** The most characters of text to reply with. */
+  readonly maxChars: number
 }
 
 /** What the worker is asked to turn into text. */
@@ -59,6 +65,8 @@ export interface PageMetadata {
 export interface ExtractionReply extends PageMetadata {
   /** The page as markdown. */
   readonly markdown?: string
+  /** Present when `markdown` is only the beginning: the conversion was longer than the task's `maxChars`. */
+  readonly cut?: true
 }
 
 /** The worker's answer to a {@link PdfTask}: the text it read, or why the file could not be read. */
@@ -68,8 +76,10 @@ export type PdfReply =
     readonly text: string
     /** Pages in the document. */
     readonly pages: number
-    /** Pages read, from the first; fewer than `pages` when the page limit or the time budget ended the reading. */
+    /** Pages read, from the first; fewer than `pages` when the page limit, the time budget or a damaged page ended the reading. */
     readonly pagesRead: number
+    /** Present when `text` is only the beginning: the pages read held more than the task's `maxChars`. */
+    readonly cut?: true
     /** The document's title, when its information dictionary states one. */
     readonly title?: string
     /** The document's author, when its information dictionary states one. */

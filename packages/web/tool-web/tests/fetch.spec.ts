@@ -90,13 +90,22 @@ describe('reading a document in parts', () => {
   it('bounds the default part in bytes, so text in any script stays under the spill threshold', () => {
     for (const character of ['a', 'ñ', '東', '😀']) {
       const part = partOfDocument(document(character.repeat(120_000)), 0)
-      expect(Buffer.byteLength(part.content)).toBeLessThanOrEqual(45_000)
+      expect(Buffer.byteLength(part.content)).toBeLessThanOrEqual(43_000)
       expect(Buffer.byteLength(part.content)).toBeGreaterThan(29_000)
       expect(part.content.isWellFormed()).toBe(true)
     }
     // Mixed text converges too: mostly one-byte characters with a three-byte tail.
     const mixed = partOfDocument(document('a'.repeat(20_000) + '東'.repeat(60_000)), 0)
-    expect(Buffer.byteLength(mixed.content)).toBeLessThanOrEqual(45_000)
+    expect(Buffer.byteLength(mixed.content)).toBeLessThanOrEqual(43_000)
+  })
+
+  it('keeps the whole default result under the spill threshold at its largest: longest URL, longest metadata, three-byte text', () => {
+    const longest = '東'.repeat(300)
+    const whole = document('東'.repeat(120_000), {
+      url: `https://a.test/${'p'.repeat(2_033)}`, title: longest, author: longest, published: longest, site: longest, wordCount: 120_000, truncated: true,
+    })
+    expect(whole.url).toHaveLength(2_048)
+    expect(Buffer.byteLength(formatFetchOutput(partOfDocument(whole, 0)))).toBeLessThan(50_000)
   })
 
   it('never splits a surrogate pair at either edge of a part', () => {
@@ -151,19 +160,19 @@ describe('the text a direct call shows', () => {
       .toContain('\n\n(Characters 60000-70000 of 70000. This is the end of the text.)')
   })
 
-  it('shows the page count of a PDF and says when only its first pages were read', () => {
+  it('shows the page count of a PDF and says when only part of its text is returned', () => {
     const pdf = value({ kind: 'pdf', title: 'Paper', pages: 900, content: '[Page 1 of 900]\n\none', totalChars: 20 })
     expect(formatFetchOutput(pdf)).toBe('Fetched https://a.test/page (HTTP 200)\nTitle: Paper\nPages: 900\n\n[Page 1 of 900]\n\none')
     expect(formatFetchOutput({ ...pdf, truncated: true })).toBe(
-      'Fetched https://a.test/page (HTTP 200)\nTitle: Paper\nPages: 900\n\n[Page 1 of 900]\n\none\n\n(Only the first pages of this PDF were read, so the text ends before the document does.)',
+      'Fetched https://a.test/page (HTTP 200)\nTitle: Paper\nPages: 900\n\n[Page 1 of 900]\n\none\n\n(Only part of the text of this PDF is returned, so it ends before the document does.)',
     )
   })
 
-  it('says the download was cut at the size limit', () => {
+  it('says the page was cut at a size limit when the document is truncated', () => {
     expect(formatFetchOutput(value({ truncated: true })))
-      .toBe('Fetched https://a.test/page (HTTP 200)\n\nbody\n\n(The download was cut at the size limit, so the text ends before the page does.)')
+      .toBe('Fetched https://a.test/page (HTTP 200)\n\nbody\n\n(This page was cut at a size limit, so the text ends before the page does.)')
     expect(formatFetchOutput(value({ truncated: true, content: 'x'.repeat(10), totalChars: 20, next: 10 }))).toContain(
-      'start=10.)\n(The download was cut at the size limit, so the text ends before the page does.)',
+      'start=10.)\n(This page was cut at a size limit, so the text ends before the page does.)',
     )
   })
 

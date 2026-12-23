@@ -10,7 +10,7 @@
 import { Defuddle } from 'defuddle/node'
 import { parseHTML } from 'linkedom'
 import { exceedsConversionDepth, pageToMarkdown } from './html-markdown.ts'
-import { metadataField } from './metadata.ts'
+import { metadataField } from './bounds.ts'
 import type { ExtractionReply, PageMetadata } from './protocol.ts'
 
 /**

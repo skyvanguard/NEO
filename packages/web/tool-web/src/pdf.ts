@@ -11,7 +11,7 @@
  */
 
 import { getDocumentProxy } from 'unpdf'
-import { metadataField } from './metadata.ts'
+import { metadataField } from './bounds.ts'
 import type { PdfReply } from './protocol.ts'
 
 /** Cap on the parser's own description of what is wrong with a file. */
@@ -34,7 +34,7 @@ interface PdfInfo {
  * (`PasswordException: No password given`, `InvalidPDFException: Invalid PDF structure.`).
  */
 function unreadable(error: unknown): PdfReply {
-  const detail = String(error).replace(/\s+/g, ' ').slice(0, MAX_REASON_CHARS)
+  const detail = String(error).replace(/\s+/g, ' ').slice(0, MAX_REASON_CHARS).toWellFormed()
   return { unreadable: detail.startsWith('PasswordException') ? 'it is password-protected' : `it is not a readable PDF (${detail})` }
 }
 
@@ -43,8 +43,9 @@ function unreadable(error: unknown): PdfReply {
  *
  * Reading stops at `maxPages`, and after the first page it also stops once `softBudgetMs` has
  * passed: the caller then gets the pages read so far instead of losing them all to its own
- * deadline. `text` is empty when no page read has any text, which is how a scanned document
- * (page images with no text layer) shows up.
+ * deadline. It stops as well at a page PDF.js cannot read, with the pages before it; when that
+ * is the first page, the file is unreadable. `text` is empty when no page read has any text,
+ * which is how a scanned document (page images with no text layer) shows up.
  *
  * @param data - the file's bytes. PDF.js takes ownership of the buffer.
  * @param maxPages - the most pages to read.
@@ -64,10 +65,17 @@ export async function extractPdf(data: Uint8Array, maxPages: number, softBudgetM
       let hasText = false
       let pagesRead = 0
       while (pagesRead < limit && (pagesRead === 0 || performance.now() - started < softBudgetMs)) {
-        const page = await pdf.getPage(pagesRead + 1)
-        const items = (await page.getTextContent()).items as readonly PdfTextItem[]
-        const text = items.map(item => item.hasEOL ? `${item.str}\n` : item.str).join('').trim()
-        page.cleanup()
+        let text: string
+        try {
+          const page = await pdf.getPage(pagesRead + 1)
+          const items = (await page.getTextContent()).items as readonly PdfTextItem[]
+          text = items.map(item => item.hasEOL ? `${item.str}\n` : item.str).join('').trim()
+          page.cleanup()
+        } catch (error: unknown) {
+          // A damaged page ends the reading. The pages before it are still the document's text.
+          if (pagesRead === 0) throw error
+          break
+        }
         pagesRead += 1
         hasText ||= text.length > 0
         parts.push(`[Page ${pagesRead} of ${pages}]\n\n${text}`.trimEnd())

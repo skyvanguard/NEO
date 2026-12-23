@@ -10,6 +10,7 @@
  */
 
 import { parentPort, workerData } from 'node:worker_threads'
+import { boundedPage, boundedPdf } from './bounds.ts'
 import { extractArticle, extractPage } from './extract.ts'
 import { extractPdf } from './pdf.ts'
 import type { ExtractionReply, ExtractionTask, PdfReply } from './protocol.ts'
@@ -21,11 +22,17 @@ import type { ExtractionReply, ExtractionTask, PdfReply } from './protocol.ts'
  */
 for (const name of ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest']) Reflect.deleteProperty(globalThis, name)
 
-/** Run one task to its reply. */
+/** Run one task to its reply, held to the length the host asked for. */
 async function run(task: ExtractionTask): Promise<ExtractionReply | PdfReply> {
-  if (task.kind === 'article') return await extractArticle(task.html, task.url)
-  if (task.kind === 'pdf') return await extractPdf(task.data, task.maxPages, task.softBudgetMs)
-  return extractPage(task.html)
+  // No default arm: a new task kind stops this function compiling until it is handled here.
+  switch (task.kind) {
+    case 'article':
+      return boundedPage(await extractArticle(task.html, task.url), task.maxChars)
+    case 'page':
+      return boundedPage(extractPage(task.html), task.maxChars)
+    case 'pdf':
+      return boundedPdf(await extractPdf(task.data, task.maxPages, task.softBudgetMs), task.maxChars)
+  }
 }
 
 if (parentPort === null) throw new Error('the extraction worker must be started as a worker thread')

@@ -29,8 +29,12 @@ export const WEB_FETCH_MAX_CHARS = 100_000
  * UTF-8 size a default part stays within. 30,000 characters of Latin text are about 30,000 bytes,
  * but the same count of Chinese or Japanese text is 90,000: the default is bounded in bytes as
  * well, so it stays inline in every script. An explicit `max_chars` is honored in characters.
+ * The 7,000 bytes left under the threshold hold the rest of the result: a URL of 2,048 characters
+ * as returned, four metadata fields of 300 characters at three bytes each, and the notes. A URL
+ * written with many non-ASCII characters comes back percent-encoded and longer than that, and its
+ * default result can pass the threshold.
  */
-const DEFAULT_PART_BYTES = 45_000
+const DEFAULT_PART_BYTES = 43_000
 
 /** The schema-validated `web_fetch` arguments, as the model sends them. */
 export interface WebFetchArgs {
@@ -114,7 +118,10 @@ export interface WebFetchOutput {
   totalChars: number
   /** The `start` that returns the next part; absent when `content` reaches the end. */
   next?: number
-  /** True when the whole text is itself incomplete: the download was cut at the size cap, or a PDF was not read to its last page. */
+  /**
+   * True when the whole text is itself incomplete: the download was cut at the size cap, the
+   * extracted text was cut at its length cap, or a PDF was not read to its last page.
+   */
   truncated: boolean
 }
 
@@ -140,8 +147,8 @@ function isLowSurrogate(text: string, index: number): boolean {
 function partEnd(text: string, start: number, maxChars: number | undefined): number {
   let end = Math.min(text.length, start + (maxChars ?? WEB_FETCH_DEFAULT_CHARS))
   if (maxChars === undefined) {
-    // Each pass scales the part by how far over the byte budget it is; a part of 15,000
-    // characters cannot exceed 45,000 bytes, so this ends after a few passes.
+    // Each pass scales the part by how far over the byte budget it is; a part of 14,333
+    // characters cannot exceed 43,000 bytes, so this ends after a few passes.
     const partBytes = (): number => Buffer.byteLength(text.slice(start, end))
     for (let bytes = partBytes(); bytes > DEFAULT_PART_BYTES; bytes = partBytes()) {
       end = start + Math.floor((end - start) * DEFAULT_PART_BYTES / bytes)
@@ -198,8 +205,8 @@ function metadataLines(value: WebFetchOutput): string {
 
 /**
  * What a reader needs to know after the content, each as an instruction it can follow as written:
- * where the next part starts, that the text ended, that the page had no text, that the download
- * was cut or a PDF only partly read. Empty for a short page returned whole.
+ * where the next part starts, that the text ended, that the page had no text, that the page was
+ * cut at a size limit or the text is only part of a PDF's. Empty for a short page returned whole.
  */
 function closingNotes(value: WebFetchOutput, format: WebFetchFormat): string {
   const end = value.start + value.content.length
@@ -218,8 +225,8 @@ function closingNotes(value: WebFetchOutput, format: WebFetchFormat): string {
   }
   if (value.truncated) {
     notes.push(value.kind === 'pdf'
-      ? '(Only the first pages of this PDF were read, so the text ends before the document does.)'
-      : '(The download was cut at the size limit, so the text ends before the page does.)')
+      ? '(Only part of the text of this PDF is returned, so it ends before the document does.)'
+      : '(This page was cut at a size limit, so the text ends before the page does.)')
   }
   return notes.length > 0 ? `\n\n${notes.join('\n')}` : ''
 }
@@ -260,14 +267,14 @@ export interface WebFetchMeta {
   url: string
   /** HTTP status code of the fetched response. */
   statusCode: number
-  /** True when the result holds less than the whole page: more parts follow, or the download was cut. */
+  /** True when the result holds less than the whole page: more parts follow, or the text itself stops before the page does. */
   truncated: boolean
 }
 
 /**
  * Project a `web_fetch` value into its replayable presentation meta ({@link WebFetchMeta} as
  * opaque JSON). `truncated` says the card shows less than the whole page, for either reason the
- * model-facing text gives: another part follows, or the download was cut at the size cap.
+ * model-facing text gives: another part follows, or the text itself stops before the page does.
  *
  * @param value - the canonical `web_fetch` value.
  * @returns the URL, status code, and whether the result is partial.
@@ -334,8 +341,11 @@ export function applyWebFetchTool(ctx: Context, timeoutMs: number, limits: Docum
     text: 'Use the web_fetch tool to read a specific HTTP(S) URL (for example a result from web_search). It returns the main content of a web page as markdown, or the text of a PDF, one part at a time: when the result says more follows, call it again with the start it gives. Cite the URL as a markdown link when you use its content.',
   })
 
-  // Documents read by this registration, kept briefly so a later part needs no second fetch.
+  // Documents read through this registration, kept briefly so a later part needs no second fetch.
   const documents = new DocumentCache()
+  const reportFailure = (failure: unknown): void => {
+    ctx.logger.warn(`web_fetch: an extraction worker ended without a reply: ${String(failure)}`)
+  }
 
   ctx.tools.register(defineTool({
     name: 'web_fetch',
@@ -375,12 +385,14 @@ export function applyWebFetchTool(ctx: Context, timeoutMs: number, limits: Docum
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const input = parseFetchArgs(args)
+      // One registration serves every session: a document is remembered for the session that read it.
+      const reader = exec.agent?.id ?? ''
       // A first part is always read fresh; a later part comes from the same snapshot when it is still remembered.
-      let document = input.start > 0 ? documents.get(input.url, input.format) : undefined
+      let document = input.start > 0 ? documents.get(reader, input.url, input.format) : undefined
       if (document === undefined) {
         const result = await ctx.web.fetch({ url: input.url }, exec.signal)
-        document = await documentFromFetch(result, input.format, limits, exec.signal)
-        documents.set(input.url, input.format, document)
+        document = await documentFromFetch(result, input.format, limits, exec.signal, reportFailure)
+        documents.set(reader, input.url, input.format, document)
       }
       return partOfDocument(document, input.start, input.maxChars)
     },

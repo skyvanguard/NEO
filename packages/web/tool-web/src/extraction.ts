@@ -54,6 +54,9 @@ export async function memoryOutsideHeap(worker: Worker): Promise<number> {
   }
 }
 
+/** Cap on a worker error's own text in a failure's message, which a PDF's error shows the model. */
+const MAX_FAILURE_DETAIL_CHARS = 200
+
 /**
  * A worker that ended without a reply: it ran out of time, ran out of memory, or crashed. The
  * document, not the caller, is the cause, so the caller can fall back to another way of reading it.
@@ -128,7 +131,8 @@ export function runWorker<Task extends ExtractionTask>(
       settle(() => { resolve(reply) })
     })
     worker.once('error', (error: Error) => {
-      settle(() => { reject(new ExtractionFailure(`extraction failed: ${error.message}`, { cause: error })) })
+      const detail = error.message.slice(0, MAX_FAILURE_DETAIL_CHARS).toWellFormed()
+      settle(() => { reject(new ExtractionFailure(`extraction failed: ${detail}`, { cause: error })) })
     })
     worker.once('exit', (code) => {
       settle(() => { reject(new ExtractionFailure(`the extraction worker exited with code ${code} before replying`)) })

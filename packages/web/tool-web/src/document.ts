@@ -1,8 +1,8 @@
 /**
  * From a fetched response to the full text `web_fetch` reads in parts: which text a body becomes,
  * how HTML extraction degrades when its worker fails, what a PDF that cannot be read turns into,
- * and the short-lived memory of documents that lets a later part be read without fetching and
- * extracting the page again.
+ * and the short-lived memory of documents that lets a session read a later part without fetching
+ * and extracting the page again.
  * @module @neo/tool-web/document
  */
 
@@ -42,10 +42,27 @@ export interface WebDocument extends PageMetadata {
   readonly pages?: number
   /**
    * True when `text` stops before the resource does: the download was cut at the provider's size
-   * cap, or a PDF was read up to its page limit or time budget.
+   * cap, a PDF was read up to its page limit, its time budget or a damaged page, or the extracted
+   * text was longer than {@link MAX_EXTRACTED_CHARS}.
    */
   readonly truncated: boolean
 }
+
+/**
+ * Told of each extraction that ended without a reply, so that the host can log it. The model is
+ * shown a fallback or an error that blames the document; when the real cause is the deployment (a
+ * missing `worker.cjs`, a library that fails to load), this is where an operator sees it.
+ */
+export type ExtractionFailureReport = (failure: unknown) => void
+
+/**
+ * The most characters one extraction replies with. A page's markdown is normally shorter than its
+ * HTML, but a page can be built to convert into far more: every line inside N nested block quotes
+ * is prefixed N times. The reply is copied into the host's heap, so its length is bounded where
+ * it is made. The same number as the cache's capacity, so an extracted document always fits the
+ * memory its parts are read from.
+ */
+const MAX_EXTRACTED_CHARS = 4_000_000
 
 /** The share of the extraction budget the whole-page fallback may use after the main-content attempt fails. */
 const FALLBACK_BUDGET_SHARE = 0.5
@@ -57,19 +74,27 @@ const FALLBACK_BUDGET_SHARE = 0.5
  *
  * @returns the first reply a worker gave; it has no `markdown` when the page cannot be converted
  *   or both workers failed.
- * @throws WebError `WEB_ABORTED` when the caller aborts while a worker runs.
+ * @throws WebError `WEB_ABORTED` when the caller aborts while a worker runs or waits its turn.
  */
-async function htmlToMarkdown(html: string, url: string, limits: ExtractionLimits, signal: AbortSignal): Promise<ExtractionReply> {
+async function htmlToMarkdown(
+  html: string,
+  url: string,
+  limits: ExtractionLimits,
+  signal: AbortSignal,
+  report: ExtractionFailureReport,
+): Promise<ExtractionReply> {
   const attempts: readonly [PageTask, ExtractionLimits][] = [
-    [{ kind: 'article', html, url }, limits],
-    [{ kind: 'page', html }, { ...limits, timeoutMs: Math.ceil(limits.timeoutMs * FALLBACK_BUDGET_SHARE) }],
+    [{ kind: 'article', html, url, maxChars: MAX_EXTRACTED_CHARS }, limits],
+    [{ kind: 'page', html, maxChars: MAX_EXTRACTED_CHARS }, { ...limits, timeoutMs: Math.ceil(limits.timeoutMs * FALLBACK_BUDGET_SHARE) }],
   ]
   for (const [task, budget] of attempts) {
     try {
       return await runExtraction(task, budget, signal)
     } catch (error: unknown) {
       if (signal.aborted) throw new WebError('web fetch aborted', 'WEB_ABORTED', { cause: error })
-      // The worker ran out of time or memory, or died: the page is the cause, so try the next way to read it.
+      // The worker ran out of time or memory, or died. The page is the usual cause, so the next way
+      // to read it is tried; the report is how a cause on the host's side gets noticed.
+      report(error)
     }
   }
   return {}
@@ -89,30 +114,41 @@ type PdfText = Pick<WebDocument, 'kind' | 'text' | 'pages' | 'truncated' | 'titl
  * Read the text of a PDF in the worker. There is nothing to fall back to: a PDF that cannot be
  * read has no other text form, so each way of failing becomes an error that says what happened.
  *
- * @returns the text with its page count; `truncated` when the reading stopped before the last page.
+ * @returns the text with its page count; `truncated` when the reading stopped before the last
+ *   page or the text was cut at {@link MAX_EXTRACTED_CHARS}.
  * @throws WebError `WEB_PDF_UNREADABLE` when the file is damaged or password-protected or its
  *   worker fails; `WEB_PDF_NO_TEXT` when no page read yields any text; `WEB_ABORTED` on abort.
  */
-async function pdfToText(bytes: Uint8Array, limits: DocumentLimits, signal: AbortSignal): Promise<PdfText> {
+async function pdfToText(
+  bytes: Uint8Array,
+  limits: DocumentLimits,
+  signal: AbortSignal,
+  report: ExtractionFailureReport,
+): Promise<PdfText> {
   const task: PdfTask = {
     kind: 'pdf',
     data: bytes,
     maxPages: limits.pdfMaxPages,
     softBudgetMs: Math.floor(limits.timeoutMs * PDF_SOFT_BUDGET_SHARE),
+    maxChars: MAX_EXTRACTED_CHARS,
   }
   const reply = await runExtraction(task, limits, signal).catch((error: unknown) => {
     if (signal.aborted) throw new WebError('web fetch aborted', 'WEB_ABORTED', { cause: error })
+    report(error)
     throw new WebError(`could not read this PDF: ${(error as Error).message}`, 'WEB_PDF_UNREADABLE', { cause: error })
   })
   if ('unreadable' in reply) throw new WebError(`could not read this PDF: ${reply.unreadable}`, 'WEB_PDF_UNREADABLE')
-  const { text, pages, pagesRead, ...metadata } = reply
+  const { text, pages, pagesRead, cut, ...metadata } = reply
   if (text.length === 0) {
+    // Only a whole reading supports a guess about the document; a partial one says what it covers.
     throw new WebError(
-      `no text could be read from this PDF (pages read: ${pagesRead} of ${pages}): it is probably a scan, and web_fetch does not read images`,
+      pagesRead < pages
+        ? `no text could be read from the first ${pagesRead} of this PDF's ${pages} pages, and the rest were not read: those pages are probably scanned images, which web_fetch does not read`
+        : `no text could be read from this PDF (pages read: ${pagesRead} of ${pages}): it is probably a scan, and web_fetch does not read images`,
       'WEB_PDF_NO_TEXT',
     )
   }
-  return { ...metadata, kind: 'pdf', text, pages, truncated: pagesRead < pages }
+  return { ...metadata, kind: 'pdf', text, pages, truncated: pagesRead < pages || cut === true }
 }
 
 /**
@@ -124,6 +160,7 @@ async function pdfToText(bytes: Uint8Array, limits: DocumentLimits, signal: Abor
  * @param format - `markdown` to convert HTML, `raw` to keep an HTML body as received.
  * @param limits - the extraction worker's time budget and memory limit, and the PDF page limit.
  * @param signal - the caller's cancellation, which kills a running worker.
+ * @param report - told of each extraction that ended without a reply.
  * @returns the full-text document.
  * @throws WebError `WEB_ABORTED` when the caller aborts during extraction; `WEB_PDF_UNREADABLE`
  *   or `WEB_PDF_NO_TEXT` for a PDF without text to return.
@@ -133,6 +170,7 @@ export async function documentFromFetch(
   format: WebFetchFormat,
   limits: DocumentLimits,
   signal: AbortSignal,
+  report: ExtractionFailureReport,
 ): Promise<WebDocument> {
   const base = { url: result.url, statusCode: result.statusCode, truncated: result.truncated }
   const body = result.body
@@ -141,12 +179,12 @@ export async function documentFromFetch(
     case 'text':
       return { ...base, kind: 'text', text: body.content }
     case 'pdf':
-      return { ...base, ...await pdfToText(body.bytes, limits, signal) }
+      return { ...base, ...await pdfToText(body.bytes, limits, signal, report) }
     case 'html': {
       if (format === 'raw') return { ...base, kind: 'html', text: body.content }
-      const { markdown, ...metadata } = await htmlToMarkdown(body.content, result.url, limits, signal)
+      const { markdown, cut, ...metadata } = await htmlToMarkdown(body.content, result.url, limits, signal, report)
       if (markdown === undefined) return { ...base, kind: 'html', text: body.content }
-      return { ...base, ...metadata, kind: 'markdown', text: markdown }
+      return { ...base, ...metadata, kind: 'markdown', text: markdown, truncated: base.truncated || cut === true }
     }
   }
 }
@@ -168,8 +206,10 @@ interface CacheEntry {
 /**
  * A small, short-lived memory of the documents `web_fetch` has just read, so that reading a long
  * page in parts costs one fetch and one extraction instead of one per part, and every part comes
- * from the same snapshot of the page. Bounded by age, by count and by total size; the oldest
- * entry is dropped first. Held per tool registration and garbage-collected with it.
+ * from the same snapshot of the page. A document is remembered for the reader that fetched it:
+ * one registration serves every session, and a session must not be handed what another one read.
+ * Bounded by age, by count and by total size across all readers; the oldest entry is dropped
+ * first. Held per tool registration and garbage-collected with it.
  */
 export class DocumentCache {
   private readonly entries = new Map<string, CacheEntry>()
@@ -178,12 +218,13 @@ export class DocumentCache {
   /**
    * Look up the document remembered for a request.
    *
+   * @param reader - who is reading: the session of the calling agent.
    * @param url - the requested URL, exactly as the model passed it.
    * @param format - the requested format.
-   * @returns the document, or `undefined` when none is remembered or it has expired.
+   * @returns the document, or `undefined` when this reader has none remembered or it has expired.
    */
-  get(url: string, format: WebFetchFormat): WebDocument | undefined {
-    const key = cacheKey(url, format)
+  get(reader: string, url: string, format: WebFetchFormat): WebDocument | undefined {
+    const key = cacheKey(reader, url, format)
     const entry = this.entries.get(key)
     if (entry === undefined) return undefined
     if (entry.expiresAt > Date.now()) return entry.document
@@ -195,12 +236,13 @@ export class DocumentCache {
    * Remember a document, replacing any earlier one for the same request. A document larger than
    * the whole cache is not remembered; reading it in parts fetches it again.
    *
+   * @param reader - who read it: the session of the calling agent.
    * @param url - the requested URL, exactly as the model passed it.
    * @param format - the requested format.
    * @param document - the full-text document to remember.
    */
-  set(url: string, format: WebFetchFormat, document: WebDocument): void {
-    const key = cacheKey(url, format)
+  set(reader: string, url: string, format: WebFetchFormat, document: WebDocument): void {
+    const key = cacheKey(reader, url, format)
     const previous = this.entries.get(key)
     if (previous !== undefined) this.drop(key, previous)
     if (document.text.length > CACHE_MAX_CHARS) return
@@ -218,7 +260,7 @@ export class DocumentCache {
   }
 }
 
-/** One cache key per requested URL and format; a newline cannot occur in a validated URL. */
-function cacheKey(url: string, format: WebFetchFormat): string {
-  return `${format}\n${url}`
+/** One cache key per reader, requested URL and format. JSON keeps the three apart whatever characters they hold. */
+function cacheKey(reader: string, url: string, format: WebFetchFormat): string {
+  return JSON.stringify([reader, format, url])
 }
