@@ -12,6 +12,7 @@ This package owns the Service Definition role of the web capability. Unlike shel
 | `@neo/web-search-exa` | Search provider: Exa |
 | `@neo/web-search-perplexity` | Search provider: Perplexity |
 | `@neo/web-fetch-http` | Fetch provider: anonymous public HTTP(S) |
+| `@neo/web-fetch-browser` | Fetch provider: a headless browser in an isolated container, meant as the fallback |
 | `@neo/tool-web` | Consumer: the model-facing `web_search` / `web_fetch` tool schemas over `ctx.web` |
 
 Search and fetch share no request schema and no business logic, but they are deliberately one seam: `ctx.web` is a single web-access middle layer with one provider-selection policy owner, one abort/error vocabulary, and one product-facing "how this harness reaches the web" config surface. The `Search`/`Fetch` method pairs are deliberately parallel.
@@ -23,6 +24,7 @@ Search and fetch share no request schema and no business logic, but they are del
 | `registerSearchProvider(provider)` / `registerFetchProvider(provider)` | Register a backend. Throws `WebError` `WEB_DUPLICATE_PROVIDER` on a duplicate id within that capability kind. Returns a disposer. Disposed with the calling fiber. |
 | `search(request, signal?)` | Resolve the search provider and run one search. Enforces `request.maxResults` on the result (truncates `sources[]`, sets `truncated`). Throws `WebError` when the capability cannot run. |
 | `fetch(request, signal?)` | Resolve the fetch provider and retrieve one URL. A non-2xx response is a result, not a throw. Throws `WebError` for failures to safely retrieve or represent the resource. |
+| `fetchFallback(request, signal?)` | Retrieve one URL through the provider named by `fetchFallbackProvider`. Resolves `undefined` when the deployment names none. Throws `WEB_PROVIDER_CONFIGURED_MISSING` or `WEB_PROVIDER_CONFIGURED_UNAVAILABLE` when the named provider cannot run, and whatever the provider throws. |
 
 Providers register **capabilities**, not tools. `dsh-tool-web` is the only owner of model-facing names, descriptions, prompt guidance, JSON schemas, and presentation.
 
@@ -40,6 +42,12 @@ Selection never depends on registration, config, or HMR order. A capability has 
 | no id, multiple usable providers | `WEB_PROVIDER_AMBIGUOUS` |
 
 The failure branches throw `WebError`, whose structured code (plus message detail — the missing id, the ambiguous candidate set) is the direct callers route on. A provider's own `available()` is a cheap local check (credential presence, parseable config) that feeds this execution-time selection and **must not make network calls**; `dsh-tool-web` never calls it — the tool executes through `ctx.web.search()`/`fetch()` and routes on the thrown codes, so provider selection has one owner.
+
+## Fetch fallback
+
+A deployment may name a second fetch provider with `fetchFallbackProvider` (or `$NEO_WEB_FETCH_FALLBACK_PROVIDER`). `fetch()` never runs it; `fetchFallback()` runs only it. The seam does not decide when a first result is not good enough: the consumer does, and asks. [`@neo/tool-web`](../tool-web/README.md) asks when a page's HTML holds next to no readable text, and [`@neo/web-fetch-browser`](../web-fetch-browser/README.md) is the provider written for the slot ([decision](../../../.agents/notes/implemented/architecture/2026-12-23-web-fetch-browser-fallback.md)).
+
+The slot has no auto-selection, and it requires `fetchProvider` to be set: with two fetch providers registered `fetch()` could not select one itself, and with the first one unavailable it would select the fallback. The service refuses to load with a fallback and no `fetchProvider`, and with the same id in both.
 
 ## Vocabulary
 

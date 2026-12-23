@@ -2,7 +2,8 @@
  * Service Definition for the web access capability seam (`ctx.web`): registries and provider-selecting execution for search and
  * fetch. Duplicate ids are rejected. At execution time, a configured provider must exist and
  * be usable; without one, exactly one usable provider is required, so selection never depends
- * on registration order.
+ * on registration order. A deployment may also name one fetch provider as the fallback, which a
+ * consumer asks for when the first provider's result is not usable.
  * @module @neo/web
  */
 
@@ -50,7 +51,9 @@ interface Selection<P> {
 /**
  * Config for the web seam. `searchProvider` / `fetchProvider` pin which provider
  * wins for each capability; both are optional (a single registered usable
- * provider auto-selects). Operational overrides such as environment variables
+ * provider auto-selects). `fetchFallbackProvider` names the fetch provider
+ * {@link WebRuntime.fetchFallback} runs; it has no auto-selection, so a deployment that does not
+ * name one has no fallback. Operational overrides such as environment variables
  * must feed these same fields rather than introduce a hidden priority chain.
  */
 export interface WebRuntimeConfig {
@@ -58,6 +61,12 @@ export interface WebRuntimeConfig {
   readonly searchProvider?: string
   /** Explicit fetch provider id. Omitted = auto-select when exactly one usable. */
   readonly fetchProvider?: string
+  /**
+   * Fetch provider id that serves {@link WebRuntime.fetchFallback}. Omitted = no fallback. It must
+   * differ from `fetchProvider`, which then has to be set: with two fetch providers registered,
+   * `fetch()` cannot auto-select. The service refuses to load otherwise.
+   */
+  readonly fetchFallbackProvider?: string
 }
 
 /**
@@ -75,23 +84,36 @@ export interface WebRuntimeConfig {
 export class WebRuntime extends Service {
   /**
    * Provider selection config. Operational env overrides feed the SAME fields:
-   * `$NEO_WEB_SEARCH_PROVIDER` / `$NEO_WEB_FETCH_PROVIDER` are equivalent to
-   * `searchProvider` / `fetchProvider` and are NOT a hidden priority chain.
+   * `$NEO_WEB_SEARCH_PROVIDER` / `$NEO_WEB_FETCH_PROVIDER` / `$NEO_WEB_FETCH_FALLBACK_PROVIDER` are
+   * equivalent to `searchProvider` / `fetchProvider` / `fetchFallbackProvider` and are NOT a hidden
+   * priority chain.
    */
   static Config: z<WebRuntimeConfig> = z.object({
     searchProvider: z.string(),
     fetchProvider: z.string(),
+    fetchFallbackProvider: z.string(),
   })
 
   private searchProviders = new Map<string, WebSearchProvider>()
   private fetchProviders = new Map<string, WebFetchProvider>()
   private readonly searchProviderId: string | undefined
   private readonly fetchProviderId: string | undefined
+  private readonly fetchFallbackProviderId: string | undefined
 
   constructor(ctx: Context, config: WebRuntimeConfig = {}) {
     super(ctx, 'web')
     this.searchProviderId = config.searchProvider ?? process.env.NEO_WEB_SEARCH_PROVIDER
     this.fetchProviderId = config.fetchProvider ?? process.env.NEO_WEB_FETCH_PROVIDER
+    this.fetchFallbackProviderId = config.fetchFallbackProvider ?? process.env.NEO_WEB_FETCH_FALLBACK_PROVIDER
+    if (this.fetchFallbackProviderId === undefined) return
+    // Without a named first provider, fetch() would select among both: an error while both are
+    // usable, and the fallback itself while the first is not.
+    if (this.fetchProviderId === undefined) {
+      throw new Error(`web: fetchFallbackProvider ("${this.fetchFallbackProviderId}") requires fetchProvider to be set`)
+    }
+    if (this.fetchFallbackProviderId === this.fetchProviderId) {
+      throw new Error(`web: fetchFallbackProvider must differ from fetchProvider ("${this.fetchFallbackProviderId}")`)
+    }
   }
 
   /**
@@ -161,6 +183,25 @@ export class WebRuntime extends Service {
       providers: this.fetchProviders,
       ...this.fetchProviderId !== undefined ? { configuredId: this.fetchProviderId } : {},
     })
+    return provider.fetch(request, signal)
+  }
+
+  /**
+   * Retrieve one URL through the fallback fetch provider: a second way to read the same resource,
+   * which a consumer asks for after {@link WebRuntime.fetch} returned a result it could not use
+   * (a page whose text is built by a script, a response that refuses a plain client). The seam
+   * does not decide when that is; the consumer does. Unlike `fetch()` there is no auto-selection:
+   * only the provider `fetchFallbackProvider` names is run.
+   * @param request - the URL to retrieve.
+   * @param signal - optional cancellation signal forwarded to the provider.
+   * @returns the fallback provider's outcome, or `undefined` when the deployment names no
+   *   fallback provider. Throws {@link WebError} `WEB_PROVIDER_CONFIGURED_MISSING` or
+   *   `WEB_PROVIDER_CONFIGURED_UNAVAILABLE` when the named provider cannot run, and whatever the
+   *   provider throws.
+   */
+  async fetchFallback(request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult | undefined> {
+    if (this.fetchFallbackProviderId === undefined) return undefined
+    const provider = resolveProvider({ providers: this.fetchProviders, configuredId: this.fetchFallbackProviderId })
     return provider.fetch(request, signal)
   }
 }
