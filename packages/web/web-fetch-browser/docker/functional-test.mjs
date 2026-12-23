@@ -103,8 +103,10 @@ try {
   // Redirects.
   const toHost = await render(`${site}/redirect?to=${encodeURIComponent(`http://${lan}:${canaryPort}/`)}`)
   check('a redirect from a public page to the host is blocked', toHost.status === 403 && failureOf(toHost) === 'blocked' && canaryHits === 0, `${said(toHost)}; canary connections: ${canaryHits}`, toHost.ms)
-  const toLoopback = await render(`${site}/redirect?to=${encodeURIComponent('http://127.0.0.1:8080/')}`)
-  check('a redirect from a public page to a loopback address is blocked', toLoopback.status === 403 && failureOf(toLoopback) === 'blocked', said(toLoopback), toLoopback.ms)
+  // On a port the proxy serves, so that what refuses it is the address.
+  const toLoopback = await render(`${site}/redirect?to=${encodeURIComponent('http://127.0.0.1/')}`)
+  const forItsAddress = toLoopback.body.includes('error=destination_ip_prohibited')
+  check('a redirect from a public page to a loopback address is blocked, for the address', toLoopback.status === 403 && failureOf(toLoopback) === 'blocked' && forItsAddress, `${said(toLoopback)}${forItsAddress ? ', destination_ip_prohibited' : ` ${toLoopback.body.slice(0, 200)}`}`, toLoopback.ms)
   const toPublic = await render(`${site}/redirect?to=${encodeURIComponent('/js')}`)
   check('a redirect to another public page is followed, and the final URL reported', toPublic.status === 200 && finalUrl(toPublic) === `${site}/js`, `${said(toPublic)}, final URL ${finalUrl(toPublic)}`, toPublic.ms)
 

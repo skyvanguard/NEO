@@ -37,6 +37,15 @@ host_addresses() {
   ip -4 -o addr show | awk '{ split($4, a, "/"); print a[1] }' | paste -sd, -
 }
 
+# Run a command in a session of its own, where an interrupt typed at the terminal does not reach it.
+detached() {
+  if command -v setsid > /dev/null 2>&1; then
+    setsid "$@"
+  else
+    "$@"
+  fi
+}
+
 # Export what compose.yml asks for. $1 is "live" or "test".
 configure() {
   local stack=$1
@@ -60,11 +69,20 @@ configure() {
     NEO_BROWSER_RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/neo-browser-test-run.XXXXXX")
     compose=(docker compose --project-name neo-browser-test --file "$here/compose.yml" --file "$here/compose.test.yml")
   fi
-  # The directory is mounted into the browser's container: it holds the socket and nothing else.
+  # A trailing slash would hide a link from the check below.
+  while [ "${NEO_BROWSER_RUN_DIR%/}" != "$NEO_BROWSER_RUN_DIR" ]; do
+    NEO_BROWSER_RUN_DIR=${NEO_BROWSER_RUN_DIR%/}
+  done
   case "$NEO_BROWSER_RUN_DIR" in
     /*) ;;
     *) die "NEO_BROWSER_RUN_DIR must be an absolute path" ;;
   esac
+}
+
+# The directory is mounted into the browser's container: before a start it has to be a directory of
+# this user that holds the socket and nothing else. Stopping and looking do not ask for this, so that
+# a file the container left there cannot keep `down` from running.
+claim_run_dir() {
   mkdir -p "$NEO_BROWSER_RUN_DIR"
   [ ! -L "$NEO_BROWSER_RUN_DIR" ] || die "NEO_BROWSER_RUN_DIR must be a directory, not a link to one"
   if [ -n "$(find "$NEO_BROWSER_RUN_DIR/" -mindepth 1 ! -name render.sock -print -quit)" ]; then
@@ -95,15 +113,17 @@ case "$command" in
     ;;
   up)
     configure live
+    claim_run_dir
     # Until the self-test has passed, every way out of this script removes the containers and the
     # socket: a start that failed, a self-test that failed, an interrupt, a closed terminal.
     verified=no
     withdraw() {
       [ "$verified" = no ] || return 0
-      # A second interrupt must not stop the removal half way.
+      # A second interrupt must not stop the removal half way, and neither must a socket that cannot
+      # be removed: the containers go whatever became of the file.
       trap '' INT TERM HUP
-      rm -f "$NEO_BROWSER_RUN_DIR/render.sock"
-      if "${compose[@]}" down > /dev/null 2>&1; then
+      rm -f "$NEO_BROWSER_RUN_DIR/render.sock" 2> /dev/null || true
+      if detached "${compose[@]}" down > /dev/null 2>&1; then
         echo "neo-browser: not verified; the containers were removed, so the provider stays unavailable" >&2
       else
         echo "neo-browser: not verified, and the containers could NOT be removed: run \`$0 down\` before anything uses them" >&2
@@ -119,8 +139,8 @@ case "$command" in
     ;;
   down)
     configure live
+    rm -f "$NEO_BROWSER_RUN_DIR/render.sock" || echo "neo-browser: $NEO_BROWSER_RUN_DIR/render.sock could not be removed" >&2
     "${compose[@]}" down
-    rm -f "$NEO_BROWSER_RUN_DIR/render.sock"
     ;;
   status)
     configure live

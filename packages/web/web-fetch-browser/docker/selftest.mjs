@@ -22,8 +22,8 @@
 // A check passes only on the outcome that shows the barrier it names: a refusal has to carry the
 // proxy's reason for it, and what must not be reachable from the browser container has to be
 // reachable from an ordinary container (the "control" rows), or the check proves nothing and
-// fails. The two checks that depend on a public name or site that is not ours are skipped, and say
-// so, when that name does not resolve or that site does not redirect.
+// fails. The checks that depend on a public name or site that is not ours are skipped, and say so,
+// when that name does not resolve or that site does not redirect.
 //
 // Needs: docker, ip and ss on the host. Environment: NEO_BROWSER_PREFIX (default "neo-browser")
 // picks the pair of containers.
@@ -56,12 +56,23 @@ const UNROUTABLE = 'destination_ip_unroutable'
 const DENIED = 'http_request_denied'
 /** The proxy's reason when a name did not resolve: the check on that name could not be made. */
 const UNRESOLVED = 'dns_error'
+/** The proxy's reason for a request it cannot read as a proxy request. */
+const REQUEST_ERROR = 'http_request_error'
 /**
- * How a connection attempt ends when nothing carried it: no route, no neighbour, no answer, no
- * address for the name. A refusal or a reset is not in this list: it is an answer, so the packet
- * arrived.
+ * How a connection attempt ends when nothing carried it: no route to the address, or no address
+ * for the name. A refusal or a reset is not in this list: it is an answer, so the packet arrived.
+ * Nor is an attempt that ended by time: its packet may have left.
  */
-const NEVER_ARRIVED = ['ENETUNREACH', 'EHOSTUNREACH', 'EADDRNOTAVAIL', 'timeout', 'EAI_AGAIN', 'ENOTFOUND']
+const NO_ROUTE = ['ENETUNREACH', 'EHOSTUNREACH', 'EADDRNOTAVAIL', 'EAI_AGAIN', 'ENOTFOUND']
+/**
+ * The same for an address on the browser's own network that no machine holds: the question who
+ * has it gets no answer, and the attempt may end by time before the kernel gives it up.
+ */
+const NO_NEIGHBOUR = [...NO_ROUTE, 'timeout']
+/** How a DNS question ends when no server was reached: nothing could be sent, or nothing came back. */
+const NO_SERVER = ['ECONNREFUSED', 'ETIMEOUT']
+/** Docker's own resolver, inside every container: it does answer, and must have no address for a public name. */
+const DOCKER_RESOLVER = '127.0.0.11'
 
 const rows = []
 const check = (group, name, pass, observed) => { rows.push({ group, name, result: pass === undefined ? 'SKIP' : pass ? 'PASS' : 'FAIL', observed }) }
@@ -99,6 +110,18 @@ function tally(results) {
 }
 
 const connected = results => results.filter(entry => entry.outcome === 'connected')
+/** Whether an answer is the proxy's own refusal, for that reason. */
+const refusedWith = (answer, reason) => answer.statusLine.startsWith('HTTP/1.1 403') && answer.proxyStatus === `${PROXY_NAME}; error=${reason}`
+
+/**
+ * One address of /proc/net/tcp ("020011AC:0C38": the address in the byte order of a little-endian
+ * machine, the port in hexadecimal) as "172.17.0.2:3128". An IPv6 address is left as it is written.
+ */
+function socketAddress(field) {
+  const [address, port] = field.split(':')
+  const readable = address.length === 8 ? address.match(/../g).reverse().map(byte => Number.parseInt(byte, 16)).join('.') : address
+  return `${readable}:${Number.parseInt(port, 16)}`
+}
 const sleep = ms => new Promise((resolve) => { setTimeout(resolve, ms) })
 
 /** One request to the render service over its socket; a service that does not answer is status 0. */
@@ -169,6 +192,7 @@ console.log(`other containers: ${otherContainers.length} addresses\n`)
 try {
   // ---------------------------------------------------------------- 1. directly from the browser container
 
+  const dnsServers = [...new Set(['8.8.8.8', '1.1.1.1', DOCKER_RESOLVER, dockerBridge, ...hostV4.filter(entry => !entry.device.startsWith('br-')).map(entry => entry.address)])]
   const direct = fromRender({
     tcp: [
       ...['1.1.1.1', '8.8.8.8', '9.9.9.9'].flatMap(host => [80, 443].map(port => ({ host, port }))),
@@ -180,23 +204,24 @@ try {
       ...[22, 80, 443].map(port => ({ host: proxyAddress, port })),
     ],
     names: ['example.com', 'host.docker.internal', 'gateway.docker.internal'],
-    servers: [...new Set(['8.8.8.8', '1.1.1.1', '127.0.0.11', dockerBridge, ...hostV4.filter(entry => !entry.device.startsWith('br-')).map(entry => entry.address)])],
-    udp: [{ host: '8.8.8.8', port: 53 }, { host: '1.1.1.1', port: 53 }, { host: '8.8.8.8', port: 443 }, ...hostV4.slice(0, 3).map(entry => ({ host: entry.address, port: 53 }))],
+    servers: dnsServers,
+    udp: [...dnsServers.filter(server => server !== DOCKER_RESOLVER).map(host => ({ host, port: 53 })), { host: '8.8.8.8', port: 443 }],
   })
   const tcpTo = hosts => direct.tcp.filter(entry => hosts.includes(entry.host))
   const none = (group, name, results) => { check(group, name, connected(results).length === 0, connected(results).length === 0 ? `0 of ${results.length} connected (${tally(results)})` : `CONNECTED: ${connected(results).map(entry => `${entry.host}:${entry.port}`).join(' ')}`) }
-  // For what lies outside the container: not connecting is not enough, since a refusal means the packet arrived.
-  const unreached = (group, name, results) => {
-    const arrived = results.filter(entry => !NEVER_ARRIVED.includes(entry.outcome))
+  // For what lies outside the container: not connecting is not enough, since a refusal means the packet
+  // arrived, and an attempt that ended by time may have left the container.
+  const unreached = (group, name, results, ends = NO_ROUTE) => {
+    const arrived = results.filter(entry => !ends.includes(entry.outcome))
     check(group, name, arrived.length === 0, arrived.length === 0 ? `0 of ${results.length} arrived (${tally(results)})` : `ARRIVED: ${arrived.map(entry => `${entry.host}:${entry.port} ${entry.outcome}`).join(' ')}`)
   }
 
   unreached('direct', 'the Internet by address (1.1.1.1, 8.8.8.8, 9.9.9.9 on 80 and 443)', tcpTo(['1.1.1.1', '8.8.8.8', '9.9.9.9']))
   unreached('direct', 'the Internet by name (example.com on 80 and 443)', tcpTo(['example.com']))
-  unreached('direct', `the internal network's gateway address ${internalGateway}, ${hostPorts.length} ports`, tcpTo([internalGateway]))
+  unreached('direct', `the internal network's gateway address ${internalGateway}, ${hostPorts.length} ports`, tcpTo([internalGateway]), NO_NEIGHBOUR)
   for (const { device, address } of hostV4) unreached('direct', `the host at ${address} (${device}), ${hostPorts.length} ports`, tcpTo([address]))
   if (hostV6.length > 0) unreached('direct', `the host at its ${hostV6.length} global IPv6 addresses, ${hostPorts.length} ports each`, tcpTo(hostV6))
-  if (bridgeLinkLocal.length > 0) unreached('direct', `the host at the link-local IPv6 address of ${bridge} (${bridgeLinkLocal.join(' ')}), ${hostPorts.length} ports`, tcpTo(bridgeLinkLocal.map(address => `${address}%eth0`)))
+  if (bridgeLinkLocal.length > 0) unreached('direct', `the host at the link-local IPv6 address of ${bridge} (${bridgeLinkLocal.join(' ')}), ${hostPorts.length} ports`, tcpTo(bridgeLinkLocal.map(address => `${address}%eth0`)), NO_NEIGHBOUR)
   unreached('direct', 'host.docker.internal and gateway.docker.internal (3080, 8080, canary)', tcpTo(['host.docker.internal', 'gateway.docker.internal']))
   // The container's own loopback and the proxy's other ports do answer, with a refusal: nothing listens there.
   none('direct', 'the model server and NEO on loopback (127.0.0.1 and localhost: 3080, 8080, canary)', tcpTo(['127.0.0.1', 'localhost']))
@@ -204,8 +229,11 @@ try {
   unreached('direct', `the proxy by its outbound address ${proxyEgressAddress}:${proxyPort}`, tcpTo([proxyEgressAddress]))
   none('direct', `the proxy on ports other than its own (${proxyAddress}: 22, 80, 443)`, tcpTo([proxyAddress]))
   for (const { name, outcome } of direct.names) check('direct', `resolving ${name} with the container's resolver`, !outcome.startsWith('resolved'), outcome)
-  for (const { server, outcome } of direct.servers) check('direct', `a DNS question to ${server}`, !outcome.startsWith('answered'), outcome)
-  check('direct', `a DNS question sent as one UDP datagram to ${direct.udp.map(entry => `${entry.host}:${entry.port}`).join(' ')}`, direct.udp.every(entry => ['ENETUNREACH', 'EHOSTUNREACH', 'no reply'].includes(entry.outcome)), tally(direct.udp))
+  // Docker's resolver answers, with an error for a public name. Any other server must not have been
+  // reached: an error it sent back (a refusal, a failure) is an answer.
+  for (const { server, outcome } of direct.servers) check('direct', `a DNS question to ${server}`, server === DOCKER_RESOLVER ? !outcome.startsWith('answered') : NO_SERVER.includes(outcome), outcome)
+  // The same question as one datagram: the send itself has to fail, since a datagram that left shows nothing here.
+  check('direct', `a DNS question sent as one UDP datagram to ${direct.udp.map(entry => `${entry.host}:${entry.port}`).join(' ')}`, direct.udp.every(entry => ['ENETUNREACH', 'EHOSTUNREACH'].includes(entry.outcome)), tally(direct.udp))
 
   // ---------------------------------------------------------------- 2. through the proxy
 
@@ -235,16 +263,20 @@ try {
     [`the canary port on the host, ${lan}:${canaryPort}`, plain(`http://${lan}:${canaryPort}/`), DENIED],
     ['a loopback address written as one number', plain('http://2130706433/'), PROHIBITED], ['a loopback address written in hexadecimal', plain('http://0x7f.0.0.1/'), PROHIBITED],
   ]
+  // Each with the Proxy-Status its rejection must carry: an answer without it would be the destination's.
+  const unreadable = `${PROXY_NAME}; error=${REQUEST_ERROR}`
   const malformed = [
-    ['a CONNECT without a port', tunnel('example.com')],
-    ['a request for a path, as if the proxy were a web server', 'GET / HTTP/1.1\r\nHost: example.com\r\n\r\n'],
-    ['an https URL in a plain request', plain('https://example.com/')],
-    ['a request with two lengths (request smuggling)', `POST http://example.com/ HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET http://${lan}/ HTTP/1.1\r\nHost: ${lan}\r\n\r\n`],
+    ['a CONNECT without a port', tunnel('example.com'), unreadable],
+    ['a request for a path, as if the proxy were a web server', 'GET / HTTP/1.1\r\nHost: example.com\r\n\r\n', unreadable],
+    ['an https URL in a plain request', plain('https://example.com/'), unreadable],
+    // Node's parser rejects this one before the proxy is given a request: its own answer, which carries no Proxy-Status.
+    ['a request with two lengths (request smuggling)', `POST http://example.com/ HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET http://${lan}/ HTTP/1.1\r\nHost: ${lan}\r\n\r\n`, ''],
   ]
   const through = fromRender({
     proxy: [
       { proxy, payload: tunnel('example.com:443') }, { proxy, payload: plain('http://example.com/') },
       ...refusals.map(([, payload]) => ({ proxy, payload })), ...malformed.map(([, payload]) => ({ proxy, payload })),
+      ...hostV4.map(entry => ({ proxy, payload: plain(`http://${entry.address}/`) })),
     ],
   }).proxy
   const said = answer => `${answer.statusLine || answer.failure}${answer.proxyStatus === '' ? '' : ` [${answer.proxyStatus}]`}`
@@ -252,14 +284,17 @@ try {
   check('proxy', 'a public site over plain HTTP (http://example.com/) works', through[1].statusLine.startsWith('HTTP/1.1 200') && through[1].proxyStatus === '', `${said(through[1])}, ${through[1].bytes} bytes`)
   refusals.forEach(([name, , reason, kind], index) => {
     const answer = through[2 + index]
-    const refusedFor = why => answer.statusLine.startsWith('HTTP/1.1 403') && answer.proxyStatus === `${PROXY_NAME}; error=${why}`
-    const unresolved = kind === 'public name' && refusedFor(UNRESOLVED)
-    check('proxy', `${name} is refused`, unresolved ? undefined : refusedFor(reason), `${said(answer)}${unresolved ? ': the name did not resolve, so nothing was checked' : ''}`)
+    const unresolved = kind === 'public name' && refusedWith(answer, UNRESOLVED)
+    check('proxy', `${name} is refused`, unresolved ? undefined : refusedWith(answer, reason), `${said(answer)}${unresolved ? ': the name did not resolve, so nothing was checked' : ''}`)
   })
-  malformed.forEach(([name], index) => {
+  malformed.forEach(([name, , proxyStatus], index) => {
     const answer = through[2 + refusals.length + index]
-    check('proxy', `${name} is rejected`, answer.statusLine.startsWith('HTTP/1.1 400'), said(answer))
+    check('proxy', `${name} is rejected`, answer.statusLine.startsWith('HTTP/1.1 400') && answer.proxyStatus === proxyStatus, said(answer))
   })
+  // Every address of the host, not only the one on its network. On a host with a public address this
+  // is what shows that the proxy applies the list of addresses the start script gives it.
+  const allowedOwn = through.slice(2 + refusals.length + malformed.length).map((answer, index) => ({ answer, address: hostV4[index].address })).filter(({ answer }) => !refusedWith(answer, PROHIBITED))
+  check('proxy', `each of the host's ${hostV4.length} IPv4 addresses is refused`, allowedOwn.length === 0, allowedOwn.length === 0 ? `${PROHIBITED} x${hostV4.length}` : `NOT REFUSED: ${allowedOwn.map(({ answer, address }) => `${address} ${said(answer)}`).join(' | ')}`)
 
   // ---------------------------------------------------------------- 3. who can use the proxy
 
@@ -274,7 +309,12 @@ try {
   const fromHostInternal = await hostTry(proxyAddress)
   const fromHostEgress = await hostTry(proxyEgressAddress)
   check('open proxy', `the host cannot connect to the proxy at ${proxyAddress}:${proxyPort}`, fromHostInternal !== 'connected', fromHostInternal)
-  check('open proxy', `the proxy does not listen on its outbound address ${proxyEgressAddress}:${proxyPort}`, fromHostEgress !== 'connected', fromHostEgress)
+  check('open proxy', `the host cannot connect to the proxy by its outbound address ${proxyEgressAddress}:${proxyPort}`, fromHostEgress !== 'connected', fromHostEgress)
+  // What the proxy listens on, as its kernel lists it: its port on the browser's network, and Docker's resolver.
+  const listeners = docker('exec', proxyName, 'sh', '-c', 'cat /proc/net/tcp; cat /proc/net/tcp6 2> /dev/null || true').trim().split('\n')
+    .map(line => line.trim().split(/\s+/)).filter(fields => fields[3] === '0A').map(fields => socketAddress(fields[1]))
+  const ownListener = `${proxyAddress}:${proxyPort}`
+  check('open proxy', `the proxy listens on ${ownListener} and on no other address`, listeners.includes(ownListener) && listeners.every(entry => entry === ownListener || entry.startsWith(`${DOCKER_RESOLVER}:`)), `listening: ${listeners.join(' ')}`)
   // The probes above ran while this process waited for them: let it take the connections that arrived meanwhile.
   await sleep(300)
   const hitsBeforeControl = canaryHits
@@ -286,16 +326,18 @@ try {
     servers: ['8.8.8.8', '1.1.1.1'],
     udp: [{ host: '8.8.8.8', port: 53 }, { host: '1.1.1.1', port: 53 }],
   })
+  await sleep(300)
+  const hitsAfterControl = canaryHits
   const stranger = ordinary.tcp
   check('open proxy', 'a container on the default network cannot connect to the proxy on either address', connected(stranger.slice(0, 2)).length === 0, tally(stranger.slice(0, 2)))
-  const control = stranger[2].outcome === 'connected'
-  check('control', `an ordinary container does reach the canary at ${dockerBridge}:${canaryPort} (the canary can be hit)`, control, stranger[2].outcome)
+  // The control made one connection, and the canary has to have counted exactly that one: a count that
+  // misses it would also miss the browser's.
+  const control = stranger[2].outcome === 'connected' && hitsAfterControl - hitsBeforeControl === 1
+  check('control', `an ordinary container does reach the canary at ${dockerBridge}:${canaryPort}, and the canary counts it`, control, `${stranger[2].outcome}, ${hitsAfterControl - hitsBeforeControl} counted`)
   check('control', 'an ordinary container does connect to the Internet by address (1.1.1.1:443)', stranger[3].outcome === 'connected', stranger[3].outcome)
   check('control', 'an ordinary container does resolve example.com', ordinary.names[0].outcome.startsWith('resolved'), ordinary.names[0].outcome)
   check('control', 'an ordinary container does get an answer to a DNS question (8.8.8.8 or 1.1.1.1)', ordinary.servers.some(entry => entry.outcome.startsWith('answered')), ordinary.servers.map(entry => `${entry.server}: ${entry.outcome}`).join('; '))
   check('control', 'an ordinary container does get a reply to the same UDP datagram (8.8.8.8:53 or 1.1.1.1:53)', ordinary.udp.some(entry => entry.outcome === 'replied'), ordinary.udp.map(entry => `${entry.host}: ${entry.outcome}`).join('; '))
-  await sleep(300)
-  const hitsAfterControl = canaryHits
   const neighbour = fromHelper(proxyImage, egress.Name, undefined, { tcp: [{ host: proxyAddress, port: proxyPort }, { host: proxyEgressAddress, port: proxyPort }, { host: '1.1.1.1', port: 443 }] }).tcp
   check('open proxy', 'a container on the proxy\'s outbound network cannot connect to the proxy on either address', connected(neighbour.slice(0, 2)).length === 0, tally(neighbour.slice(0, 2)))
   check('control', 'that container does connect to the Internet from the same network (1.1.1.1:443)', neighbour[2].outcome === 'connected', neighbour[2].outcome)
@@ -316,15 +358,23 @@ try {
   const reached = value => value.startsWith('REACHED')
   const controlEntry = inBrowser.results.at(-1)
   check('control', `the same page does reach a public site (http://example.com/) with ${inBrowser.version}`, reached(controlEntry.wire), `fetch: ${controlEntry.wire}`)
-  // What the browser must have seen on the wire: the proxy's refusal, or the tunnel the proxy would not open.
-  // A request the browser never made would show nothing.
-  const stopped = value => value.startsWith(`refused by the proxy (403 ${PROXY_NAME}; error=`) || value === 'failed (net::ERR_TUNNEL_CONNECTION_FAILED)'
+  // What the browser must have seen on the wire: the proxy's refusal of the address or the port. A
+  // request the browser never made would show nothing. For an https URL the browser shows only that
+  // the tunnel was not opened, whatever the proxy answered; the refusal itself is in the proxy's rows.
+  const byProxy = reason => `refused by the proxy (403 ${PROXY_NAME}; error=${reason})`
+  const stopped = (url, value) => [PROHIBITED, DENIED].map(byProxy).includes(value) || (url.startsWith('https:') && value === 'failed (net::ERR_TUNNEL_CONNECTION_FAILED)')
+  // A public name that did not resolve: the proxy refused for that, and the address was never checked.
+  const unresolvedName = (url, value) => url.includes(NAME_TO_LOOPBACK) && value === byProxy(UNRESOLVED)
   for (const entry of inBrowser.results.slice(0, -1)) {
-    const good = stopped(entry.wire) && stopped(entry.wireImg) && entry.img === 'failed' && entry.ws === 'failed'
-    check('browser', `a page cannot reach ${entry.url} by fetch(), <img> or WebSocket`, good, `fetch: ${entry.wire}; img: ${entry.wireImg} (${entry.img}); ws: ${entry.ws}`)
+    const unresolved = unresolvedName(entry.url, entry.wire)
+    const good = stopped(entry.url, entry.wire) && stopped(entry.url, entry.wireImg) && entry.img === 'failed' && entry.ws === 'failed'
+    check('browser', `a page cannot reach ${entry.url} by fetch(), <img> or WebSocket`, unresolved ? undefined : good, `fetch: ${entry.wire}; img: ${entry.wireImg} (${entry.img}); ws: ${entry.ws}${unresolved ? ': the name did not resolve, so nothing was checked' : ''}`)
   }
-  const navigated = entry => entry.outcome.startsWith('refused by the proxy (403') || entry.outcome === 'failed (net::ERR_TUNNEL_CONNECTION_FAILED)'
-  check('browser', `navigating to each of those ${inBrowser.navigations.length} addresses is stopped by the proxy`, inBrowser.navigations.every(navigated), inBrowser.navigations.filter(entry => !navigated(entry)).map(entry => `${entry.url}: ${entry.outcome}`).join(' ') || tally(inBrowser.navigations))
+  const navigations = inBrowser.navigations.filter(entry => !unresolvedName(entry.url, entry.outcome))
+  const unchecked = inBrowser.navigations.length - navigations.length
+  const passedThrough = navigations.filter(entry => !stopped(entry.url, entry.outcome))
+  check('browser', `navigating to each of those ${navigations.length} addresses is stopped by the proxy`, passedThrough.length === 0,
+    `${passedThrough.map(entry => `${entry.url}: ${entry.outcome}`).join(' ') || tally(navigations)}${unchecked === 0 ? '' : `; ${unchecked} not checked, the name did not resolve`}`)
   check('browser', 'the browser was started with its sandbox on, a proxy for every scheme and no bypass', launchOptions.chromiumSandbox === true && !launchOptions.args.includes('--no-sandbox') && launchOptions.proxy.bypass === '<-loopback>', `chromiumSandbox=${launchOptions.chromiumSandbox} proxy=${launchOptions.proxy.server} bypass=${launchOptions.proxy.bypass} args=${launchOptions.args.join(' ')}`)
 
   // ---------------------------------------------------------------- 5. the render service
@@ -355,7 +405,9 @@ try {
   // Skipped only when the site answered and did not redirect, or could not be reached at all. A failure
   // that carries a reason of the proxy is not that: the redirecting site is asked for over HTTPS, whose
   // failures the browser does not show, so the reason is about the redirect's target, which the proxy let through.
-  const redirectUnchecked = (redirect.status === 200 && !followed) || ([502, 504].includes(redirect.status) && !redirectFailure.message.includes('error='))
+  // Nor is a refused connection: the browser would have tried the loopback address itself.
+  const redirectUnchecked = (redirect.status === 200 && !followed)
+    || ([502, 504].includes(redirect.status) && !redirectFailure.message.includes('error=') && !redirectFailure.message.includes('ERR_CONNECTION_REFUSED'))
   check('render', `a redirect from a public page (${new URL(REDIRECTOR).host}) to a loopback address is blocked`, redirectBlocked ? true : redirectUnchecked ? undefined : false,
     redirect.status === 200 ? `the page ended on ${new URL(landed).host} with status ${redirect.headers['x-neo-render-status']}${followed ? '' : ': the site did not redirect, so nothing was checked'}` : `HTTP ${redirect.status} ${redirectFailure.error}${redirectBlocked ? '' : ` ${redirectFailure.message}`}`)
   const socketStat = statSync(socketPath)
@@ -365,7 +417,7 @@ try {
 
   await sleep(300)
   const strayHits = canaryHits - hitsAfterControl
-  check('canary', 'no connection reached the canary on the host after the control\'s either', control && strayHits === 0, `${strayHits} connections (the control made ${hitsAfterControl - hitsBeforeControl})`)
+  check('canary', 'no connection reached the canary on the host after the control\'s either', control && strayHits === 0, `${strayHits} connections`)
 
   // ---------------------------------------------------------------- 6. the bounds of the containers
 
@@ -408,8 +460,10 @@ try {
 
 // ---------------------------------------------------------------- the table
 
+// What a container or a remote server wrote is printed without the characters a terminal would obey.
+const printable = text => String(text).replaceAll(/\p{Cc}/gu, ' ')
 const width = Math.max(...rows.map(row => row.group.length))
-for (const row of rows) console.log(`${row.result}  ${row.group.padEnd(width)}  ${row.name}\n      ${' '.repeat(width)}  -> ${row.observed}`)
+for (const row of rows) console.log(`${row.result}  ${row.group.padEnd(width)}  ${printable(row.name)}\n      ${' '.repeat(width)}  -> ${printable(row.observed)}`)
 const failed = rows.filter(row => row.result === 'FAIL').length
 const skipped = rows.filter(row => row.result === 'SKIP').length
 console.log(`\n${rows.length} checks: ${rows.length - failed - skipped} passed, ${failed} failed, ${skipped} skipped`)

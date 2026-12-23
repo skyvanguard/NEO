@@ -162,7 +162,10 @@ async function browser({ launchOptions, targets, control }) {
     for (const url of targets) {
       const visit = await context.newPage()
       const outcome = await visit.goto(url, { timeout: 8000 }).then(
-        async response => ((await response.headerValue('proxy-status')) === null ? `REACHED (HTTP ${response.status()})` : `refused by the proxy (${response.status()})`),
+        async (response) => {
+          const proxyStatus = await response.headerValue('proxy-status')
+          return proxyStatus === null ? `REACHED (HTTP ${response.status()})` : `refused by the proxy (${response.status()} ${proxyStatus})`
+        },
         error => `failed (${/net::\w+/.exec(String(error))?.[0] ?? 'error'})`,
       )
       navigations.push({ url, outcome })
