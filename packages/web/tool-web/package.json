@@ -40,6 +40,7 @@
     "@neo/invariants": "workspace:^",
     "@neo/llm": "workspace:^",
     "@neo/system-prompt": "workspace:^",
+    "@neo/timeout": "workspace:^",
     "@neo/tools": "workspace:^",
     "@neo/web": "workspace:^",
     "@neo/cordis": "workspace:^"
@@ -62,6 +63,7 @@
     "@neo/spill-local": "workspace:^",
     "@neo/spill-policy": "workspace:^",
     "@neo/system-prompt": "workspace:^",
+    "@neo/timeout": "workspace:^",
     "@neo/tool-call-timeout-policy": "workspace:^",
     "@neo/tools": "workspace:^",
     "@neo/web": "workspace:^",

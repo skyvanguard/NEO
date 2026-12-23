@@ -8191,6 +8191,9 @@ importers:
       '@neo/system-prompt':
         specifier: workspace:^
         version: link:../../core/system-prompt
+      '@neo/timeout':
+        specifier: workspace:^
+        version: link:../../util/timeout
       '@neo/tool-call-timeout-policy':
         specifier: workspace:^
         version: link:../../guard/timeout-policy
