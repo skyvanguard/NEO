@@ -3714,6 +3714,9 @@ importers:
       '@neo/code-runtime':
         specifier: workspace:^
         version: link:../../code-runtime/code-runtime
+      '@neo/code-runtime-worker-thread':
+        specifier: workspace:^
+        version: link:../../code-runtime/code-runtime-worker-thread
       '@neo/cordis':
         specifier: workspace:^
         version: link:../../../vendor/cordis

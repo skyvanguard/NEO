@@ -1131,6 +1131,21 @@ describe('the run_code dispatch bridge', () => {
     expect(text).toContain('got this far')
   })
 
+  it('keeps the runtime message unchanged when a failure that is not an exception reads like an undeclared name', async () => {
+    const { ctx, runtime } = await setup({ mode: 'code' })
+    // An abort reason is caller-supplied text; only V8's own line for a thrown
+    // ReferenceError gets the fresh-scope sentence (code-mode-failure-text.spec.ts).
+    runtime.behavior = () => Promise.resolve({
+      logs: ['got this far'],
+      error: { kind: 'abort', message: 'ReferenceError: r is not defined' },
+    })
+    const result = await runCode(ctx, 'program')
+    expect(result.content).toEqual([{
+      type: 'text',
+      text: 'Error: code run failed (abort): ReferenceError: r is not defined\nCaptured output:\ngot this far',
+    }])
+  })
+
   it('CodeRunFailedError is a HarnessError with the CODE_RUN_FAILED code', () => {
     const error = new CodeRunFailedError('boom')
     expect(error.code).toBe('CODE_RUN_FAILED')
