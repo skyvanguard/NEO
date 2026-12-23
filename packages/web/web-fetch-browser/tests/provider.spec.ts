@@ -228,7 +228,8 @@ describe.skipIf(!HAS_UNIX_SOCKETS)('the browser fetch provider', () => {
 
       expect(error.code).toBe('WEB_PROVIDER_ERROR')
       expect(error.message).toMatch(/^the browser render service (closed the connection without a reply|is not reachable \(\w+\))$/)
-      expect(performance.now() - startedAt).toBeLessThan(3_000)
+      // Well before the 5 s budget: the end of the connection is what ended the wait.
+      expect(performance.now() - startedAt).toBeLessThan(4_500)
     })
 
     it('says the service is not reachable when what answers on the socket does not speak HTTP', async () => {

@@ -380,6 +380,12 @@ export function createEgressProxy(options: EgressProxyOptions): Server {
   // What either handler throws is a fault of this proxy, not an answer: the client's connection is
   // closed and the process goes on serving the others.
   server.on('connect', (request, client, head) => {
+    // A tunnel asked for behind a request that is still being answered would be a second
+    // destination connection on this client's, and its answer would go out ahead of the first.
+    if (busy.has(client as Socket)) {
+      client.destroy()
+      return
+    }
     // The socket of a CONNECT is the TCP socket the server accepted.
     tunnel(options, request, client as Socket, head).catch(() => { client.destroy() })
   })

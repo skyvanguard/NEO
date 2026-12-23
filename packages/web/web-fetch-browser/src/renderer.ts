@@ -288,6 +288,7 @@ export class Renderer {
   async render(url: string, timeoutMs: number, signal: AbortSignal): Promise<RenderedPage> {
     let context: ContextLike | undefined
     let opening: Promise<ContextLike> | undefined
+    const startedAt = performance.now()
     // Set from the `finally` below, which can run while the context is still opening.
     const state = { over: false }
     const close = async (): Promise<void> => {
@@ -303,7 +304,8 @@ export class Renderer {
       context = opened
       // The budget ran out or the caller left while the context was opening: load nothing in it.
       if (state.over) throw new RenderError('aborted', 'the render ended before its context opened')
-      return await load(opened, url, timeoutMs, this.options.settleMs)
+      // Starting the browser and opening the context came out of this render's budget.
+      return await load(opened, url, timeoutMs - (performance.now() - startedAt), this.options.settleMs)
     })()
     try {
       return await withinBudget(working, timeoutMs, signal)

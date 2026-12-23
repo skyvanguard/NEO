@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { HEADER_STATUS, HEADER_TRUNCATED, HEADER_URL, MAX_FINAL_URL_CHARS, MAX_REQUEST_BYTES } from '../src/render-protocol.ts'
-import { RenderSlots, capUtf8, parseRenderRequest } from '../src/render-service.ts'
+import { RenderSlots, capUtf8, faultKind, parseRenderRequest } from '../src/render-service.ts'
 import { RenderError } from '../src/renderer.ts'
 import type { RenderedPage } from '../src/renderer.ts'
 import { HAS_UNIX_SOCKETS, deferred, exchange, socketDirectory, startService, until } from './support.ts'
@@ -27,6 +27,16 @@ describe('cutting HTML to a byte cap', () => {
     expect(capUtf8('a€b', 4).bytes.toString('utf8')).toBe('a€')
     expect(capUtf8('€', 1)).toEqual({ bytes: Buffer.alloc(0), truncated: true })
     expect(capUtf8('😀😀', 5).bytes.toString('utf8')).toBe('😀')
+  })
+})
+
+describe('the kind of a fault', () => {
+  it('is the name of what was thrown and its code, whatever was thrown', () => {
+    expect(faultKind(new TypeError('cannot read https://secret.test/'))).toBe('TypeError')
+    expect(faultKind(Object.assign(new Error('open /tmp/x'), { code: 'EACCES' }))).toBe('Error EACCES')
+    expect(faultKind(null)).toBe('undefined')
+    expect(faultKind(undefined)).toBe('undefined')
+    expect(faultKind('a string')).toBe('undefined')
   })
 })
 

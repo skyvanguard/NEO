@@ -188,7 +188,8 @@ export class RenderSlots {
  * @returns the name, followed by the code when there is one.
  */
 export function faultKind(error: unknown): string {
-  const { name, code } = error as { name?: unknown; code?: unknown }
+  // `Object` gives what was thrown properties to read even when it is `null` or `undefined`.
+  const { name, code } = Object(error) as { name?: unknown; code?: unknown }
   return typeof code === 'string' ? `${String(name)} ${code}` : String(name)
 }
 

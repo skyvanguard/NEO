@@ -333,6 +333,16 @@ describe('a render that gives no page', () => {
     expect(browser.contexts[0]?.pages[0]?.idleCalls).toEqual([{ state: 'networkidle', timeout: 1 }])
   })
 
+  it('counts the time the context took to open against the wait for a quiet network', async () => {
+    const browser = new FakeBrowser()
+    browser.opening = sleep(300)
+
+    await renderer(browser, { settleMs: 9_000 }).render('https://site.test/', 5_000, idle)
+
+    // 5 s less the 0.3 s the context took and the half second kept for reading the document.
+    expect(browser.contexts[0]?.pages[0]?.idleCalls[0]?.timeout).toBeLessThanOrEqual(4_200)
+  })
+
   it('fails when the page goes to another document while its HTML is read', async () => {
     const browser = new FakeBrowser()
     browser.script = {

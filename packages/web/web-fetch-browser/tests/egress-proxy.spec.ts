@@ -322,6 +322,18 @@ describe('a plain-HTTP request through the proxy', () => {
     expect(proxy.connects).toEqual([`${PUBLIC}:80`])
   })
 
+  it('closes a connection that asks for a tunnel while its request is still being answered', async () => {
+    const origin = await startOrigin((_request, response) => {
+      setTimeout(() => { response.end('first') }, 60)
+    })
+    const proxy = await startProxy({ routes: { [`${PUBLIC}:80`]: origin, [`${PUBLIC}:443`]: origin } })
+
+    const answer = await raw(proxy, `GET http://${PUBLIC}/one HTTP/1.1\r\nHost: ${PUBLIC}\r\n\r\nCONNECT ${PUBLIC}:443 HTTP/1.1\r\nHost: ${PUBLIC}:443\r\n\r\n`)
+
+    expect(answer).not.toContain('Connection Established')
+    expect(proxy.connects).toEqual([`${PUBLIC}:80`])
+  })
+
   it('takes the next request on the same connection once the first is answered', async () => {
     const origin = await startOrigin((request, response) => { response.end(`answer to ${request.url}`) })
     const proxy = await startProxy({ routes: { [`${PUBLIC}:80`]: origin } })
