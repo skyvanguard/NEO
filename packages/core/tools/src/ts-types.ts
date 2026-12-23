@@ -255,6 +255,7 @@ const SDK_INSTRUCTIONS = `## Writing code for run_code
 - A FAILED tool call rejects with \`ToolCallError\`, whose \`toolName\` identifies the failed tool and whose \`message\` is human-readable — \`try/catch\` it to handle and continue.
 - Independent read-only calls MAY overlap under \`Promise.all\` (safe calls run concurrently; mutating calls run alone, in submission order). Sequence dependent work with \`await\`.
 - Emit results with \`return\` and/or \`console.log(...)\`. ONLY what you print or return comes back to you — intermediate tool results never enter the conversation, so extract just what you need.
+- Each call runs in a fresh scope: nothing a program declares (variables, functions, imports) persists to the next call — compute it again, or keep in a file what a later program must read.
 
 The available tools:`
 

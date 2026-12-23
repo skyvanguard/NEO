@@ -166,6 +166,15 @@ describe('renderToolsSdkPy', () => {
     expect(text).toContain('tools: Tools')
   })
 
+  it('says that nothing a program declares survives to the next call', () => {
+    // The seam's contract is no state between runs, whatever the language. A model that takes
+    // run_code for a notebook defines a helper in one call and uses it in the next: NameError.
+    expect(renderToolsSdkPy([bash])).toContain(
+      '\n- Each call runs in a fresh scope: nothing a program declares (variables, functions, imports) persists to the next call'
+      + ' — compute it again, or keep in a file what a later program must read.\n\nThe available tools:',
+    )
+  })
+
   it('names both required call arguments, not just the program', () => {
     // The schema requires `code` AND `description`; instructions that mention
     // only the program let a model emit `{code}` alone and fail INVALID_ARGS.
