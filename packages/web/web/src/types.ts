@@ -7,13 +7,24 @@
 
 import { HarnessError } from '@neo/llm'
 
+/** A recency window for search results: published within the last day, week, month, or year. */
+export type WebSearchTimeRange = 'day' | 'week' | 'month' | 'year'
+
 /**
- * What one search-capable backend can return. The model-facing argument is just
- * a query; `maxResults` is a `dsh-tool-web`-layer bound passed through unchanged
- * and enforced on the way back by the seam (see {@link WebSearchResult}).
+ * What one search-capable backend is asked for. `maxResults` is a `dsh-tool-web`-layer
+ * bound passed through unchanged and enforced on the way back by the seam (see
+ * {@link WebSearchResult}). `page`, `timeRange`, and `language` are optional refinements:
+ * a provider applies each one its API can express and ignores the others, so a caller
+ * cannot assume a refinement took effect without knowing the selected provider.
  */
 export interface WebSearchRequest {
   readonly query: string
+  /** 1-based page of the provider's result list; omitted = the first page. */
+  readonly page?: number
+  /** Only results published within this window; omitted = any date. */
+  readonly timeRange?: WebSearchTimeRange
+  /** Preferred result language as a language code, optionally with a region (`es`, `en-US`); omitted = the provider's default. */
+  readonly language?: string
   /**
    * Upper bound on returned sources; the seam truncates to it. Omitted = no
    * bound. `dsh-tool-web` always sets it. A provider whose API supports a

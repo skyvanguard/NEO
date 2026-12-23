@@ -8,7 +8,7 @@
 import type { Context } from '@neo/cordis'
 import { defineTool } from '@neo/tools'
 import type { GenericCallView, JsonValue, ToolResult, WebSearchResultView, WebSource } from '@neo/tools'
-import type { WebSearchResult, WebSearchSource } from '@neo/web'
+import type { WebSearchRequest, WebSearchResult, WebSearchSource, WebSearchTimeRange } from '@neo/web'
 import type {} from '@neo/system-prompt'
 
 /**
@@ -19,16 +19,55 @@ import type {} from '@neo/system-prompt'
  */
 export const WEB_SEARCH_MAX_RESULTS = 8
 
+/** The schema-validated `web_search` arguments, as the model sends them. */
+export interface WebSearchArgs {
+  /** The search query. */
+  query: string
+  /** 1-based result page. */
+  page?: number
+  /** Recency window. */
+  time_range?: WebSearchTimeRange
+  /** Language code of the wanted results. */
+  language?: string
+}
+
 /**
- * Validate value constraints the schema DSL can't express: a non-blank
- * `query`. Throws a plain `Error` otherwise.
+ * A language code in the one shape every backend takes: a 2- or 3-letter language and an
+ * optional 2-letter region (`es`, `fil`, `en-US`). SearXNG answers HTTP 400 to a script
+ * subtag (`zh-Hans-CN`), a numeric region (`es-419`) or a language name, so those stop here
+ * with a message that names the accepted shape.
+ */
+const LANGUAGE_CODE = /^[A-Za-z]{2,3}(?:-[A-Za-z]{2})?$/
+
+/**
+ * Check a `language` argument and return it in canonical case (`es`, `en-US`), which is the
+ * only case SearXNG accepts: it rejects `ES` and `EN-us`.
+ */
+function parseLanguage(language: string): string {
+  if (!LANGUAGE_CODE.test(language)) throw new Error('language must be a language code such as "es" or "en-US"')
+  const separator = language.indexOf('-')
+  if (separator === -1) return language.toLowerCase()
+  return `${language.slice(0, separator).toLowerCase()}${language.slice(separator).toUpperCase()}`
+}
+
+/**
+ * Validate value constraints the schema DSL can't express and map the arguments to the
+ * seam's request fields: a non-blank `query`, a `page` of 1 or more, and a `language` that
+ * is a language code. Throws a plain `Error` otherwise. The schema has already checked that
+ * `page` is an integer and `time_range` one of its four values.
  *
  * @param args - the schema-validated `web_search` arguments.
- * @returns the accepted arguments, passed through unchanged.
+ * @returns the request fields; an omitted argument stays omitted.
  */
-export function parseSearchArgs(args: { query: string }): { query: string } {
+export function parseSearchArgs(args: WebSearchArgs): Pick<WebSearchRequest, 'query' | 'page' | 'timeRange' | 'language'> {
   if (args.query.trim().length === 0) throw new Error('query must be a non-empty string')
-  return { query: args.query }
+  if (args.page !== undefined && args.page < 1) throw new Error('page must be 1 or greater')
+  return {
+    query: args.query,
+    ...args.page !== undefined ? { page: args.page } : {},
+    ...args.time_range !== undefined ? { timeRange: args.time_range } : {},
+    ...args.language !== undefined ? { language: parseLanguage(args.language) } : {},
+  }
 }
 
 /** Display label for a source: its title, else its hostname. */
@@ -226,6 +265,9 @@ export function applyWebSearchTool(
     description: 'Search the web for current information. Returns an optional summary answer and a list of source URLs.',
     parameters: {
       query: { type: 'string', required: true, description: 'The search query.' },
+      page: { type: 'integer', description: 'Result page, from 1.' },
+      time_range: { type: 'string', enum: ['day', 'week', 'month', 'year'], description: 'Only results from the last day, week, month or year.' },
+      language: { type: 'string', description: 'Language code of the results, e.g. "es".' },
     },
     output: {
       schema: {
@@ -257,11 +299,7 @@ export function applyWebSearchTool(
     // Provider reads do not mutate parent-agent state.
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const input = parseSearchArgs(args)
-      const result = await ctx.web.search(
-        { query: input.query, maxResults },
-        exec.signal,
-      )
+      const result = await ctx.web.search({ ...parseSearchArgs(args), maxResults }, exec.signal)
       return {
         ...result.content !== undefined ? { content: result.content } : {},
         sources: result.sources.map(projectSource),

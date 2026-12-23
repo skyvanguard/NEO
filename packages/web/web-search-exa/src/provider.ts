@@ -2,7 +2,9 @@
  * `ExaSearchProvider`: a `WebSearchProvider` backed by the Exa search API (`POST /search` with
  * highlight contents). It maps the first non-blank highlight to `snippet`, maps
  * `publishedDate` to `publishedAt`, drops entries without a snippet, and omits `content`
- * because Exa returns no generated answer.
+ * because Exa returns no generated answer. A request's recency window becomes
+ * `startPublishedDate`; Exa has no paging and no language control, so `page` and `language`
+ * are ignored.
  * @module @neo/web-search-exa/provider
  */
 
@@ -12,6 +14,7 @@ import type {
   WebSearchRequest,
   WebSearchResult,
   WebSearchSource,
+  WebSearchTimeRange,
 } from '@neo/web'
 import type { ExaError, ExaResult, ExaSearchResponse } from './types.ts'
 
@@ -29,6 +32,16 @@ export const EXA_DEFAULT_HIGHLIGHTS_PER_RESULT = 1
 
 /** Attribution header sent on every request. Bump with the package version. */
 const USER_AGENT = 'neo/0.0.1'
+
+const DAY_MS = 86_400_000
+
+/** Length of each recency window sent as `startPublishedDate`: 1, 7, 30 and 365 days back from now. */
+const TIME_RANGE_MS: Readonly<Record<WebSearchTimeRange, number>> = {
+  day: DAY_MS,
+  week: 7 * DAY_MS,
+  month: 30 * DAY_MS,
+  year: 365 * DAY_MS,
+}
 
 /** Resolved provider options (the plugin's `apply` supplies env-var and constant defaults). */
 export interface ExaSearchProviderOptions {
@@ -112,6 +125,9 @@ export class ExaSearchProvider implements WebSearchProvider {
           type: this.options.searchType,
           contents: { highlights: { highlightsPerUrl: this.options.highlightsPerResult } },
           ...numResults !== undefined ? { numResults } : {},
+          ...request.timeRange !== undefined
+            ? { startPublishedDate: new Date(Date.now() - TIME_RANGE_MS[request.timeRange]).toISOString() }
+            : {},
         }),
         ...signal !== undefined ? { signal } : {},
       })

@@ -89,6 +89,29 @@ describe('search formatting', () => {
     expect(parseSearchArgs({ query: 'hi' })).toEqual({ query: 'hi' })
   })
 
+  it('maps page, time_range and language to the request fields and leaves omitted ones out', () => {
+    expect(parseSearchArgs({ query: 'hi', page: 2, time_range: 'month', language: 'es' }))
+      .toEqual({ query: 'hi', page: 2, timeRange: 'month', language: 'es' })
+    expect(parseSearchArgs({ query: 'hi', page: 1 })).toEqual({ query: 'hi', page: 1 })
+    expect(parseSearchArgs({ query: 'hi', time_range: 'day' })).toEqual({ query: 'hi', timeRange: 'day' })
+    expect(parseSearchArgs({ query: 'hi', time_range: 'week' })).toEqual({ query: 'hi', timeRange: 'week' })
+    expect(parseSearchArgs({ query: 'hi', language: 'fil' })).toEqual({ query: 'hi', language: 'fil' })
+  })
+
+  it('returns a language in the case the backends accept', () => {
+    expect(parseSearchArgs({ query: 'hi', language: 'ES' }).language).toBe('es')
+    expect(parseSearchArgs({ query: 'hi', language: 'EN-us' }).language).toBe('en-US')
+    expect(parseSearchArgs({ query: 'hi', language: 'pt-BR' }).language).toBe('pt-BR')
+  })
+
+  it('rejects a page below 1 and a language that is not a language code', () => {
+    expect(() => parseSearchArgs({ query: 'hi', page: 0 })).toThrow('page must be 1 or greater')
+    expect(() => parseSearchArgs({ query: 'hi', page: -3 })).toThrow('page must be 1 or greater')
+    for (const language of ['', 'e', 'spanish', 'es_PY', 'es&categories=files', 'es-', 'zh-Hans-CN', 'es-419', 'en-US\n']) {
+      expect(() => parseSearchArgs({ query: 'hi', language }), language).toThrow('language must be a language code such as "es" or "en-US"')
+    }
+  })
+
   it('falls back to the raw URL as a source label when the URL is unparseable', () => {
     const out = formatSearchOutput({ truncated: false, sources: [{ url: 'not a url' }] })
     expect(out).toContain('[not a url](not a url)')
@@ -623,6 +646,43 @@ describe('tool-web execution through the real registry', () => {
     })
     expect(seen.passedSignal).toBe(true)
     expect(seen.signal).toBe(testToolSignal)
+    await fiber.dispose()
+  })
+
+  it('forwards page, time_range and language to the seam with the source cap', async () => {
+    const seen: import('@neo/web').WebSearchRequest[] = []
+    const provider: WebSearchProvider = {
+      id: 'stub-search',
+      available: () => available,
+      search: (request) => { seen.push(request); return Promise.resolve({ sources: [], truncated: false }) },
+    }
+    const { fiber, call } = await mountTools({ webConfig: { searchProvider: 'stub-search' }, search: provider })
+    await call('web_search', { query: 'q', page: 2, time_range: 'year', language: 'es' })
+    await call('web_search', { query: 'q' })
+    expect(seen).toEqual([
+      { query: 'q', page: 2, timeRange: 'year', language: 'es', maxResults: WEB_SEARCH_MAX_RESULTS },
+      { query: 'q', maxResults: WEB_SEARCH_MAX_RESULTS },
+    ])
+    await fiber.dispose()
+  })
+
+  it('rejects refinements outside their domain before any search runs', async () => {
+    const search = vi.fn(() => Promise.resolve({ sources: [], truncated: false }))
+    const { fiber, call } = await mountTools({
+      webConfig: { searchProvider: 'stub-search' },
+      search: { id: 'stub-search', available: () => available, search },
+    })
+    const text = (out: ToolExecutionResult): string => out.content.map(b => b.type === 'text' ? b.text : '').join('')
+    const schemaRejected = [
+      await call('web_search', { query: 'q', time_range: 'decade' }),
+      await call('web_search', { query: 'q', page: 1.5 }),
+      await call('web_search', { query: 'q', language: 7 }),
+    ]
+    for (const out of schemaRejected) expect(out.error?.info?.code).toBe('INVALID_ARGS')
+    expect(text(await call('web_search', { query: 'q', page: 0 }))).toBe('Error: page must be 1 or greater')
+    expect(text(await call('web_search', { query: 'q', language: 'spanish' })))
+      .toBe('Error: language must be a language code such as "es" or "en-US"')
+    expect(search).not.toHaveBeenCalled()
     await fiber.dispose()
   })
 

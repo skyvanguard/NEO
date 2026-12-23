@@ -232,6 +232,24 @@ describe('SearxngSearchProvider request', () => {
     expect(Object.fromEntries(url.searchParams)).toEqual({ q: 'q', format: 'json' })
   })
 
+  it('sends a requested page, recency window and language as pageno, time_range and language', async () => {
+    const fetchMock = stubFetch(async () => jsonResponse({ results: [] }))
+    await new SearxngSearchProvider(options).search({ query: 'cve', page: 3, timeRange: 'month', language: 'es' })
+    const [url] = requestAt(fetchMock)
+    expect(Object.fromEntries(url.searchParams)).toEqual({ q: 'cve', format: 'json', pageno: '3', time_range: 'month', language: 'es' })
+  })
+
+  it('sends each refinement only when the request carries it', async () => {
+    const fetchMock = stubFetch(async () => jsonResponse({ results: [] }))
+    const provider = new SearxngSearchProvider(options)
+    await provider.search({ query: 'q', page: 1 })
+    await provider.search({ query: 'q', timeRange: 'day' })
+    await provider.search({ query: 'q', language: 'en-US' })
+    expect(Object.fromEntries(requestAt(fetchMock, 0)[0].searchParams)).toEqual({ q: 'q', format: 'json', pageno: '1' })
+    expect(Object.fromEntries(requestAt(fetchMock, 1)[0].searchParams)).toEqual({ q: 'q', format: 'json', time_range: 'day' })
+    expect(Object.fromEntries(requestAt(fetchMock, 2)[0].searchParams)).toEqual({ q: 'q', format: 'json', language: 'en-US' })
+  })
+
   it('rejects a non-http(s) base URL with a provider error before any request', async () => {
     const fetchMock = stubFetch(async () => jsonResponse({ results: [] }))
     const failure = await rejectionOf(new SearxngSearchProvider({ ...options, baseURL: 'localhost:8888' }).search({ query: 'q' }))

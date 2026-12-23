@@ -155,9 +155,10 @@ Operational overrides feed the same explicit selection path: `DSH_WEB_SEARCH_PRO
 
 ## Search request and result schema
 
-The `web_search` model-facing tool is small. The only model-facing argument is:
+The `web_search` model-facing tool is small. Its model-facing arguments are:
 
 - `query`: required string.
+- `page`, `time_range`, `language`: optional refinements, added by [the search-refinements Agent Note](../feature/2026-12-23-web-search-page-time-range-language.md).
 
 `max_results` is NOT exposed to the model. It is a `dsh-tool-web`-layer decision: the tool sets the result bound — the `searchMaxResults` plugin config, default `8` (aligning with OpenCode's Exa default), mirroring `dsh-tool-fs`'s `readLimit` — and passes it to the seam as `maxResults` on the `WebSearchRequest`. Keeping it off the model schema means the model just asks a question and the product controls how much context comes back; the field can be promoted to a model-facing argument later without breaking the seam.
 
@@ -168,11 +169,17 @@ The `web_search` model-facing tool is small. The only model-facing argument is:
 - A provider applies `maxResults` at the request layer when its API supports it (Exa's `numResults`), as a cost/latency optimization.
 - `ctx.web` enforces the bound on the result: if a provider returns more than `maxResults` sources — because its API has no result-count control (Perplexity) or ignored the hint — the seam truncates `sources[]` to `maxResults` and sets `WebSearchResult.truncated` to `true` before returning. This makes the bound a single cross-provider guarantee the model-facing layer can rely on, rather than something each provider must remember to honor.
 
-The seam request carries no provider-specific controls — no Perplexity model selection, search recency, domain filters, Exa `livecrawl`, Exa `type`, regional hints, generated-answer budgets, or search depth. Such a field is added only when it has provider-neutral semantics that both the tool schema and selected providers can honor honestly.
+The seam request carries no provider-specific controls — no Perplexity model selection, domain filters, Exa `livecrawl`, Exa `type`, regional hints, generated-answer budgets, or search depth. The three refinements it does carry — `page`, `timeRange`, `language` — are best-effort: SearXNG applies all three, Exa and Perplexity apply only `timeRange`, and the result does not report a dropped one. [The search-refinements Agent Note](../feature/2026-12-23-web-search-page-time-range-language.md) records why that is accepted for these three and what would make it honest for every provider.
 
 ```ts
 interface WebSearchRequest {
   readonly query: string
+  /** 1-based page of the provider's result list. */
+  readonly page?: number
+  /** Only results published within the last day, week, month or year. */
+  readonly timeRange?: 'day' | 'week' | 'month' | 'year'
+  /** Language code with an optional region (`es`, `en-US`). */
+  readonly language?: string
   /** Upper bound on returned sources; the seam truncates to it. Omitted = no bound. `dsh-tool-web` always sets it. */
   readonly maxResults?: number
 }
@@ -310,7 +317,7 @@ Rejected for the seam. `prompt` turns fetch into LLM summarization and couples p
 
 ## Consequences
 
-**The search schema is deliberately thin.** Exa and Perplexity both expose useful provider-specific controls; a control is added only once it can be defined provider-neutrally and enforced honestly by both tool registration and provider execution.
+**The search schema is deliberately thin.** Exa and Perplexity both expose useful provider-specific controls; a control is added only once it can be defined provider-neutrally. The page, recency and language refinements are defined provider-neutrally but applied best-effort, which the search-refinements Agent Note records as a known cost.
 
 **Perplexity citations can be sparse.** A citation may be only a URL. Making `title` and `snippet` optional keeps the seam truthful but means `tool-web` renders fallback labels.
 
@@ -327,7 +334,7 @@ Rejected for the seam. `prompt` turns fetch into LLM summarization and couples p
 - A `pdf` `WebFetchBody` kind: the `http` provider decodes text-extractable PDFs (best-effort, capped, `truncated`) into a `{ kind: 'pdf'; content; pageCount? }` arm, and `tool-web` renders it. This is fetch, not `web_extract` — PDF retrieval is a concrete HTTP 200 plus deterministic local decoding, not provider-side extraction of a non-HTTP resource. Adding it is a coordinated change across `dsh-web` (declare the arm), the provider (decode + narrow "binary rejection" to "reject binary except text-extractable PDF"; scanned/image PDFs needing OCR stay out of scope), and `tool-web` (render). The closed `WebFetchBody` union makes the consumer side fail to compile until the new arm is handled.
 - Provider-backed extraction as a separate `web_extract` capability, rather than widening `web_fetch` silently.
 - Permission policy integration: the permission system now exists ([sandbox and approval](../feature/2026-07-06-sandbox.md), [web permission presets](../feature/2026-07-23-web-permission-and-approval.md)) but bundles only sandbox mode and approval policy; web permission policy remains unintegrated.
-- Provider-neutral search controls beyond `query` and `maxResults`, once Exa and Perplexity can both honor them honestly.
+- Provider-neutral search controls beyond `query`, `maxResults` and the page, recency and language refinements (domain filters, regional hints, search depth), and a way for a result to say which refinement its provider dropped.
 
 ## Open questions
 
