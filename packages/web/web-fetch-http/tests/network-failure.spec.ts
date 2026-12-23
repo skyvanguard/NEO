@@ -74,6 +74,16 @@ describe('describeNetworkFailure', () => {
       .toBe('wrong version number (EPROTO)')
   })
 
+  it('reads a handshake alert that names a certificate as the peer refusing, not as a certificate that failed verification', () => {
+    // A server that requires a client certificate: nothing is wrong with the certificate it presented.
+    expect(describeNetworkFailure(fetchFailed(coded('ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED', 'tlsv13 alert certificate required')), https))
+      .toBe('TLS handshake with scan.example:443 failed: tlsv13 alert certificate required (ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED)')
+    expect(describeNetworkFailure(fetchFailed(coded('ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE', 'sslv3 alert bad certificate')), https))
+      .toBe('TLS handshake with scan.example:443 failed: sslv3 alert bad certificate (ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE)')
+    expect(describeNetworkFailure(fetchFailed(coded('ERR_SSL_WRONG_SIGNATURE_TYPE', 'wrong signature type')), https))
+      .toBe('TLS handshake with scan.example:443 failed: wrong signature type (ERR_SSL_WRONG_SIGNATURE_TYPE)')
+  })
+
   it('quotes the message of a code it has no reason for, on one bounded line', () => {
     expect(describeNetworkFailure(fetchFailed(coded('UND_ERR_INVALID_ARG', 'invalid\n  content-length   header')), https))
       .toBe('invalid content-length header (UND_ERR_INVALID_ARG)')
@@ -81,6 +91,10 @@ describe('describeNetworkFailure', () => {
       .toBe('the request to scan.example:443 failed (EADDRNOTAVAIL)')
     const long = describeNetworkFailure(fetchFailed(coded('CERT_UNTRUSTED', `DNS:${'a'.repeat(5000)}`)), https)
     expect(long).toBe(`TLS certificate problem: DNS:${'a'.repeat(296)}… (CERT_UNTRUSTED)`)
+    // The cut falls inside a character that takes two code units: no half of it is quoted.
+    const astral = describeNetworkFailure(fetchFailed(coded('CERT_UNTRUSTED', `${'a'.repeat(299)}\u{1F600}tail`)), https)
+    expect(astral.isWellFormed()).toBe(true)
+    expect(astral).toBe(`TLS certificate problem: ${'a'.repeat(299)}\uFFFD… (CERT_UNTRUSTED)`)
   })
 
   it('takes the code of an aggregate of per-address failures, or of its first coded member', () => {

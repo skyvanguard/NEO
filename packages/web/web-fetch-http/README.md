@@ -43,7 +43,7 @@ A request that produces no usable response fails with `WEB_PROVIDER_ERROR` and a
 | `UND_ERR_HEADERS_TIMEOUT` | `<host>:<port> accepted the connection and sent no response headers (UND_ERR_HEADERS_TIMEOUT)` |
 | `UND_ERR_BODY_TIMEOUT` | `<host>:<port> stopped sending the response body (UND_ERR_BODY_TIMEOUT)` |
 | an X.509 verification code (`CERT_HAS_EXPIRED`, `DEPTH_ZERO_SELF_SIGNED_CERT`, `ERR_TLS_CERT_ALTNAME_INVALID`, …) | `TLS certificate problem: <the verifier's message> (<CODE>)`, for example `TLS certificate problem: certificate has expired (CERT_HAS_EXPIRED)` |
-| `ERR_SSL_<REASON>` | `TLS handshake with <host>:<port> failed: <reason> (ERR_SSL_<REASON>)` |
+| `ERR_SSL_<REASON>`, tested before the X.509 names because an alert can mention a certificate (`ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED`) | `TLS handshake with <host>:<port> failed: <reason> (ERR_SSL_<REASON>)` |
 
 Any other code is followed by the cause's own message. An error without a code is described by the innermost message of the chain, and `bad port` (the fetch standard's blocked-port list: 22, 25, 6000 and others are refused before any connection) is spelled out as such. Quoted text is one line of at most 300 characters. The message carries no stack and no source location: an OpenSSL error-queue entry is reduced to its reason field.
 

@@ -108,10 +108,12 @@ function inspectChain(error: unknown): InspectedError[] {
 function codedReason(code: string, message: string, peer: Peer): string {
   const known = REASONS.get(code)
   if (known !== undefined) return known(peer, message)
-  if (CERTIFICATE_CODE.test(code)) return `TLS certificate problem: ${quoteDetail(message)}`
+  // Before the certificate test: a handshake alert can name a certificate (`ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED`
+  // is the server asking for a client certificate), and it is the peer refusing, not this side's verification failing.
   if (code.startsWith(SSL_CODE_PREFIX)) {
     return `TLS handshake with ${peer.at} failed: ${code.slice(SSL_CODE_PREFIX.length).toLowerCase().replaceAll('_', ' ')}`
   }
+  if (CERTIFICATE_CODE.test(code)) return `TLS certificate problem: ${quoteDetail(message)}`
   const detail = quoteDetail(message)
   return detail.length > 0 ? detail : `the request to ${peer.at} failed`
 }
@@ -126,5 +128,6 @@ function connectTimeoutSuffix(message: string): string {
 function quoteDetail(message: string): string {
   const scanned = message.slice(0, MAX_SCANNED_CHARS)
   const line = (OPENSSL_QUEUE_ENTRY.exec(scanned)?.[1] ?? scanned).replace(/\s+/g, ' ').trim()
-  return line.length > MAX_DETAIL_CHARS ? `${line.slice(0, MAX_DETAIL_CHARS)}…` : line
+  // `toWellFormed`: the cut can fall between the two halves of a character outside the basic plane.
+  return line.length > MAX_DETAIL_CHARS ? `${line.slice(0, MAX_DETAIL_CHARS).toWellFormed()}…` : line
 }
