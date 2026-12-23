@@ -2,7 +2,8 @@
  * Perplexity search over its OpenAI-compatible chat-completions endpoint. The generated answer
  * becomes `content`; sources prefer structured `search_results[]` and fall back to URL-only
  * `citations[]`. The wire format and native `fetch` client are provider-private and do not use
- * `ctx.llm`.
+ * `ctx.llm`. A request's recency window is sent as `search_recency_filter` in place of the
+ * configured one; `page` and `language` have no field on this endpoint and are ignored.
  * @module @neo/web-search-perplexity/provider
  */
 
@@ -99,6 +100,8 @@ export class PerplexitySearchProvider implements WebSearchProvider {
   /* jscpd:ignore-end */
 
   async search(request: WebSearchRequest, signal?: AbortSignal): Promise<WebSearchResult> {
+    // A per-request window wins over the configured default; either may be absent.
+    const recency = request.timeRange ?? this.options.searchRecency
     let response: Response
     try {
       response = await fetch(`${this.options.baseURL}/chat/completions`, {
@@ -114,7 +117,7 @@ export class PerplexitySearchProvider implements WebSearchProvider {
           model: this.options.model,
           max_tokens: this.options.maxTokens,
           messages: [{ role: 'user', content: request.query }],
-          ...this.options.searchRecency !== undefined ? { search_recency_filter: this.options.searchRecency } : {},
+          ...recency !== undefined ? { search_recency_filter: recency } : {},
         }),
         ...signal !== undefined ? { signal } : {},
       })

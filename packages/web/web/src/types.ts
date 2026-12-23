@@ -7,13 +7,24 @@
 
 import { HarnessError } from '@neo/llm'
 
+/** A recency window for search results: published within the last day, week, month, or year. */
+export type WebSearchTimeRange = 'day' | 'week' | 'month' | 'year'
+
 /**
- * What one search-capable backend can return. The model-facing argument is just
- * a query; `maxResults` is a `dsh-tool-web`-layer bound passed through unchanged
- * and enforced on the way back by the seam (see {@link WebSearchResult}).
+ * What one search-capable backend is asked for. `maxResults` is a `dsh-tool-web`-layer
+ * bound passed through unchanged and enforced on the way back by the seam (see
+ * {@link WebSearchResult}). `page`, `timeRange`, and `language` are optional refinements:
+ * a provider applies each one its API can express and ignores the others, so a caller
+ * cannot assume a refinement took effect without knowing the selected provider.
  */
 export interface WebSearchRequest {
   readonly query: string
+  /** 1-based page of the provider's result list; omitted = the first page. */
+  readonly page?: number
+  /** Only results published within this window; omitted = any date. */
+  readonly timeRange?: WebSearchTimeRange
+  /** Preferred result language as a language code, optionally with a region (`es`, `en-US`); omitted = the provider's default. */
+  readonly language?: string
   /**
    * Upper bound on returned sources; the seam truncates to it. Omitted = no
    * bound. `dsh-tool-web` always sets it. A provider whose API supports a
@@ -75,24 +86,29 @@ export interface WebFetchResult {
   readonly url: string
   /** HTTP status code of the fetched response. */
   readonly statusCode: number
-  /** Decoded body, classified by content kind. */
+  /** The body, classified by content kind: decoded text, or the bytes of a PDF. */
   readonly body: WebFetchBody
-  /** True when the provider capped the decoded body. */
+  /** True when the provider cut the body at its size cap, so `body` holds only the start of the resource. */
   readonly truncated: boolean
 }
 
 /**
- * The decoded body of a fetched resource. A CLOSED discriminated union owned by
- * `dsh-web`: the provider decodes the kind and `dsh-tool-web` renders it, so a
+ * The body of a fetched resource. A CLOSED discriminated union owned by
+ * `dsh-web`: the provider classifies the kind and `dsh-tool-web` renders it, so a
  * new kind is a coordinated change across known packages, not a plugin
- * extension. Consumers `switch` on `kind` ending in `default: assertNever(...)`
- * so adding a kind breaks compilation at every consumer until handled. Each arm
- * stays its own object literal even where fields coincide, so an arm can gain
- * fields the others lack.
+ * extension. Consumers `switch` on `kind` exhaustively, so adding a kind breaks
+ * compilation at every consumer until handled. Each arm stays its own object
+ * literal even where fields coincide, so an arm can gain fields the others lack.
+ *
+ * `html` and `text` carry the decoded text. `pdf` carries the file's bytes,
+ * whole: turning them into text is CPU-bound parsing of untrusted input, which
+ * the consumer runs off the thread that serves other sessions, and a PDF cut
+ * short cannot be read at all (its cross-reference table is at the end).
  */
 export type WebFetchBody =
   | { readonly kind: 'html'; readonly content: string }
   | { readonly kind: 'text'; readonly content: string }
+  | { readonly kind: 'pdf'; readonly bytes: Uint8Array }
 
 /**
  * A search-capable backend. Registered with `ctx.web.registerSearchProvider`.

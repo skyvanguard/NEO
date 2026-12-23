@@ -8,14 +8,14 @@
 
 import { WebError } from '@neo/web'
 
-/** The body kinds this provider decodes. */
-export type FetchableKind = 'html' | 'text'
+/** The body kinds this provider returns: decoded `html` and `text`, and `pdf` as bytes. */
+export type FetchableKind = 'html' | 'text' | 'pdf'
 
 /**
  * Validate a request URL against the basic transport hygiene the provider
  * enforces before any network access: http(s) only, no embedded credentials,
  * bounded length. Returns the parsed `URL`. Throws {@link WebError} otherwise.
- * (SSRF / private-network blocking is deferred — see the package Agent Note.)
+ * Private-address blocking is a separate check on the resolved host ({@link isBlockedAddress}).
  *
  * @param input - the raw URL string from the fetch request.
  * @param maxUrlLength - inclusive upper bound on `input`'s length.
@@ -40,33 +40,46 @@ export function validateFetchUrl(input: string, maxUrlLength: number): URL {
   return url
 }
 
-/**
- * Two URLs are same-origin when scheme, hostname, and port match. A redirect
- * that crosses origins is refused so each new origin requires a fresh tool call
- * (and thus a fresh provider/permission decision).
- *
- * @param a - one of the two URLs to compare.
- * @param b - the other URL to compare.
- * @returns true when `a` and `b` share scheme, hostname, and port.
- */
-export function isSameOrigin(a: URL, b: URL): boolean {
-  return a.protocol === b.protocol && a.hostname === b.hostname && a.port === b.port
+/** Drop one leading `www.` label from a host name. */
+function withoutWww(hostname: string): string {
+  return hostname.startsWith('www.') ? hostname.slice('www.'.length) : hostname
 }
 
 /**
- * Classify a response `Content-Type` into a decodable body kind, or `undefined`
- * for an unsupported (e.g. binary) type. `text/html` and `application/xhtml+xml`
- * are `html`; other `text/*` plus a few structured text types are `text`.
+ * Whether a redirect target is the same host as the URL that answered with it, so the provider
+ * follows it without a new request from the caller. True when the two share scheme, host name
+ * and port, or differ only in these ways: the host name gains or loses one leading `www.` label
+ * (scheme and port unchanged), and/or the scheme goes from `http` to `https` with both URLs on
+ * their scheme's default port. A downgrade to `http`, any other host name, and any other port
+ * change are a different origin, which the provider refuses.
+ *
+ * @param target - the validated redirect target.
+ * @param current - the validated URL whose response carried the redirect.
+ * @returns true when the provider may follow the redirect automatically.
+ */
+export function staysOnSameHost(target: URL, current: URL): boolean {
+  if (withoutWww(target.hostname) !== withoutWww(current.hostname)) return false
+  if (target.protocol === current.protocol) return target.port === current.port
+  return current.protocol === 'http:' && target.protocol === 'https:' && current.port === '' && target.port === ''
+}
+
+/**
+ * Classify a response `Content-Type` into a body kind, or `undefined` for an
+ * unsupported (e.g. other binary) type. `text/html` and `application/xhtml+xml`
+ * are `html`; other `text/*` plus a few structured text types are `text`;
+ * `application/pdf` is `pdf`. The declared type decides: a PDF served as
+ * `application/octet-stream` stays unsupported.
  *
  * @param contentType - the raw `Content-Type` header, or `null` when the
  *   response carries none (unsupported).
- * @returns the decodable kind, or `undefined` for an unsupported type.
+ * @returns the kind, or `undefined` for an unsupported type.
  */
 export function classifyContentType(contentType: string | null): FetchableKind | undefined {
   const mime = (contentType ?? '').replace(/;.*$/s, '').trim().toLowerCase()
   if (mime === 'text/html' || mime === 'application/xhtml+xml') return 'html'
   if (mime.startsWith('text/')) return 'text'
   if (mime === 'application/json' || mime === 'application/xml' || mime.endsWith('+json') || mime.endsWith('+xml')) return 'text'
+  if (mime === 'application/pdf') return 'pdf'
   return undefined
 }
 

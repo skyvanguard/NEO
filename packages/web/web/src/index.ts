@@ -30,6 +30,7 @@ export type {
   WebSearchRequest,
   WebSearchResult,
   WebSearchSource,
+  WebSearchTimeRange,
 } from './types.ts'
 
 declare module '@neo/cordis' {
@@ -133,7 +134,8 @@ export class WebRuntime extends Service {
    * time with the selection rules above; throws {@link WebError} when the
    * capability cannot run. The seam enforces `request.maxResults` on the result:
    * if the provider over-returns, `sources[]` is truncated and `truncated` set.
-   * @param request - the query and optional result limit.
+   * @param request - the query, the optional result limit, and the optional page, recency
+   *   window and language, which the selected provider applies where its API can.
    * @param signal - optional cancellation signal forwarded to the provider.
    * @returns the provider's results, capped to `request.maxResults`.
    */

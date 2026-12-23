@@ -110,13 +110,11 @@ ctx.tools.register(defineTool({
 }))
 ```
 
-With `dsh-spill-policy` configured, a large formatted fetch result is automatically retained and spilled. A deployment demonstrates the behavior by setting the provider resource cap higher than the policy cap:
+With `dsh-spill-policy` configured, a large formatted fetch result is automatically retained and spilled. Since `web_fetch` returns a page in parts ([reading pages in parts](../feature/2026-12-23-web-fetch-reads-pages-in-parts.md)), a default part of 30,000 characters stays under this policy cap and the behavior shows when the model asks for a part larger than it (`max_chars` up to 100,000):
 
 ```yaml
 - id: web-fetch-http
   name: '@deepseek-ai/dsh-web-fetch-http'
-  config:
-    maxBodyChars: 500000
 
 - id: spill-local
   name: '@deepseek-ai/dsh-spill-local'
@@ -127,7 +125,7 @@ With `dsh-spill-policy` configured, a large formatted fetch result is automatica
     maxInlineBytes: 50000
 ```
 
-This separation is important. `web-fetch-http` still owns resource caps (`maxResponseBytes`, `maxBodyChars`) to protect network, memory, and decoding work. `spill-policy` owns only the model-facing context cap after the result already exists. If the provider already returned `truncated: true`, the spill file contains the full formatted result the tool returned, not the full original webpage; the policy does not claim otherwise.
+This separation is important. `web-fetch-http` still owns the resource cap (`maxResponseBytes`) to protect network, memory, and decoding work. `spill-policy` owns only the model-facing context cap after the result already exists. If the provider already returned `truncated: true`, the spill file contains the full formatted result the tool returned, not the full original webpage; the policy does not claim otherwise.
 
 ## Relationship to retention and early spill
 
@@ -151,7 +149,7 @@ Those cases can consume `ctx.spillStore` directly in later work. They are not pa
 - No per-tool retention configuration in v1.
 - No model-facing timeout/truncation arguments.
 - No migration of `read` output into spill files.
-- No replacement for provider/resource caps such as `web-fetch-http.maxBodyChars`.
+- No replacement for provider/resource caps such as `web-fetch-http.maxResponseBytes`.
 - No bash temp-file normalization or subagent rollout capture in the first cut.
 
 ## Deferred

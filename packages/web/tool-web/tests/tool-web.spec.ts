@@ -1,29 +1,24 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@neo/cordis'
-import TurndownService from 'turndown'
 import { CallId } from '@neo/llm'
 import SystemPrompt from '@neo/system-prompt'
 import ToolRuntime, { type ToolExecutionResult } from '@neo/tools'
 import WebRuntime from '@neo/web'
-import type { WebSearchProvider, WebSearchResult } from '@neo/web'
+import type { WebFetchProvider, WebFetchResult, WebSearchProvider, WebSearchResult } from '@neo/web'
 import * as ToolWeb from '@neo/tool-web'
 import {
   formatSearchOutput,
-  formatFetchOutput,
   parseSearchArgs,
-  parseFetchArgs,
   presentSearchCall,
-  presentFetchCall,
   presentSearchResult,
-  presentFetchResult,
   searchMetaFromValue,
   searchMetaFromResult,
-  fetchMetaFromValue,
-  fetchMetaFromResult,
   WEB_SEARCH_MAX_RESULTS,
 } from '@neo/tool-web'
 import type { ContentBlock } from '@neo/llm'
 import type { ToolResult } from '@neo/tools'
+import { readFileSync } from 'node:fs'
+import { buildPdf } from './pdf-fixture.ts'
 
 const testToolSignal = new AbortController().signal
 
@@ -33,12 +28,30 @@ function searchProvider(result: WebSearchResult, isAvailable = available): WebSe
   return { id: 'stub-search', available: () => isAvailable, search: () => Promise.resolve(result) }
 }
 
+/** A fetch provider that answers every URL from `respond` and records the URLs it was asked for. */
+function fetchStub(respond: (url: string) => Omit<WebFetchResult, 'url'>): { provider: WebFetchProvider; requested: string[] } {
+  const requested: string[] = []
+  const provider: WebFetchProvider = {
+    id: 'stub-fetch',
+    available: () => available,
+    fetch: (request) => {
+      requested.push(request.url)
+      return Promise.resolve({ url: request.url, ...respond(request.url) })
+    },
+  }
+  return { provider, requested }
+}
+
+const textOf = (out: ToolExecutionResult): string => out.content.map(block => block.type === 'text' ? block.text : '').join('')
+/** The canonical value of a successful web_fetch call, which the registry carries as opaque JSON. */
+const fetchValue = (out: ToolExecutionResult): ToolWeb.WebFetchOutput => out.value as unknown as ToolWeb.WebFetchOutput
+
 /** Mount the real registry, seam, and tool-web; return an executor helper. */
 async function mountTools(opts: {
   config?: ToolWeb.Config
   webConfig?: ConstructorParameters<typeof WebRuntime>[1]
   search?: WebSearchProvider
-  fetchProvider?: import('@neo/web').WebFetchProvider
+  fetchProvider?: WebFetchProvider
 } = {}): Promise<{ ctx: Context; fiber: Awaited<ReturnType<Context['plugin']>>; call: (name: string, args: unknown) => Promise<ToolExecutionResult> }> {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
@@ -87,6 +100,29 @@ describe('search formatting', () => {
   it('validates the query', () => {
     expect(() => parseSearchArgs({ query: '   ' })).toThrow('non-empty')
     expect(parseSearchArgs({ query: 'hi' })).toEqual({ query: 'hi' })
+  })
+
+  it('maps page, time_range and language to the request fields and leaves omitted ones out', () => {
+    expect(parseSearchArgs({ query: 'hi', page: 2, time_range: 'month', language: 'es' }))
+      .toEqual({ query: 'hi', page: 2, timeRange: 'month', language: 'es' })
+    expect(parseSearchArgs({ query: 'hi', page: 1 })).toEqual({ query: 'hi', page: 1 })
+    expect(parseSearchArgs({ query: 'hi', time_range: 'day' })).toEqual({ query: 'hi', timeRange: 'day' })
+    expect(parseSearchArgs({ query: 'hi', time_range: 'week' })).toEqual({ query: 'hi', timeRange: 'week' })
+    expect(parseSearchArgs({ query: 'hi', language: 'fil' })).toEqual({ query: 'hi', language: 'fil' })
+  })
+
+  it('returns a language in the case the backends accept', () => {
+    expect(parseSearchArgs({ query: 'hi', language: 'ES' }).language).toBe('es')
+    expect(parseSearchArgs({ query: 'hi', language: 'EN-us' }).language).toBe('en-US')
+    expect(parseSearchArgs({ query: 'hi', language: 'pt-BR' }).language).toBe('pt-BR')
+  })
+
+  it('rejects a page below 1 and a language that is not a language code', () => {
+    expect(() => parseSearchArgs({ query: 'hi', page: 0 })).toThrow('page must be 1 or greater')
+    expect(() => parseSearchArgs({ query: 'hi', page: -3 })).toThrow('page must be 1 or greater')
+    for (const language of ['', 'e', 'spanish', 'es_PY', 'es&categories=files', 'es-', 'zh-Hans-CN', 'es-419', 'en-US\n']) {
+      expect(() => parseSearchArgs({ query: 'hi', language }), language).toThrow('language must be a language code such as "es" or "en-US"')
+    }
   })
 
   it('falls back to the raw URL as a source label when the URL is unparseable', () => {
@@ -190,255 +226,6 @@ describe('web_search presentation meta and result view', () => {
   })
 })
 
-describe('fetch formatting', () => {
-  const NO_CAP = 1_000_000
-  const HEADER = 'Fetched https://a.test (HTTP 200)\n\n'
-  const renderHtml = (content: string) => formatFetchOutput({
-    url: 'https://a.test', statusCode: 200, truncated: false,
-    body: { kind: 'html', content },
-  }, NO_CAP).slice(HEADER.length)
-
-  it('renders an html body to markdown text with a status header', () => {
-    const out = formatFetchOutput({
-      url: 'https://a.test', statusCode: 200, truncated: false,
-      body: { kind: 'html', content: '<h1>Title</h1><p>Body text</p>' },
-    }, NO_CAP)
-    expect(out).toContain('Fetched https://a.test (HTTP 200)')
-    expect(out).toContain('# Title')
-    expect(out).toContain('Body text')
-  })
-
-  it('passes a text body through and notes truncation', () => {
-    const out = formatFetchOutput({
-      url: 'https://a.test', statusCode: 200, truncated: true,
-      body: { kind: 'text', content: 'plain' },
-    }, NO_CAP)
-    expect(out).toContain('plain')
-    expect(out).toContain('Content truncated')
-  })
-
-  it('caps the complete output and notes truncation, even when markdown escaping expands the body', () => {
-    // 1,000 underscores render as 2,000 escaped characters — conversion can
-    // outgrow a provider-side body cap, so the bound applies to the output.
-    const out = formatFetchOutput({
-      url: 'https://a.test', statusCode: 200, truncated: false,
-      body: { kind: 'html', content: `<p>${'_'.repeat(1000)}</p>` },
-    }, 500)
-    expect(out.length).toBeLessThanOrEqual(500)
-    expect(out).toContain('Fetched https://a.test (HTTP 200)')
-    expect(out).toContain('\\_\\_')
-    expect(out).toContain('Content truncated')
-    // Exact and tiny caps: the complete result is bounded, header and footer included.
-    const exact = formatFetchOutput({
-      url: 'https://a.test', statusCode: 200, truncated: false,
-      body: { kind: 'text', content: 'abc' },
-    }, 'Fetched https://a.test (HTTP 200)\n\nabc'.length)
-    expect(exact).toBe('Fetched https://a.test (HTTP 200)\n\nabc')
-    const tiny = formatFetchOutput({
-      url: 'https://a.test', statusCode: 200, truncated: true,
-      body: { kind: 'text', content: 'abcdef' },
-    }, 10)
-    expect(tiny.length).toBeLessThanOrEqual(10)
-    expect(tiny).toBe('Fetched ht')
-  })
-
-  it('dispatches text and html bodies', () => {
-    expect(formatFetchOutput({
-      url: 'https://a.test', statusCode: 200, truncated: false,
-      body: { kind: 'text', content: 'x' },
-    }, NO_CAP)).toBe(`${HEADER}x`)
-    expect(renderHtml('<p>y</p>')).toBe('y')
-  })
-
-  it('converts html via turndown: entities, links, tables, nesting; drops script/style/noscript', () => {
-    expect(renderHtml('<style>.x{}</style><script>bad()</script><noscript>ns</noscript><p>Tom &amp; Jerry &copy; R&eacute;sum&eacute;</p><a href="https://a.test">link</a>'))
-      .toBe('Tom & Jerry © Résumé\n\n[link](https://a.test)')
-    expect(renderHtml('<h2>Heading</h2><ul><li>one</li><li>two</li></ul>'))
-      .toBe('## Heading\n\n-   one\n-   two')
-    expect(renderHtml('<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>'))
-      .toBe('| A   | B   |\n| --- | --- |\n| 1   | 2   |')
-    expect(renderHtml('<table><thead><tr><th align="left">L</th><th align="right">R</th><th style="text-align:center">C</th></tr></thead><tbody><tr><td>1</td><td>2</td><td>3</td></tr></tbody></table>'))
-      .toBe('| L   | R   | C   |\n| :--- | ---: | :---: |\n| 1   | 2   | 3   |')
-    expect(renderHtml('<p><strong>bold <em>italic</em></strong></p><blockquote><p>quoted</p></blockquote>'))
-      .toBe('**bold _italic_**\n\n> quoted')
-  })
-
-  it('does not expand numeric colspan attributes into unbounded output', () => {
-    const table = '<table><thead><tr><th colspan="1000000">A</th></tr></thead><tbody><tr><td>B</td></tr></tbody></table>'
-    expect(renderHtml(table)).toBe('| A   |\n| --- |\n| B   |')
-  })
-
-  it('passes deeply nested html through raw without attempting conversion', () => {
-    // Unclosed-tag nesting makes the synchronous conversion superlinear
-    // (seconds at 20k levels, during which the cooperative timeout cannot
-    // fire), so the depth preflight skips conversion entirely; this must
-    // return fast, not merely not-throw.
-    const depth = 20_000
-    const pathological = '<div>'.repeat(depth) + 'x' + '</div>'.repeat(depth)
-    const started = Date.now()
-    expect(formatFetchOutput({
-      url: 'https://a.test', statusCode: 200, truncated: false,
-      body: { kind: 'html', content: pathological },
-    }, NO_CAP)).toBe(`${HEADER}${pathological}`)
-    expect(Date.now() - started).toBeLessThan(2_000)
-  })
-
-  it('comments and mismatched closing tags cannot hide deep nesting from the preflight', () => {
-    const pathological = '<div><!-- </div> --></span>'.repeat(600) + 'x'
-    expect(formatFetchOutput({
-      url: 'https://a.test', statusCode: 200, truncated: false,
-      body: { kind: 'html', content: pathological },
-    }, NO_CAP)).toBe(`${HEADER}${pathological}`)
-    const abruptlyClosedComments = '<div><!-->'.repeat(600) + 'x'
-    expect(formatFetchOutput({
-      url: 'https://a.test', statusCode: 200, truncated: false,
-      body: { kind: 'html', content: abruptlyClosedComments },
-    }, NO_CAP)).toBe(`${HEADER}${abruptlyClosedComments}`)
-  })
-
-  it('the preflight accepts ordinary closed, void, self-closing, quoted, and raw-text markup', () => {
-    const paragraphs = '<p title=\'>\'>x<br   ><img src="x"><input/></p>'.repeat(600)
-    const script = `<script>const invalid = '</scriptx>'; const template = '${'<div>'.repeat(600)}'</script >`
-    expect(renderHtml(`<!doctype html><?pi><1bad>${paragraphs}${script}`))
-      .not.toContain('<p')
-    expect(renderHtml('plain text')).toBe('plain text')
-    expect(renderHtml('<p>x</p><!-- unfinished')).toBe('x')
-    expect(renderHtml('<script>unclosed')).toBe('')
-    expect(renderHtml('<script>closed by slash</script/>')).toBe('')
-    expect(renderHtml('<script>closed at end</script')).toBe('')
-  })
-
-  it('scans malformed unterminated tags in bounded time', () => {
-    const malformed = '<a'.repeat(100_000)
-    const started = Date.now()
-    const out = formatFetchOutput({
-      url: 'https://a.test', statusCode: 200, truncated: false,
-      body: { kind: 'html', content: malformed },
-    }, 200_000)
-    expect(out.length).toBeLessThanOrEqual(200_000)
-    expect(Date.now() - started).toBeLessThan(2_000)
-  })
-
-  it('falls back to the raw html when turndown throws despite a shallow depth scan', () => {
-    const spy = vi.spyOn(TurndownService.prototype, 'turndown').mockImplementation(() => {
-      throw new RangeError('Maximum call stack size exceeded')
-    })
-    try {
-      expect(formatFetchOutput({
-        url: 'https://a.test', statusCode: 200, truncated: false,
-        body: { kind: 'html', content: '<p>x</p>' },
-      }, NO_CAP)).toBe(`${HEADER}<p>x</p>`)
-    } finally {
-      spy.mockRestore()
-    }
-  })
-
-  it('bounds source conversion work before rendering a custom provider body', () => {
-    const spy = vi.spyOn(TurndownService.prototype, 'turndown').mockReturnValue('converted')
-    try {
-      const out = formatFetchOutput({
-        url: 'https://a.test', statusCode: 200, truncated: false,
-        body: { kind: 'html', content: `<p>${'x'.repeat(10_000)}</p>` },
-      }, 500)
-      expect(spy).toHaveBeenCalledWith(`<p>${'x'.repeat(497)}`)
-      expect(out.length).toBeLessThanOrEqual(500)
-      expect(out).toContain('Content truncated')
-    } finally {
-      spy.mockRestore()
-    }
-  })
-
-  it('validates url (non-empty), no timeout parameter', () => {
-    expect(() => parseFetchArgs({ url: ' ' })).toThrow('non-empty')
-    expect(parseFetchArgs({ url: 'https://a.test' })).toEqual({ url: 'https://a.test' })
-  })
-
-  it('presents a fetch call as a fetch-kind card titled by the url', () => {
-    expect(presentFetchCall({ url: 'https://a.test' })).toEqual({ card: 'generic', title: 'https://a.test', kind: 'fetch', rawInput: 'https://a.test' })
-  })
-})
-
-describe('web_fetch presentation meta and result view', () => {
-  const NO_CAP = 1_000_000
-
-  it('projects url, status, and the provider truncation into meta', () => {
-    expect(fetchMetaFromValue({ url: 'https://a.test', statusCode: 404, truncated: true, body: { kind: 'text', content: 'x' } }, NO_CAP))
-      .toEqual({ url: 'https://a.test', statusCode: 404, truncated: true })
-  })
-
-  it('projects truncated: true when the output cap cut a body the provider did not, matching the render footer', () => {
-    // The provider reports truncated: false, but conversion outgrows the cap, so
-    // the render text carries the truncation footer. The meta must agree.
-    const value = {
-      url: 'https://a.test', statusCode: 200, truncated: false,
-      body: { kind: 'html' as const, content: `<p>${'_'.repeat(1000)}</p>` },
-    }
-    const meta = fetchMetaFromValue(value, 500) as { truncated: boolean }
-    expect(meta.truncated).toBe(true)
-    expect(formatFetchOutput(value, 500)).toContain('Content truncated')
-  })
-
-  it('projects truncated: false when neither the provider nor the cap cut the body', () => {
-    const value = {
-      url: 'https://a.test', statusCode: 200, truncated: false,
-      body: { kind: 'text' as const, content: 'short' },
-    }
-    const meta = fetchMetaFromValue(value, NO_CAP) as { truncated: boolean }
-    expect(meta.truncated).toBe(false)
-    expect(formatFetchOutput(value, NO_CAP)).not.toContain('Content truncated')
-  })
-
-  it('converts one HTML body once across the render and meta projections of the same result', () => {
-    // The registry calls output.render and output.presentationMeta with the same
-    // frozen result value; the memo must collapse them into one turndown walk so
-    // a large or deeply nested page is not parsed and converted twice. A second
-    // cap on the same result is a distinct entry, so it converts again.
-    const spy = vi.spyOn(TurndownService.prototype, 'turndown')
-    const value = {
-      url: 'https://a.test', statusCode: 200, truncated: false,
-      body: { kind: 'html' as const, content: '<p>hello</p>' },
-    }
-    try {
-      formatFetchOutput(value, NO_CAP)
-      fetchMetaFromValue(value, NO_CAP)
-      expect(spy).toHaveBeenCalledTimes(1)
-      formatFetchOutput(value, NO_CAP - 1)
-      expect(spy).toHaveBeenCalledTimes(2)
-    } finally {
-      spy.mockRestore()
-    }
-  })
-
-  it('presents a completed fetch as a web/fetch card carrying the summary, titled by the url, without content', () => {
-    const meta = fetchMetaFromValue({ url: 'https://a.test', statusCode: 200, truncated: false, body: { kind: 'text', content: '# Title' } }, NO_CAP)
-    expect(presentFetchResult({ url: 'https://a.test' }, toolResult(meta, '# Title'))).toEqual({
-      card: 'web',
-      kind: 'fetch',
-      title: 'https://a.test',
-      url: 'https://a.test',
-      statusCode: 200,
-      truncated: false,
-    })
-  })
-
-  it('falls back to the generic card on an error result', () => {
-    const meta = fetchMetaFromValue({ url: 'https://a.test', statusCode: 200, truncated: false, body: { kind: 'text', content: 'ok' } }, NO_CAP)
-    expect(presentFetchResult({ url: 'https://a.test' }, toolResult(meta, 'body', true))).toBeUndefined()
-  })
-
-  it('falls back to the generic card on absent or malformed meta', () => {
-    expect(presentFetchResult({ url: 'https://a.test' }, toolResult(undefined))).toBeUndefined()
-    expect(fetchMetaFromResult(undefined)).toBeUndefined()
-    expect(fetchMetaFromResult(null)).toBeUndefined()
-    expect(fetchMetaFromResult('nope')).toBeUndefined()
-    expect(fetchMetaFromResult([])).toBeUndefined()
-    expect(fetchMetaFromResult({})).toBeUndefined()
-    expect(fetchMetaFromResult({ url: 1, statusCode: 200, truncated: false })).toBeUndefined()
-    expect(fetchMetaFromResult({ url: 'u', statusCode: 'x', truncated: false })).toBeUndefined()
-    expect(fetchMetaFromResult({ url: 'u', statusCode: 200, truncated: 'no' })).toBeUndefined()
-  })
-})
-
 describe('tool-web registration', () => {
   it('registers both tools by default', async () => {
     const { fiber, ctx } = await mountTools()
@@ -484,7 +271,7 @@ describe('tool-web registration', () => {
     const prompt = await ctx.systemPrompt.assemble()
     const text = prompt.sections.map(s => s.text).join('\n')
     expect(text).toContain('Use the web_search tool to discover current information on the web. It returns an optional answer plus a list of source URLs. Follow up with web_fetch when you need the full content of a specific result, and cite the relevant URLs as markdown links.')
-    expect(text).toContain('Use the web_fetch tool to retrieve the content of a specific HTTP(S) URL')
+    expect(text).toContain('Use the web_fetch tool to read a specific HTTP(S) URL (for example a result from web_search). It returns the main content of a web page as markdown, or the text of a PDF, one part at a time: when the result says more follows, call it again with the start it gives. Cite the URL as a markdown link when you use its content.')
     await fiber.dispose()
   })
 
@@ -591,11 +378,14 @@ describe('tool-web execution through the real registry', () => {
     expect(out.value).toEqual({
       url: 'https://a.test',
       statusCode: 200,
-      body: { kind: 'text', content: 'ok' },
+      kind: 'text',
+      content: 'ok',
+      start: 0,
+      totalChars: 2,
       truncated: false,
     })
-    // The model schema exposes no timeout: the tool forwards only the url; the
-    // tool-call budget is owned by dsh-tool-call-timeout-policy over exec.signal.
+    // The model schema exposes no timeout, and start/max_chars/format never reach the seam: the
+    // tool forwards only the url; the tool-call budget is owned by the timeout policy over exec.signal.
     expect(seen.request).toEqual({ url: 'https://a.test' })
     expect(seen.signal).toBe(controller.signal)
     await fiber.dispose()
@@ -618,11 +408,51 @@ describe('tool-web execution through the real registry', () => {
     expect(out.value).toEqual({
       url: 'https://a.test',
       statusCode: 200,
-      body: { kind: 'text', content: 'ok' },
+      kind: 'text',
+      content: 'ok',
+      start: 0,
+      totalChars: 2,
       truncated: false,
     })
     expect(seen.passedSignal).toBe(true)
     expect(seen.signal).toBe(testToolSignal)
+    await fiber.dispose()
+  })
+
+  it('forwards page, time_range and language to the seam with the source cap', async () => {
+    const seen: import('@neo/web').WebSearchRequest[] = []
+    const provider: WebSearchProvider = {
+      id: 'stub-search',
+      available: () => available,
+      search: (request) => { seen.push(request); return Promise.resolve({ sources: [], truncated: false }) },
+    }
+    const { fiber, call } = await mountTools({ webConfig: { searchProvider: 'stub-search' }, search: provider })
+    await call('web_search', { query: 'q', page: 2, time_range: 'year', language: 'es' })
+    await call('web_search', { query: 'q' })
+    expect(seen).toEqual([
+      { query: 'q', page: 2, timeRange: 'year', language: 'es', maxResults: WEB_SEARCH_MAX_RESULTS },
+      { query: 'q', maxResults: WEB_SEARCH_MAX_RESULTS },
+    ])
+    await fiber.dispose()
+  })
+
+  it('rejects refinements outside their domain before any search runs', async () => {
+    const search = vi.fn(() => Promise.resolve({ sources: [], truncated: false }))
+    const { fiber, call } = await mountTools({
+      webConfig: { searchProvider: 'stub-search' },
+      search: { id: 'stub-search', available: () => available, search },
+    })
+    const text = (out: ToolExecutionResult): string => out.content.map(b => b.type === 'text' ? b.text : '').join('')
+    const schemaRejected = [
+      await call('web_search', { query: 'q', time_range: 'decade' }),
+      await call('web_search', { query: 'q', page: 1.5 }),
+      await call('web_search', { query: 'q', language: 7 }),
+    ]
+    for (const out of schemaRejected) expect(out.error?.info?.code).toBe('INVALID_ARGS')
+    expect(text(await call('web_search', { query: 'q', page: 0 }))).toBe('Error: page must be 1 or greater')
+    expect(text(await call('web_search', { query: 'q', language: 'spanish' })))
+      .toBe('Error: language must be a language code such as "es" or "en-US"')
+    expect(search).not.toHaveBeenCalled()
     await fiber.dispose()
   })
 
@@ -714,34 +544,299 @@ describe('tool-call timeout budget is plugin config', () => {
   })
 })
 
-describe('fetchMaxOutputChars is plugin config', () => {
-  it('bounds the rendered output of the registered web_fetch tool', async () => {
-    const fetchProvider = {
-      id: 'stub-fetch',
-      available: () => available,
-      fetch: (request: { url: string }) => Promise.resolve({
-        url: request.url,
-        statusCode: 200,
-        body: { kind: 'html' as const, content: `<p>${'_'.repeat(1_000)}</p>` },
-        truncated: false,
-      }),
-    }
-    const { fiber, call } = await mountTools({
-      config: { fetchMaxOutputChars: 100 },
-      webConfig: { fetchProvider: 'stub-fetch' },
-      fetchProvider,
+describe('web_fetch through the real registry and the real extraction worker', () => {
+  const ARTICLE = `<html><head><title>Tides</title></head><body><nav><a href="/">Home</a></nav><article><h1>Tides</h1><p>${'The sea rises and falls. '.repeat(40)}</p></article></body></html>`
+
+  it('declares url, start, max_chars and format, with a description that says the page comes in parts', async () => {
+    const { fiber, ctx } = await mountTools()
+    const schema = ctx.tools.schemas().find(tool => tool.name === 'web_fetch')
+    expect(schema?.description).toBe('Fetch an HTTP(S) URL and return its main content as markdown, one part at a time. Reads PDFs too.')
+    expect(schema?.parameters).toEqual({
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'The HTTP(S) URL to fetch.' },
+        start: { type: 'integer', description: 'Character offset to read from (default 0).' },
+        max_chars: { type: 'integer', description: 'Most characters to return (default 30000, max 100000).' },
+        format: { type: 'string', enum: ['markdown', 'raw'], description: 'markdown (default): main content. raw: an HTML page as received.' },
+      },
+      required: ['url'],
     })
-    const out = await call('web_fetch', { url: 'https://a.test' })
-    expect(out.content.map(block => block.type === 'text' ? block.text : '').join('')).toHaveLength(100)
     await fiber.dispose()
   })
 
-  it.each([0, -1, 1.5])('rejects an invalid fetchMaxOutputChars value %s at load', async (value) => {
+  it('gives a direct call and a program the same extracted page: one value, and a text built from it', async () => {
+    const { provider } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'html', content: ARTICLE } }))
+    const { fiber, call } = await mountTools({ webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    const out = await call('web_fetch', { url: 'https://a.test/tides' })
+    expect(out.isError).toBe(false)
+    const value = fetchValue(out)
+    expect(value).toMatchObject({ url: 'https://a.test/tides', statusCode: 200, kind: 'markdown', title: 'Tides', start: 0, truncated: false })
+    expect(value.wordCount).toBeGreaterThan(190)
+    expect(value.content).toContain('The sea rises and falls.')
+    expect(value.content).not.toContain('Home')
+    expect(value.totalChars).toBe(value.content.length)
+    expect(value.next).toBeUndefined()
+    expect(textOf(out)).toBe(`Fetched https://a.test/tides (HTTP 200)\nTitle: Tides\nWords: ${value.wordCount}\n\n${value.content}`)
+    await fiber.dispose()
+  })
+
+  it('returns the HTML as received with format raw', async () => {
+    const { provider } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'html', content: ARTICLE } }))
+    const { fiber, call } = await mountTools({ webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    const out = await call('web_fetch', { url: 'https://a.test/tides', format: 'raw' })
+    expect(out.value).toMatchObject({ kind: 'html', content: ARTICLE, totalChars: ARTICLE.length })
+    expect(textOf(out)).toBe(`Fetched https://a.test/tides (HTTP 200)\n\n${ARTICLE}`)
+    await fiber.dispose()
+  })
+
+  it('reads a long page in parts from one fetch, and fetches again for a new read from the start', async () => {
+    const lines = Array.from({ length: 4_000 }, (_, index) => `line ${index} of the page`).join('\n')
+    const { provider, requested } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'text', content: lines } }))
+    const { fiber, call } = await mountTools({ webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+
+    const first = await call('web_fetch', { url: 'https://a.test/long' })
+    const firstValue = fetchValue(first)
+    expect(firstValue).toMatchObject({ start: 0, totalChars: lines.length, next: 30_000 })
+    expect(textOf(first)).toContain(`(Characters 0-30000 of ${lines.length}. More follows: call web_fetch again with the same url and start=30000.)`)
+    expect(first.meta).toEqual({ url: 'https://a.test/long', statusCode: 200, truncated: true })
+
+    let read = firstValue.content
+    for (let next = firstValue.next; next !== undefined;) {
+      const part = fetchValue(await call('web_fetch', { url: 'https://a.test/long', start: next }))
+      read += part.content
+      next = part.next
+    }
+    expect(read).toBe(lines)
+    // Every later part came from the document read by the first call.
+    expect(requested).toEqual(['https://a.test/long'])
+
+    await call('web_fetch', { url: 'https://a.test/long' })
+    expect(requested).toHaveLength(2)
+    await fiber.dispose()
+  })
+
+  it('remembers a document for the session that read it, and fetches again for another session', async () => {
+    const lines = Array.from({ length: 4_000 }, (_, index) => `line ${index} of the page`).join('\n')
+    const { provider, requested } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'text', content: lines } }))
+    const { ctx, fiber } = await mountTools({ webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    type Reader = NonNullable<Parameters<typeof ctx.tools.execute>[0]['agent']>
+    let counter = 0
+    const callAs = (session: string, args: unknown): Promise<ToolExecutionResult> => ctx.tools.execute({
+      signal: testToolSignal, callId: CallId(`reader-${++counter}`), name: 'web_fetch', arguments: args, agent: { id: session } as Reader,
+    })
+
+    const first = fetchValue(await callAs('session-a', { url: 'https://a.test/long?token=once' }))
+    expect(fetchValue(await callAs('session-a', { url: 'https://a.test/long?token=once', start: first.next })).start).toBe(30_000)
+    expect(requested).toHaveLength(1)
+    // One registration serves every session, and the same request from another one is a new fetch, not session a's snapshot.
+    expect(fetchValue(await callAs('session-b', { url: 'https://a.test/long?token=once', start: first.next })).start).toBe(30_000)
+    expect(requested).toHaveLength(2)
+    await fiber.dispose()
+  })
+
+  it('fetches the page when a later part is asked for and the document is not remembered', async () => {
+    const { provider, requested } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'text', content: '0123456789' } }))
+    const { fiber, call } = await mountTools({ webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    const out = await call('web_fetch', { url: 'https://a.test/cold', start: 4, max_chars: 3 })
+    expect(out.value).toMatchObject({ content: '456', start: 4, next: 7, totalChars: 10 })
+    expect(requested).toEqual(['https://a.test/cold'])
+    await fiber.dispose()
+  })
+
+  it('reports a start past the end, and arguments outside their range, as tool errors', async () => {
+    const { provider, requested } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'text', content: '0123456789' } }))
+    const { fiber, call } = await mountTools({ webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    const past = await call('web_fetch', { url: 'https://a.test/short', start: 50 })
+    expect(past.isError).toBe(true)
+    expect(textOf(past)).toContain('start 50 is past the end of the text (10 characters)')
+    requested.length = 0
+    for (const args of [{ url: 'https://a.test', start: -1 }, { url: 'https://a.test', max_chars: 100_001 }, { url: 'https://a.test', format: 'html' }, { url: 'https://a.test', start: 1.5 }]) {
+      expect((await call('web_fetch', args)).isError).toBe(true)
+    }
+    expect(requested).toEqual([])
+    await fiber.dispose()
+  })
+
+  it('returns a non-2xx response as a result, not an error', async () => {
+    const { provider } = fetchStub(() => ({ statusCode: 404, truncated: false, body: { kind: 'html', content: '<html><body><h1>Not Found</h1><p>No such page.</p></body></html>' } }))
+    const { fiber, call } = await mountTools({ webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    const out = await call('web_fetch', { url: 'https://a.test/missing' })
+    expect(out.isError).toBe(false)
+    expect(out.value).toMatchObject({ statusCode: 404, kind: 'markdown', content: '# Not Found\n\nNo such page.' })
+    expect(textOf(out)).toContain('Fetched https://a.test/missing (HTTP 404)')
+    await fiber.dispose()
+  })
+
+  it('falls back to the HTML as received when extraction cannot finish within its budget', async () => {
+    // One millisecond is less than a worker needs to start, so both attempts time out.
+    const { provider } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'html', content: ARTICLE } }))
+    const { ctx, fiber, call } = await mountTools({ config: { fetchExtractTimeoutMs: 1 }, webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    const warn = vi.spyOn(ctx.logger, 'warn')
+    const out = await call('web_fetch', { url: 'https://a.test/tides', max_chars: 100_000 })
+    expect(out.isError).toBe(false)
+    expect(out.value).toMatchObject({ kind: 'html', content: ARTICLE })
+    expect(textOf(out)).toContain('(This page could not be converted to markdown; the text above is its HTML as received.)')
+    // The model reads a fallback; the host's log is where each worker that did not reply is named.
+    const lost = 'web_fetch: an extraction worker ended without a reply: Error: extraction exceeded its 1 ms budget'
+    expect(warn.mock.calls).toEqual([[lost], [lost]])
+    await fiber.dispose()
+  })
+
+  it('ends with a web error, leaving no worker behind, when the call is aborted during extraction', async () => {
+    const controller = new AbortController()
+    const provider: WebFetchProvider = {
+      id: 'stub-fetch',
+      available: () => available,
+      fetch: (request) => {
+        // Aborted between the download and the extraction: the worker must not outlive the call.
+        setTimeout(() => { controller.abort(new Error('turn cancelled')) }, 50)
+        return Promise.resolve({ url: request.url, statusCode: 200, truncated: false, body: { kind: 'html', content: `${'<div><p>text</p>'.repeat(400)}${'<p>more text</p>'.repeat(200_000)}` } })
+      },
+    }
+    const { ctx, fiber } = await mountTools({ webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    const out = await ctx.tools.execute({ signal: controller.signal, callId: CallId('fetch-abort'), name: 'web_fetch', arguments: { url: 'https://a.test/huge' } })
+    expect(out.isError).toBe(true)
+    expect(out.error?.info?.code).toBe('WEB_ABORTED')
+    await fiber.dispose()
+  })
+})
+
+describe('web_fetch reads a PDF through the real registry and the real extraction worker', () => {
+  type MountedPdf = Awaited<ReturnType<typeof mountTools>> & { requested: string[] }
+
+  /** Mount the tools over a fetch provider that answers every URL with one PDF. */
+  async function mountPdf(file: Uint8Array, config: ToolWeb.Config = {}): Promise<MountedPdf> {
+    // A fresh copy per fetch, as a provider hands over the bytes it has just downloaded.
+    const { provider, requested } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'pdf', bytes: file.slice() } }))
+    return { ...await mountTools({ config, webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider }), requested }
+  }
+
+  it('returns the text under page markers, with the page count and the metadata the document states', async () => {
+    const file = buildPdf({ pages: [['Tides', 'The sea rises and falls.'], ['It does so twice a day.']], title: 'On tides', author: 'Ada Marsh' })
+    const { fiber, call } = await mountPdf(file)
+    const out = await call('web_fetch', { url: 'https://a.test/tides.pdf' })
+    expect(out.isError).toBe(false)
+    const content = '[Page 1 of 2]\n\nTides\nThe sea rises and falls.\n\n[Page 2 of 2]\n\nIt does so twice a day.'
+    expect(out.value).toEqual({
+      url: 'https://a.test/tides.pdf', statusCode: 200, kind: 'pdf', title: 'On tides', author: 'Ada Marsh', pages: 2,
+      content, start: 0, totalChars: content.length, truncated: false,
+    })
+    expect(textOf(out)).toBe(`Fetched https://a.test/tides.pdf (HTTP 200)\nTitle: On tides\nAuthor: Ada Marsh · Pages: 2\n\n${content}`)
+    // format raw has nothing else to return for a PDF: its bytes are not text.
+    expect((await call('web_fetch', { url: 'https://a.test/tides.pdf', format: 'raw' })).value).toMatchObject({ kind: 'pdf', content })
+    await fiber.dispose()
+  })
+
+  it('reads a long PDF in parts from one fetch, the page markers saying where each part is', async () => {
+    const pages = Array.from({ length: 60 }, (_, page) => Array.from({ length: 40 }, (_unused, line) => `Page ${page + 1}, line ${line + 1}: the report goes on.`))
+    const { fiber, call, requested } = await mountPdf(buildPdf({ pages }))
+    const first = fetchValue(await call('web_fetch', { url: 'https://a.test/report.pdf' }))
+    expect(first).toMatchObject({ kind: 'pdf', pages: 60, start: 0, next: 30_000, truncated: false })
+    expect(first.content.startsWith('[Page 1 of 60]\n\nPage 1, line 1: the report goes on.')).toBe(true)
+
+    let text = first.content
+    for (let next = first.next; next !== undefined;) {
+      const part = fetchValue(await call('web_fetch', { url: 'https://a.test/report.pdf', start: next }))
+      text += part.content
+      next = part.next
+    }
+    expect(text).toHaveLength(first.totalChars)
+    expect(text.match(/^\[Page \d+ of 60\]$/gm)).toHaveLength(60)
+    expect(text.endsWith('Page 60, line 40: the report goes on.')).toBe(true)
+    expect(requested).toEqual(['https://a.test/report.pdf'])
+    await fiber.dispose()
+  })
+
+  it('stops at the configured page limit and says the text ends before the document does', async () => {
+    const { fiber, call } = await mountPdf(buildPdf({ pages: [['First.'], ['Second.'], ['Third.']] }), { fetchPdfMaxPages: 2 })
+    const out = await call('web_fetch', { url: 'https://a.test/long.pdf' })
+    expect(out.value).toMatchObject({ kind: 'pdf', pages: 3, truncated: true, content: '[Page 1 of 3]\n\nFirst.\n\n[Page 2 of 3]\n\nSecond.' })
+    expect(textOf(out).endsWith('(Only part of the text of this PDF is returned, so it ends before the document does.)')).toBe(true)
+    expect(out.meta).toEqual({ url: 'https://a.test/long.pdf', statusCode: 200, truncated: true })
+    await fiber.dispose()
+  })
+
+  it('says a PDF without a text layer has none, instead of returning an empty result', async () => {
+    const { fiber, call } = await mountPdf(buildPdf({ pages: [[], [], []] }))
+    const out = await call('web_fetch', { url: 'https://a.test/scan.pdf' })
+    expect(out.isError).toBe(true)
+    expect(out.error?.info?.code).toBe('WEB_PDF_NO_TEXT')
+    expect(textOf(out)).toContain('no text could be read from this PDF (pages read: 3 of 3): it is probably a scan, and web_fetch does not read images')
+    await fiber.dispose()
+  })
+
+  it('says a password-protected PDF is password-protected, and a damaged one is not readable', async () => {
+    const locked = await mountPdf(new Uint8Array(readFileSync(new URL('./fixtures/locked.pdf', import.meta.url))))
+    const refused = await locked.call('web_fetch', { url: 'https://a.test/locked.pdf' })
+    expect(refused.error?.info?.code).toBe('WEB_PDF_UNREADABLE')
+    expect(textOf(refused)).toContain('could not read this PDF: it is password-protected')
+    await locked.fiber.dispose()
+
+    const damaged = await mountPdf(new Uint8Array(Buffer.from('%PDF-1.4\nnothing that follows is a PDF')))
+    const failed = await damaged.call('web_fetch', { url: 'https://a.test/damaged.pdf' })
+    expect(failed.error?.info?.code).toBe('WEB_PDF_UNREADABLE')
+    expect(textOf(failed)).toContain('could not read this PDF: it is not a readable PDF (InvalidPDFException: Invalid PDF structure.)')
+    await damaged.fiber.dispose()
+  })
+
+  it('fails with the budget it exceeded when the worker cannot finish in time, and logs the worker it lost', async () => {
+    // One millisecond is less than a worker needs to start.
+    const { ctx, fiber, call } = await mountPdf(buildPdf({ pages: [['First.']] }), { fetchExtractTimeoutMs: 1 })
+    const warn = vi.spyOn(ctx.logger, 'warn')
+    const out = await call('web_fetch', { url: 'https://a.test/slow.pdf' })
+    expect(out.error?.info?.code).toBe('WEB_PDF_UNREADABLE')
+    expect(textOf(out)).toContain('could not read this PDF: extraction exceeded its 1 ms budget')
+    expect(warn.mock.calls).toEqual([['web_fetch: an extraction worker ended without a reply: Error: extraction exceeded its 1 ms budget']])
+    await fiber.dispose()
+  })
+
+  it('returns the pages before a damaged one, and says the document was not read to its end', async () => {
+    const { fiber, call } = await mountPdf(buildPdf({ pages: [['First.'], ['Second.'], ['Third.']], damagedPage: 2 }))
+    const out = await call('web_fetch', { url: 'https://a.test/damaged.pdf' })
+    expect(out.value).toMatchObject({ kind: 'pdf', pages: 3, truncated: true, content: '[Page 1 of 3]\n\nFirst.\n\n[Page 2 of 3]\n\nSecond.' })
+    expect(textOf(out)).toContain('(Only part of the text of this PDF is returned, so it ends before the document does.)')
+    await fiber.dispose()
+  })
+})
+
+describe('the extraction limits are plugin config', () => {
+  it.each([
+    ['fetchExtractTimeoutMs', { fetchExtractTimeoutMs: 0 }],
+    ['fetchExtractTimeoutMs', { fetchExtractTimeoutMs: 1.5 }],
+    ['fetchExtractMemoryMb', { fetchExtractMemoryMb: -1 }],
+    ['fetchPdfMaxPages', { fetchPdfMaxPages: 0 }],
+  ])('rejects a non-positive-integer %s at load', async (key, config) => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(WebRuntime, {})
-    await expect(ctx.plugin(ToolWeb, { fetchMaxOutputChars: value }))
-      .rejects.toThrow(/tool-web: fetchMaxOutputChars must be a positive integer/)
+    await expect(ctx.plugin(ToolWeb, config))
+      .rejects.toThrow(new RegExp(`tool-web: ${key} must be a positive integer`))
+  })
+
+  it('rejects an extraction budget longer than a timer can wait, which Node would turn into one millisecond', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(WebRuntime, {})
+    await expect(ctx.plugin(ToolWeb, { fetchExtractTimeoutMs: 2_147_483_648 }))
+      .rejects.toThrow('tool-web: fetchExtractTimeoutMs must be no greater than 2147483647')
+    const fiber = await ctx.plugin(ToolWeb, { fetchExtractTimeoutMs: 2_147_483_647 })
+    await fiber.dispose()
+  })
+
+  it('loads a config that still sets the removed fetchMaxOutputChars, and ignores it', async () => {
+    const { provider } = fetchStub(() => ({ statusCode: 200, truncated: false, body: { kind: 'text', content: 'x'.repeat(500) } }))
+    // A deployed cordis.yml may still carry the key; it must neither fail the load nor cut the result.
+    const legacy = { fetchMaxOutputChars: 100 } as ToolWeb.Config
+    const { fiber, call } = await mountTools({ config: legacy, webConfig: { fetchProvider: 'stub-fetch' }, fetchProvider: provider })
+    expect(fetchValue(await call('web_fetch', { url: 'https://a.test' })).content).toHaveLength(500)
+    await fiber.dispose()
+  })
+
+  it('exposes the defaults it applies', () => {
+    expect(ToolWeb.DEFAULT_FETCH_EXTRACT_TIMEOUT_MS).toBe(15_000)
+    expect(ToolWeb.DEFAULT_FETCH_EXTRACT_MEMORY_MB).toBe(512)
+    expect(ToolWeb.DEFAULT_FETCH_PDF_MAX_PAGES).toBe(500)
   })
 })

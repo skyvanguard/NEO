@@ -130,6 +130,32 @@ describe('ExaSearchProvider request mapping', () => {
     expect(JSON.parse(init.body as string)).not.toHaveProperty('numResults')
   })
 
+  it.each([
+    ['day', '2026-12-22T12:00:00.000Z'],
+    ['week', '2026-12-16T12:00:00.000Z'],
+    ['month', '2026-11-23T12:00:00.000Z'],
+    ['year', '2025-12-23T12:00:00.000Z'],
+  ] as const)('sends a %s recency window as the startPublishedDate that many days back', async (timeRange, expected) => {
+    vi.useFakeTimers({ now: new Date('2026-12-23T12:00:00.000Z') })
+    try {
+      const fetchMock = vi.fn(async () => jsonResponse({ results: [] }))
+      vi.stubGlobal('fetch', fetchMock)
+      await new ExaSearchProvider(options).search({ query: 'q', timeRange })
+      const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+      expect(JSON.parse(init.body as string)).toMatchObject({ startPublishedDate: expected })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores a requested page and language, which the Exa API cannot express', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({ results: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+    await new ExaSearchProvider(options).search({ query: 'q', page: 2, language: 'es' })
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({ query: 'q', type: 'auto', contents: { highlights: { highlightsPerUrl: 1 } } })
+  })
+
   it('forwards the abort signal', async () => {
     const fetchMock = vi.fn(async () => jsonResponse({ results: [] }))
     vi.stubGlobal('fetch', fetchMock)

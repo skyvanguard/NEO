@@ -155,9 +155,10 @@ Operational overrides feed the same explicit selection path: `DSH_WEB_SEARCH_PRO
 
 ## Search request and result schema
 
-The `web_search` model-facing tool is small. The only model-facing argument is:
+The `web_search` model-facing tool is small. Its model-facing arguments are:
 
 - `query`: required string.
+- `page`, `time_range`, `language`: optional refinements, added by [the search-refinements Agent Note](../feature/2026-12-23-web-search-page-time-range-language.md).
 
 `max_results` is NOT exposed to the model. It is a `dsh-tool-web`-layer decision: the tool sets the result bound — the `searchMaxResults` plugin config, default `8` (aligning with OpenCode's Exa default), mirroring `dsh-tool-fs`'s `readLimit` — and passes it to the seam as `maxResults` on the `WebSearchRequest`. Keeping it off the model schema means the model just asks a question and the product controls how much context comes back; the field can be promoted to a model-facing argument later without breaking the seam.
 
@@ -168,11 +169,17 @@ The `web_search` model-facing tool is small. The only model-facing argument is:
 - A provider applies `maxResults` at the request layer when its API supports it (Exa's `numResults`), as a cost/latency optimization.
 - `ctx.web` enforces the bound on the result: if a provider returns more than `maxResults` sources — because its API has no result-count control (Perplexity) or ignored the hint — the seam truncates `sources[]` to `maxResults` and sets `WebSearchResult.truncated` to `true` before returning. This makes the bound a single cross-provider guarantee the model-facing layer can rely on, rather than something each provider must remember to honor.
 
-The seam request carries no provider-specific controls — no Perplexity model selection, search recency, domain filters, Exa `livecrawl`, Exa `type`, regional hints, generated-answer budgets, or search depth. Such a field is added only when it has provider-neutral semantics that both the tool schema and selected providers can honor honestly.
+The seam request carries no provider-specific controls — no Perplexity model selection, domain filters, Exa `livecrawl`, Exa `type`, regional hints, generated-answer budgets, or search depth. The three refinements it does carry — `page`, `timeRange`, `language` — are best-effort: SearXNG applies all three, Exa and Perplexity apply only `timeRange`, and the result does not report a dropped one. [The search-refinements Agent Note](../feature/2026-12-23-web-search-page-time-range-language.md) records why that is accepted for these three and what would make it honest for every provider.
 
 ```ts
 interface WebSearchRequest {
   readonly query: string
+  /** 1-based page of the provider's result list. */
+  readonly page?: number
+  /** Only results published within the last day, week, month or year. */
+  readonly timeRange?: 'day' | 'week' | 'month' | 'year'
+  /** Language code with an optional region (`es`, `en-US`). */
+  readonly language?: string
   /** Upper bound on returned sources; the seam truncates to it. Omitted = no bound. `dsh-tool-web` always sets it. */
   readonly maxResults?: number
 }
@@ -199,13 +206,13 @@ Full page retrieval remains the job of `web_fetch(url)`. Search snippets are dis
 
 ## Fetch request and result schema
 
-The `web_fetch` implementation is an anonymous public HTTP(S) fetch provider, `http`. It fetches bytes from a concrete URL, applies the basic transport hygiene below (http/https-only, credential rejection, byte/time caps, cross-origin redirect blocking), decodes textual content, and returns only the minimal model-useful result: final URL, status code, body, and truncation. It carries no browser cookies, editor credentials, git credentials, internal auth tokens, or implicit access to private services. (Full SSRF / private-network blocking is deferred — see [Deferred work](#deferred-work).)
+The `web_fetch` implementation is an anonymous public HTTP(S) fetch provider, `http`. It fetches bytes from a concrete URL, applies the transport hygiene below (http/https-only, credential rejection, private-address blocking, byte/time caps, cross-origin redirect blocking), decodes textual content, and returns only the minimal model-useful result: final URL, status code, body, and truncation. It carries no browser cookies, editor credentials, git credentials, internal auth tokens, or implicit access to private services.
 
 The seam request stays smaller than OpenCode's model-facing tool:
 
 - `url`: required HTTP(S) URL.
 
-The seam request deliberately does not include a per-call timeout, `format`, `prompt`, or provider-specific extraction controls. Cancellation is the direct optional execution signal, while the fetch provider owns one deployment-configured timeout backstop. `format` is a presentation decision over a fetched resource; `prompt` is a higher-level LLM summarization instruction; extraction APIs such as Firecrawl, Exa, Tavily, or Parallel may not expose a concrete HTTP response. If the product later needs provider-backed page extraction, that is a separate `web_extract` capability or a deliberate widening of this seam — extract semantics are never smuggled into `web_fetch` by making every HTTP field optional.
+The seam request deliberately does not include a per-call timeout, `format`, `prompt`, or provider-specific extraction controls. Cancellation is the direct optional execution signal, while the fetch provider owns one deployment-configured timeout backstop. `format` is a presentation decision over a fetched resource, which `dsh-tool-web` now offers the model as its own `format` argument (`markdown` or `raw`) without widening this request; `prompt` is a higher-level LLM summarization instruction; extraction APIs such as Firecrawl, Exa, Tavily, or Parallel may not expose a concrete HTTP response. If the product later needs provider-backed page extraction, that is a separate `web_extract` capability or a deliberate widening of this seam — extract semantics are never smuggled into `web_fetch` by making every HTTP field optional.
 
 HTTP status is part of the fetched resource state, not automatically a tool failure. A successful network fetch of a `404` or `500` response returns `WebFetchResult` with the status code and a bounded decoded body when the content type is supported. `WebError` is for failures to safely retrieve or represent the resource: invalid or blocked URL, redirect policy violation, timeout, abort, response too large, unsupported content type, provider failure, or network failure.
 
@@ -224,23 +231,24 @@ export interface WebFetchResult {
 export type WebFetchBody =
   | { readonly kind: 'html'; readonly content: string }
   | { readonly kind: 'text'; readonly content: string }
+  | { readonly kind: 'pdf'; readonly bytes: Uint8Array }
 ```
 
 `WebFetchResult.url` is the final URL after allowed redirects. The request URL is already present in `WebFetchRequest`, so there is no separate `requestedUrl`/`finalUrl` pair.
 
-`WebFetchBody` is a closed discriminated union because body kinds require coordinated changes to the seam, provider, and tool rather than independent plugin extension. Exhaustive switches make a new kind fail compilation at every renderer until handled. Separate object arms leave room for kind-specific fields.
+`WebFetchBody` is a closed discriminated union because body kinds require coordinated changes to the seam, provider, and tool rather than independent plugin extension. Exhaustive switches make a new kind fail compilation at every renderer until handled. Separate object arms leave room for kind-specific fields. The `pdf` arm, added later, is the first to use that room: it carries the file's bytes instead of decoded text, because turning a PDF into text is CPU-bound parsing that belongs in the consumer's worker thread and not in the provider ([reading PDFs](../feature/2026-12-23-web-fetch-reads-pdf.md)).
 
-The provider owns safe resource retrieval: URL validation, HTTP transport, redirect policy, timeout, abort propagation, byte caps, charset decoding, content-type classification, and binary rejection. `dsh-tool-web` owns presentation: HTML-to-markdown, HTML-to-text, truncation formatting for the model, and future summaries.
+The provider owns safe resource retrieval: URL validation, HTTP transport, redirect policy, timeout, abort propagation, byte caps, charset decoding, content-type classification, and binary rejection (a PDF excepted, which it returns as bytes). `dsh-tool-web` owns presentation: reading the text of a PDF, extracting an HTML page's main content as markdown ([main-content extraction](../feature/2026-12-23-web-fetch-extracts-main-content.md), run [in a worker thread](2026-12-23-web-fetch-extraction-worker.md)), returning the text in parts ([reading pages in parts](../feature/2026-12-23-web-fetch-reads-pages-in-parts.md)), and future summaries.
 
 The fetch provider's resource controls:
 
 - Only `http:` and `https:` URLs are accepted; credentials in URLs are rejected.
-- Maximum URL length, response byte cap, decoded body character cap, timeout, and redirect hop cap are enforced.
+- Maximum URL length, response byte cap, timeout, and redirect hop cap are enforced. The decoded body character cap this list once named is gone: it cut a long page before its main content could be extracted, and the tool now bounds what the model reads by returning parts.
 - Abort signals propagate through network fetches and expensive decoding.
-- Only same-origin redirects are followed automatically; a cross-origin redirect fails with `WEB_REDIRECT_BLOCKED`, requiring a fresh tool call and therefore a fresh provider/permission decision. (Claude Code's WebFetch uses this same model — it does not auto-follow a cross-host redirect; it returns the redirect target to the model for a fresh call.)
+- Only redirects that stay on the same host are followed automatically: the same origin, an upgrade from `http` to `https` between the default ports, and a leading `www.` label added or removed ([same-host redirects](2026-12-23-web-fetch-follows-same-host-redirects.md) records why the original same-origin-only rule was relaxed that far). Any other cross-origin redirect fails with `WEB_REDIRECT_BLOCKED`, requiring a fresh tool call and therefore a fresh provider/permission decision. (Claude Code's WebFetch uses this same model — it does not auto-follow a cross-host redirect; it returns the redirect target to the model for a fresh call.)
 - Requests carry an explicit product user agent rather than silently impersonating a browser.
 
-SSRF / private-network protection (blocking private, loopback, link-local, multicast, and otherwise non-public destinations, with DNS-resolve-then-validate to defeat rebinding and per-hop re-validation on redirects) is **deferred** — see [Deferred work](#deferred-work). Until it lands, `web_fetch` is an SSRF primitive and must not be enabled in a deployment that can reach sensitive internal network targets.
+SSRF / private-network protection ships in the provider: every hop is refused when its literal IP, or any address its host resolves to, is private, loopback, link-local, multicast or reserved, and a pinned dispatcher validates the address the socket connects to, which defeats DNS rebinding. `allowPrivateAddresses: true` opts a deployment out. The guard covers this provider only; a host-level egress filter remains the last line of defense.
 
 ## Tool consumer behavior
 
@@ -310,7 +318,7 @@ Rejected for the seam. `prompt` turns fetch into LLM summarization and couples p
 
 ## Consequences
 
-**The search schema is deliberately thin.** Exa and Perplexity both expose useful provider-specific controls; a control is added only once it can be defined provider-neutrally and enforced honestly by both tool registration and provider execution.
+**The search schema is deliberately thin.** Exa and Perplexity both expose useful provider-specific controls; a control is added only once it can be defined provider-neutrally. The page, recency and language refinements are defined provider-neutrally but applied best-effort, which the search-refinements Agent Note records as a known cost.
 
 **Perplexity citations can be sparse.** A citation may be only a URL. Making `title` and `snippet` optional keeps the seam truthful but means `tool-web` renders fallback labels.
 
@@ -318,17 +326,16 @@ Rejected for the seam. `prompt` turns fetch into LLM summarization and couples p
 
 **Provider state can change after startup.** A tool can be visible in the request assembled at step start and lose its provider before execution. The execution path resolves again and fails with a structured error.
 
-**Fetch is a network boundary, not just a read-only tool.** `web_fetch` can reach sensitive network targets or exfiltrate data through URLs. Only the basic transport hygiene ships (http/https-only, credential rejection, byte/time caps, cross-origin redirect blocking); SSRF / private-network blocking is deferred (see [Deferred work](#deferred-work)), so until it lands `web_fetch` must not be enabled where it can reach internal targets.
+**Fetch is a network boundary, not just a read-only tool.** `web_fetch` can reach sensitive network targets or exfiltrate data through URLs. The provider blocks private and reserved destinations on every hop by default, alongside the transport hygiene (http/https-only, credential rejection, byte/time caps, cross-origin redirect blocking); a deployment that sets `allowPrivateAddresses: true` gives that up and must not expose `web_fetch` where it can reach sensitive internal targets.
 
-**Large web content can damage context quality.** Providers enforce byte/character caps and report `truncated`; `tool-web` formats bounded model output with clear continuation or follow-up guidance.
+**Large web content can damage context quality.** The provider enforces a byte cap and reports `truncated`; `tool-web` returns the extracted text one bounded part at a time, and each part says where the next one starts.
 
 ## Deferred work
 
-- SSRF / private-network protection for `web_fetch`: block private, loopback, link-local, multicast, and otherwise non-public destinations so `web_fetch` is not an SSRF primitive. Doing it correctly is more than a URL-string check — it needs DNS-resolve-then-connect-to-the-validated-IP (to defeat DNS rebinding / TOCTOU), per-hop re-validation across redirects, and IPv6 edge handling (private ranges, IPv4-mapped addresses). Neither reference implementation surveyed does IP-level blocking (OpenCode does a prefix check then fetches; Claude Code relies on a centralized hostname blocklist plus a "private URLs will fail" prompt), so there is no implementation to copy and this is the harness's only SSRF defense — it warrants its own focused design/spike. Until it lands, `web_fetch` must only be enabled in deployments that cannot reach sensitive internal targets.
-- A `pdf` `WebFetchBody` kind: the `http` provider decodes text-extractable PDFs (best-effort, capped, `truncated`) into a `{ kind: 'pdf'; content; pageCount? }` arm, and `tool-web` renders it. This is fetch, not `web_extract` — PDF retrieval is a concrete HTTP 200 plus deterministic local decoding, not provider-side extraction of a non-HTTP resource. Adding it is a coordinated change across `dsh-web` (declare the arm), the provider (decode + narrow "binary rejection" to "reject binary except text-extractable PDF"; scanned/image PDFs needing OCR stay out of scope), and `tool-web` (render). The closed `WebFetchBody` union makes the consumer side fail to compile until the new arm is handled.
+- OCR for scanned PDFs. The `pdf` body kind this section used to defer exists ([reading PDFs](../feature/2026-12-23-web-fetch-reads-pdf.md)), with one difference from the plan written here: the provider returns the bytes and `tool-web` reads the text, where the plan had the provider decode. A PDF whose pages are images still yields no text.
 - Provider-backed extraction as a separate `web_extract` capability, rather than widening `web_fetch` silently.
 - Permission policy integration: the permission system now exists ([sandbox and approval](../feature/2026-07-06-sandbox.md), [web permission presets](../feature/2026-07-23-web-permission-and-approval.md)) but bundles only sandbox mode and approval policy; web permission policy remains unintegrated.
-- Provider-neutral search controls beyond `query` and `maxResults`, once Exa and Perplexity can both honor them honestly.
+- Provider-neutral search controls beyond `query`, `maxResults` and the page, recency and language refinements (domain filters, regional hints, search depth), and a way for a result to say which refinement its provider dropped.
 
 ## Open questions
 

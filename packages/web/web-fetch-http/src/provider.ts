@@ -1,7 +1,8 @@
 /**
- * Safe HTTP(S) retrieval for `ctx.web`: validates URLs, follows only same-origin redirects,
- * enforces time and size limits, classifies and decodes text, and leaves presentation to
- * `@neo/tool-web`. Requests carry no browser cookies or ambient credentials.
+ * Safe HTTP(S) retrieval for `ctx.web`: validates URLs, follows only redirects that stay on the
+ * same host (see staysOnSameHost), enforces time and size limits, classifies and decodes text,
+ * and leaves presentation to `@neo/tool-web`. Requests carry no browser cookies or ambient
+ * credentials.
  *
  * SSRF protection: every hop's target is checked against a deny-list of private /
  * loopback / link-local / reserved ranges (see isBlockedAddress). A literal-IP host is
@@ -21,19 +22,20 @@ import { lookup } from 'node:dns/promises'
 import { lookup as lookupCb } from 'node:dns'
 import type { LookupAddress, LookupOptions } from 'node:dns'
 import { Agent } from 'undici'
-import { classifyContentType, decoderForCharset, isBlockedAddress, isSameOrigin, parseCharset, validateFetchUrl } from './policy.ts'
+import { classifyContentType, decoderForCharset, isBlockedAddress, parseCharset, staysOnSameHost, validateFetchUrl } from './policy.ts'
+import { describeNetworkFailure } from './network-failure.ts'
 
 /** Resolved provider limits (the plugin's schemastery Config supplies defaults). */
 export interface HttpFetchLimits {
   /** Maximum accepted request URL length. */
   maxUrlLength: number
-  /** Maximum response body size in bytes (read is aborted past this). */
+  /** Maximum size in bytes of a text or HTML body; a stream that grows past it is cut there. */
   maxResponseBytes: number
-  /** Maximum decoded body length in characters (truncated past this). */
-  maxBodyChars: number
+  /** Maximum size in bytes of a PDF; a larger one is refused, because a PDF cut short cannot be read. */
+  maxPdfBytes: number
   /** Default fetch timeout in milliseconds. */
   timeoutMs: number
-  /** Maximum number of (same-origin) redirect hops to follow. */
+  /** Maximum number of same-host redirect hops to follow. */
   maxRedirects: number
   /** `User-Agent` header sent on every request. */
   userAgent: string
@@ -43,6 +45,9 @@ export interface HttpFetchLimits {
 
 /** Stable id this provider registers under. */
 export const LOCAL_FETCH_PROVIDER_ID = 'http'
+
+/** The `Accept` header: the kinds {@link classifyContentType} takes, HTML preferred. */
+const ACCEPT = 'text/html,application/xhtml+xml,text/*;q=0.9,application/json;q=0.8,application/pdf;q=0.8'
 
 /** The anonymous public HTTP(S) fetch provider. */
 export class HttpFetchProvider implements WebFetchProvider {
@@ -76,7 +81,10 @@ export class HttpFetchProvider implements WebFetchProvider {
     return await this.followAndRead(request.url, d.signal)
   }
 
-  /** Follow same-origin redirects up to the hop cap, then read the final response. */
+  /**
+   * Follow same-host redirects up to the hop cap, then read the final response. Every hop is
+   * validated as a request URL and passes the private-address pre-flight before it is requested.
+   */
   private async followAndRead(initialUrl: string, signal: AbortSignal): Promise<WebFetchResult> {
     let currentUrl = validateFetchUrl(initialUrl, this.limits.maxUrlLength)
     let redirectsFollowed = 0
@@ -105,7 +113,7 @@ export class HttpFetchProvider implements WebFetchProvider {
         let validatedTarget: URL
         try {
           validatedTarget = validateFetchUrl(target.toString(), this.limits.maxUrlLength)
-          if (!isSameOrigin(validatedTarget, currentUrl)) {
+          if (!staysOnSameHost(validatedTarget, currentUrl)) {
             throw new WebError(
               `cross-origin redirect to ${validatedTarget.origin} is not followed automatically; retry against that URL directly`,
               'WEB_REDIRECT_BLOCKED',
@@ -151,8 +159,8 @@ export class HttpFetchProvider implements WebFetchProvider {
       addresses = await lookup(host, { all: true })
     } catch (error: unknown) {
       /* v8 ignore next -- a lookup rejection racing an already-aborted signal; the resolve-failure path is tested. */
-      if (signal.aborted) throw translateAbortOrNetwork(error, signal)
-      throw new WebError(`could not resolve host "${host}"`, 'WEB_PROVIDER_ERROR', { cause: error })
+      if (signal.aborted) throw translateAbortOrNetwork(error, signal, url)
+      throw new WebError(`web fetch failed: ${describeNetworkFailure(error, url)}`, 'WEB_PROVIDER_ERROR', { cause: error })
     }
     for (const { address } of addresses) {
       if (isBlockedAddress(address)) {
@@ -166,7 +174,7 @@ export class HttpFetchProvider implements WebFetchProvider {
       return await fetch(url, {
         method: 'GET',
         redirect: 'manual',
-        headers: { 'user-agent': this.limits.userAgent, 'accept': 'text/html,application/xhtml+xml,text/*;q=0.9,application/json;q=0.8' },
+        headers: { 'user-agent': this.limits.userAgent, 'accept': ACCEPT },
         signal,
         ...this.dispatcher === undefined ? {} : { dispatcher: this.dispatcher },
       })
@@ -176,11 +184,11 @@ export class HttpFetchProvider implements WebFetchProvider {
       // so the guard reads as WEB_BLOCKED_URL, not a generic network failure.
       const blocked = webErrorCause(error)
       if (blocked !== undefined) throw blocked
-      throw translateAbortOrNetwork(error, signal)
+      throw translateAbortOrNetwork(error, signal, url)
     }
   }
 
-  /** Read, byte-cap, classify, and decode the final response body. */
+  /** Classify, byte-cap, and decode the final response body. */
   private async readBody(response: Response, finalUrl: URL, signal: AbortSignal): Promise<WebFetchResult> {
     const contentType = response.headers.get('content-type')
     const kind = classifyContentType(contentType)
@@ -188,6 +196,7 @@ export class HttpFetchProvider implements WebFetchProvider {
       await response.body?.cancel()
       throw new WebError(`unsupported content type "${contentType ?? 'unknown'}"`, 'WEB_UNSUPPORTED_CONTENT_TYPE')
     }
+    if (kind === 'pdf') return await this.readPdf(response, finalUrl, signal)
 
     // Resolve the decoder BEFORE reading the body so an unsupported charset
     // fails without consuming the stream — but cancel the body on that failure
@@ -199,33 +208,49 @@ export class HttpFetchProvider implements WebFetchProvider {
       await response.body?.cancel()
       throw error
     }
-    const { bytes, truncatedByBytes } = await this.readCapped(response, signal)
-    const decoded = decoder.decode(bytes)
-    const truncatedByChars = decoded.length > this.limits.maxBodyChars
-    const content = truncatedByChars ? decoded.slice(0, this.limits.maxBodyChars) : decoded
+    const { bytes, truncatedByBytes } = await this.readCapped(response, finalUrl, signal, this.limits.maxResponseBytes)
+    // The whole decoded body is returned: the byte cap above is the size limit, and cutting the
+    // text here would hide most of a long page from the consumer that extracts its main content.
+    const content = decoder.decode(bytes)
     const body: WebFetchBody = kind === 'html' ? { kind: 'html', content } : { kind: 'text', content }
 
     return {
       url: finalUrl.toString(),
       statusCode: response.status,
       body,
-      truncated: truncatedByBytes || truncatedByChars,
+      truncated: truncatedByBytes,
     }
   }
 
   /**
-   * Read the response stream up to `maxResponseBytes`. A `Content-Length` over
-   * the cap rejects immediately with `WEB_FETCH_TOO_LARGE`; a stream that grows
-   * past the cap is cut short (`truncatedByBytes`) rather than rejected, so a
-   * server that under-reports still yields a bounded usable body.
+   * Read a PDF whole, as bytes. Unlike text, a PDF that does not fit under its
+   * cap is refused, not cut: the file's cross-reference table is at its end, so
+   * the first `maxPdfBytes` of a larger file cannot be parsed.
    */
-  private async readCapped(response: Response, signal: AbortSignal): Promise<{ bytes: Uint8Array; truncatedByBytes: boolean }> {
+  private async readPdf(response: Response, finalUrl: URL, signal: AbortSignal): Promise<WebFetchResult> {
+    const { bytes, truncatedByBytes } = await this.readCapped(response, finalUrl, signal, this.limits.maxPdfBytes)
+    if (truncatedByBytes) throw new WebError(`response exceeds the maximum of ${this.limits.maxPdfBytes} bytes`, 'WEB_FETCH_TOO_LARGE')
+    return { url: finalUrl.toString(), statusCode: response.status, body: { kind: 'pdf', bytes }, truncated: false }
+  }
+
+  /**
+   * Read the response stream up to `maxBytes`. A `Content-Length` over the cap
+   * rejects immediately with `WEB_FETCH_TOO_LARGE`; a stream that grows past
+   * the cap is cut short (`truncatedByBytes`) rather than rejected, so a server
+   * that under-reports still yields a bounded body the caller can keep or refuse.
+   */
+  private async readCapped(
+    response: Response,
+    url: URL,
+    signal: AbortSignal,
+    maxBytes: number,
+  ): Promise<{ bytes: Uint8Array; truncatedByBytes: boolean }> {
     const declared = response.headers.get('content-length')
     if (declared !== null) {
       const length = Number(declared)
-      if (Number.isFinite(length) && length > this.limits.maxResponseBytes) {
+      if (Number.isFinite(length) && length > maxBytes) {
         await response.body?.cancel()
-        throw new WebError(`response exceeds the maximum of ${this.limits.maxResponseBytes} bytes`, 'WEB_FETCH_TOO_LARGE')
+        throw new WebError(`response exceeds the maximum of ${maxBytes} bytes`, 'WEB_FETCH_TOO_LARGE')
       }
     }
 
@@ -240,7 +265,7 @@ export class HttpFetchProvider implements WebFetchProvider {
       for (;;) {
         const { done, value } = await reader.read()
         if (done) break
-        const remaining = this.limits.maxResponseBytes - total
+        const remaining = maxBytes - total
         // Only DROPPED bytes count as truncation: a chunk that exactly fills the
         // remaining capacity keeps all its bytes and we read on to observe EOF,
         // so an exactly-at-cap body is not falsely flagged truncated.
@@ -254,8 +279,7 @@ export class HttpFetchProvider implements WebFetchProvider {
         total += value.byteLength
       }
     } catch (error: unknown) {
-      /* v8 ignore next -- mid-stream read fault needs a network drop after headers; translate path covered by request-phase tests. */
-      throw translateAbortOrNetwork(error, signal)
+      throw translateAbortOrNetwork(error, signal, url)
     } finally {
       /* v8 ignore next 4 -- cancel() after a completed/broken read settles without rejecting; unobserved best-effort cleanup. */
       await reader.cancel().catch(() => {
@@ -343,11 +367,12 @@ function resolveRedirect(location: string, base: URL): URL {
  * recovering OUR reason means our timeout fired (`WEB_FETCH_TIMEOUT`); any other
  * abort — an upstream cancel, or a foreign/outer deadline's timeout under
  * nesting — is `WEB_ABORTED`; a throw with the signal NOT aborted is a
- * transport/network failure (`WEB_PROVIDER_ERROR`).
+ * transport/network failure (`WEB_PROVIDER_ERROR`) whose message names the
+ * cause (see {@link describeNetworkFailure}); `url` is the hop that failed.
  */
-function translateAbortOrNetwork(error: unknown, signal: AbortSignal): WebError {
+function translateAbortOrNetwork(error: unknown, signal: AbortSignal, url: URL): WebError {
   const timeout = timeoutOf(signal, 'WEB_FETCH_TIMEOUT')
   if (timeout !== undefined) return new WebError('web fetch timed out', 'WEB_FETCH_TIMEOUT', { cause: timeout })
   if (signal.aborted) return new WebError('web fetch aborted', 'WEB_ABORTED', { cause: error })
-  return new WebError(`web fetch failed: ${String(error)}`, 'WEB_PROVIDER_ERROR', { cause: error })
+  return new WebError(`web fetch failed: ${describeNetworkFailure(error, url)}`, 'WEB_PROVIDER_ERROR', { cause: error })
 }

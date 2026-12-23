@@ -43,7 +43,19 @@ The failure branches throw `WebError`, whose structured code (plus message detai
 
 ## Vocabulary
 
-`WebSearchRequest` (`query`, `maxResults?`) → `WebSearchResult` (`content?`, `sources[]`, `truncated`); each `WebSearchSource` has a required `url` and optional `title`/`snippet`/`publishedAt` (Perplexity citations may be URL-only). `WebFetchRequest` (`url`) → `WebFetchResult` (final `url`, `statusCode`, `body`, `truncated`); cancellation is a direct optional `AbortSignal` argument to `search()`/`fetch()`. `WebFetchBody` is a CLOSED discriminated union (`html` | `text`) owned here — consumers `switch` to exhaustiveness so a new kind breaks their compilation until handled. See `src/types.ts` for the full contracts and the `WebError` code taxonomy.
+`WebSearchRequest` (`query`, `maxResults?`, and the refinements `page?`, `timeRange?`, `language?`) → `WebSearchResult` (`content?`, `sources[]`, `truncated`); each `WebSearchSource` has a required `url` and optional `title`/`snippet`/`publishedAt` (Perplexity citations may be URL-only). `WebFetchRequest` (`url`) → `WebFetchResult` (final `url`, `statusCode`, `body`, `truncated`); cancellation is a direct optional `AbortSignal` argument to `search()`/`fetch()`. `WebFetchBody` is a CLOSED discriminated union (`html` | `text` | `pdf`) owned here — consumers `switch` to exhaustiveness so a new kind breaks their compilation until handled. `html` and `text` carry the decoded text in `content`; `pdf` carries the file in `bytes`, whole, because reading its text is CPU-bound parsing of untrusted input that the consumer runs in a worker thread ([Agent Note](../../../.agents/notes/implemented/feature/2026-12-23-web-fetch-reads-pdf.md)). See `src/types.ts` for the full contracts and the `WebError` code taxonomy.
+
+## Search refinements
+
+`page` (1-based), `timeRange` (`day`, `week`, `month`, `year`) and `language` (a language code with an optional region) are optional, and the seam passes them through untouched: a provider applies each one its API can express and ignores the others. A caller that needs a refinement to have taken effect must know which provider is selected.
+
+| Provider | `page` | `timeRange` | `language` |
+|---|---|---|---|
+| [`searxng`](../web-search-searxng/README.md) | `pageno` | `time_range` | `language` |
+| [`exa`](../web-search-exa/README.md) | ignored (the API has no paging) | `startPublishedDate`, that many days back | ignored (the API has no language control) |
+| [`perplexity`](../web-search-perplexity/README.md) | ignored | `search_recency_filter`, in place of the configured `searchRecency` | ignored |
+
+The seam does not validate these fields. `@neo/tool-web` validates them where the model's arguments enter; another caller of `ctx.web.search()` sends what it sends, and a value the backend refuses comes back as that provider's `WEB_PROVIDER_ERROR`.
 
 ## Model Experience
 
@@ -56,6 +68,6 @@ No direct invalidation; the named consumer owns any request-prefix changes.
 ## Known Limitations and Deferred Work
 
 - **No observation surface** — no provider-change event and no capability-status query; availability is observed only by executing `search()`/`fetch()` and routing the thrown `WebError` codes, and the no-provider failure is the generic `WEB_PROVIDER_UNAVAILABLE` with no per-provider reason enumeration ([Agent Note](../../../.agents/notes/archived/simplification/2026-07-04-drop-unconsumed-web-observation-surface.md)).
-- **`WebSearchRequest` carries only `query` + `maxResults`** — provider-neutral controls (recency, domain filters, regional hints, search depth) are deferred until Exa and Perplexity can both honor them honestly ([seam Agent Note](../../../.agents/notes/implemented/architecture/2026-06-24-web-capability-seam.md)).
-- **`WebFetchBody` has no `pdf` arm** — text-extractable PDF support is named deferred work; the closed union makes adding it a compile-enforced change across the three web packages.
+- **Search refinements are best-effort and unreported** — `page`, `timeRange` and `language` are applied only where the selected provider's API has them, and `WebSearchResult` does not say which were dropped ([Agent Note](../../../.agents/notes/implemented/feature/2026-12-23-web-search-page-time-range-language.md)). Domain filters, regional hints and search depth are still absent from `WebSearchRequest`.
+- **A `pdf` body is bytes, not text** — the seam does not read PDFs; a consumer of `fetch()` that wants the text extracts it itself, as [`@neo/tool-web`](../tool-web/README.md#reading-a-pdf) does, and one that only handles text must still handle the arm.
 - **Provider-backed page extraction is out of scope of `fetch()`** — a Firecrawl/Tavily-style `web_extract` capability is deferred rather than widening the fetch operation.

@@ -2,7 +2,8 @@
  * SearXNG-backed local search: one GET to a self-hosted instance's `format=json`
  * API. No API key and no model turn — a metasearch call against infrastructure
  * the operator controls, so reconnaissance queries never leave for a cloud
- * search vendor under the operator's identity.
+ * search vendor under the operator's identity. A request's page, recency window
+ * and language become the API's `pageno`, `time_range` and `language`.
  * @module @neo/web-search-searxng/provider
  */
 
@@ -99,6 +100,9 @@ export class SearxngSearchProvider implements WebSearchProvider {
     }
     endpoint.searchParams.set('q', request.query)
     endpoint.searchParams.set('format', 'json')
+    if (request.page !== undefined) endpoint.searchParams.set('pageno', String(request.page))
+    if (request.timeRange !== undefined) endpoint.searchParams.set('time_range', request.timeRange)
+    if (request.language !== undefined) endpoint.searchParams.set('language', request.language)
 
     // Compose caller cancellation with a wall-clock timeout on one controller.
     // The controller, timer, and listener stay live through the body read

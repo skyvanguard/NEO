@@ -1,332 +1,247 @@
 /**
- * The model-facing `web_fetch` tool. This module owns its schema, validation, and presentation;
- * `ctx.web` owns retrieval. Timeout is deployment policy, not a model argument: config becomes
- * `ToolDefinition.timeoutMs`, timeout policy enforces it, and this tool forwards the resulting
- * signal. A provider timeout remains a backstop for direct service callers.
+ * The model-facing `web_fetch` tool. This module owns its schema, validation, slicing, and
+ * presentation; `ctx.web` owns retrieval and document.ts owns turning a body into text. A call
+ * returns one part of the page's text, and its result says where the next part starts.
+ *
+ * Timeout is deployment policy, not a model argument: config becomes `ToolDefinition.timeoutMs`,
+ * timeout policy enforces it, and this tool forwards the resulting signal. A provider timeout
+ * remains a backstop for direct service callers.
  */
 
 import type { Context } from '@neo/cordis'
-import TurndownService from 'turndown'
-import { gfm } from '@joplin/turndown-plugin-gfm'
 import { defineTool } from '@neo/tools'
 import type { GenericCallView, JsonValue, ToolResult, WebFetchResultView } from '@neo/tools'
-import type { WebFetchBody, WebFetchResult } from '@neo/web'
-import { assertNever } from '@neo/llm'
 import type {} from '@neo/system-prompt'
+import { DocumentCache, documentFromFetch } from './document.ts'
+import type { DocumentLimits, WebDocument, WebDocumentKind, WebFetchFormat } from './document.ts'
 
 /**
- * The shared HTML→markdown converter: turndown over its bundled domino DOM,
- * with GitHub-flavored tables/strikethrough (`@joplin/turndown-plugin-gfm`).
- * The style options are fixed model-facing presentation (matching the repo's
- * markdown conventions), not deployment tunables. `remove` drops non-content
- * elements wholesale — turndown's default keeps their text. The instance is
- * stateless across `turndown()` calls and safe to share.
+ * Characters returned when the model names no `max_chars`. With {@link DEFAULT_PART_BYTES} it
+ * keeps a default result under the 50,000-byte threshold at which `@neo/spill-policy` moves a
+ * result out of the conversation and into a file.
  */
-const turndown = new TurndownService({
-  headingStyle: 'atx',
-  codeBlockStyle: 'fenced',
-  bulletListMarker: '-',
-})
-turndown.use(gfm)
-turndown.remove(['script', 'style', 'noscript'])
+export const WEB_FETCH_DEFAULT_CHARS = 30_000
 
-/** Render one GFM table cell without interpreting HTML span counts. */
-function renderTableCell(content: string, index: number): string {
-  const prefix = index === 0 ? '| ' : ' '
-  const escaped = content.trim().replace(/\n\r/g, '<br>').replace(/\n/g, '<br>').replace(/\|+/g, '\\|').padEnd(3, ' ')
-  return `${prefix}${escaped} |`
-}
-
-/** Whether a row is the table's Markdown heading row. */
-function isTableHeadingRow(row: HTMLTableRowElement): boolean {
-  const cells = Array.from(row.cells)
-  const section = row.parentElement as HTMLTableSectionElement
-  const table = section.parentElement as HTMLTableElement
-  return (section.nodeName === 'THEAD' || table.rows[0] === row)
-    && cells.every(cell => cell.nodeName === 'TH')
-}
-
-/** Map an HTML table-cell alignment to the GFM separator marker. */
-function tableBorder(cell: HTMLTableCellElement): string {
-  const alignment = (cell.getAttribute('align') || cell.style.textAlign || '').toLowerCase()
-  if (alignment === 'left') return ':---'
-  if (alignment === 'right') return '---:'
-  if (alignment === 'center') return ':---:'
-  return '---'
-}
-
-turndown.addRule('tableCellWithoutSpanExpansion', {
-  filter: ['th', 'td'],
-  replacement(content, node) {
-    const cell = node as HTMLTableCellElement
-    const row = cell.parentNode as HTMLTableRowElement
-    // GFM cannot represent spanning cells. Ignoring colspan keeps conversion
-    // work and output proportional to the source instead of the numeric attribute.
-    return renderTableCell(content, Array.prototype.indexOf.call(row.childNodes, cell))
-  },
-})
-turndown.addRule('tableRowWithoutSpanExpansion', {
-  filter: 'tr',
-  replacement(content, node) {
-    const row = node as HTMLTableRowElement
-    const border = isTableHeadingRow(row)
-      ? Array.from(row.cells, (cell, index) => renderTableCell(tableBorder(cell), index)).join('')
-      : ''
-    return `\n${content}${border.length > 0 ? `\n${border}` : ''}`
-  },
-})
+/** The most characters one call returns, whatever `max_chars` asks for. */
+export const WEB_FETCH_MAX_CHARS = 100_000
 
 /**
- * Validate value constraints the schema DSL can't express: a non-blank `url`.
- * Throws a plain `Error` otherwise. No timeout parameter — the tool-call budget
- * is deployment policy declared via `fetchTimeoutMs` config and enforced by
+ * UTF-8 size a default part stays within. 30,000 characters of Latin text are about 30,000 bytes,
+ * but the same count of Chinese or Japanese text is 90,000: the default is bounded in bytes as
+ * well, so it stays inline in every script. An explicit `max_chars` is honored in characters.
+ * The 7,000 bytes left under the threshold hold the rest of the result: a URL of 2,048 characters
+ * as returned, four metadata fields of 300 characters at three bytes each, and the notes. A URL
+ * written with many non-ASCII characters comes back percent-encoded and longer than that, and its
+ * default result can pass the threshold.
+ */
+const DEFAULT_PART_BYTES = 43_000
+
+/** The schema-validated `web_fetch` arguments, as the model sends them. */
+export interface WebFetchArgs {
+  /** The HTTP(S) URL to fetch. */
+  url: string
+  /** Character offset the returned part starts at. */
+  start?: number
+  /** Most characters to return. */
+  max_chars?: number
+  /** `markdown` for the page's main content, `raw` for an HTML page as received. Other bodies read the same in both. */
+  format?: WebFetchFormat
+}
+
+/** The validated request: {@link WebFetchArgs} with its defaults applied. */
+export interface WebFetchInput {
+  /** The HTTP(S) URL to fetch. */
+  url: string
+  /** Character offset the returned part starts at. */
+  start: number
+  /** Most characters to return; absent means the default part size. */
+  maxChars?: number
+  /** How an HTML body is returned. */
+  format: WebFetchFormat
+}
+
+/**
+ * Validate value constraints the schema DSL can't express and apply the defaults: a non-blank
+ * `url`, a `start` of 0 or more, and a `max_chars` from 1 to {@link WEB_FETCH_MAX_CHARS}. Throws
+ * a plain `Error` otherwise. The schema has already checked that `start` and `max_chars` are
+ * integers and `format` one of its two values. No timeout parameter — the tool-call budget is
+ * deployment policy declared via `fetchTimeoutMs` config and enforced by
  * `@neo/tool-call-timeout-policy`, not a model argument.
  *
  * @param args - the schema-validated `web_fetch` arguments.
- * @returns the arguments as the seam's request fields.
+ * @returns the request with `start` and `format` defaulted.
  */
-export function parseFetchArgs(args: { url: string }): { url: string } {
+export function parseFetchArgs(args: WebFetchArgs): WebFetchInput {
   if (args.url.trim().length === 0) throw new Error('url must be a non-empty string')
-  return { url: args.url }
-}
-
-/**
- * Nesting-depth ceiling above which HTML skips conversion and passes through
- * raw. Conversion runs synchronously on the event loop, and unclosed-tag
- * nesting makes domino's tree (and turndown's walk over it) superlinear —
- * measured: depth 512 ≈ 0.15s, 2,000 ≈ 2s, 20,000 ≈ 5s — during which the
- * cooperative `fetchTimeoutMs` timer cannot fire. Real pages nest a few dozen
- * levels; 512 is far above content and far below weaponizable. A robustness
- * invariant, not a tunable.
- */
-const MAX_CONVERSION_DEPTH = 512
-
-/** Elements that never take a closing tag, so they do not grow the lexical stack. */
-const VOID_ELEMENTS = new Set([
-  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
-  'link', 'meta', 'param', 'source', 'track', 'wbr',
-])
-
-/** Elements whose contents HTML parses as text until their matching end tag. */
-const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'noscript'])
-
-/** Whether a character can occur after a raw-text end-tag name. */
-function isTagBoundary(char: string | undefined): boolean {
-  return char === undefined || char === '>' || char === '/' || /\s/.test(char)
-}
-
-/** Find the matching raw-text end tag without interpreting markup-like body text. */
-function findRawTextEnd(lowerHtml: string, name: string, from: number): number {
-  const prefix = `</${name}`
-  let candidate = lowerHtml.indexOf(prefix, from)
-  while (candidate !== -1 && !isTagBoundary(lowerHtml[candidate + prefix.length])) {
-    candidate = lowerHtml.indexOf(prefix, candidate + prefix.length)
+  const start = args.start ?? 0
+  if (start < 0) throw new Error('start must be 0 or greater')
+  if (args.max_chars !== undefined && (args.max_chars < 1 || args.max_chars > WEB_FETCH_MAX_CHARS)) {
+    throw new Error(`max_chars must be between 1 and ${WEB_FETCH_MAX_CHARS}`)
   }
-  return candidate
-}
-
-/**
- * Conservatively reject HTML whose lexical element stack crosses the conversion
- * depth ceiling. The single pass ignores closing tags inside comments, skips
- * raw-text bodies, respects quoted `>` characters, and only accepts a closing
- * tag for the current element; malformed input therefore over-counts rather
- * than hiding nesting.
- *
- * @param html - the decoded HTML body.
- * @returns whether the body crosses {@link MAX_CONVERSION_DEPTH}.
- */
-function exceedsConversionDepth(html: string): boolean {
-  const lowerHtml = html.toLowerCase()
-  const openElements: string[] = []
-  let offset = 0
-  let inComment = false
-
-  while (offset < html.length) {
-    const start = html.indexOf('<', offset)
-    if (inComment) {
-      const end = html.indexOf('-->', offset)
-      if (end !== -1 && (start === -1 || end < start)) {
-        inComment = false
-        offset = end + 3
-        continue
-      }
-    }
-    if (start === -1) break
-    if (!inComment && html.startsWith('<!--', start)) {
-      inComment = true
-      offset = start + 4
-      continue
-    }
-
-    let cursor = start + 1
-    const closing = html[cursor] === '/'
-    if (closing) cursor += 1
-    const nameStart = cursor
-    while (/[a-zA-Z0-9-]/.test(html[cursor] ?? '')) cursor += 1
-    if (cursor === nameStart || !/[a-zA-Z]/.test(html.charAt(nameStart))) {
-      offset = start + 1
-      continue
-    }
-
-    const name = lowerHtml.slice(nameStart, cursor)
-    let quote: '"' | "'" | undefined
-    while (cursor < html.length) {
-      const char = html[cursor]
-      cursor += 1
-      if (quote !== undefined) {
-        if (char === quote) quote = undefined
-      } else if (char === '"' || char === "'") {
-        quote = char
-      } else if (char === '>') {
-        break
-      }
-    }
-    if (html[cursor - 1] !== '>') break
-
-    if (closing) {
-      if (!inComment && openElements.at(-1) === name) openElements.pop()
-    } else {
-      let last = cursor - 2
-      while (/\s/.test(html.charAt(last))) last -= 1
-      if (!VOID_ELEMENTS.has(name) && html[last] !== '/') {
-        openElements.push(name)
-        if (openElements.length > MAX_CONVERSION_DEPTH) return true
-        if (!inComment && RAW_TEXT_ELEMENTS.has(name)) {
-          const end = findRawTextEnd(lowerHtml, name, cursor)
-          if (end === -1) break
-          offset = end
-          continue
-        }
-      }
-    }
-    offset = cursor
-  }
-  return false
-}
-
-interface RenderedBody {
-  /** Converted text, or raw HTML when conversion is unsafe or fails. */
-  text: string
-  /** Whether the source was cut before conversion to bound synchronous work. */
-  sourceTruncated: boolean
-}
-
-/**
- * Render a fetched body to model-facing markdown text.
- *
- * @param body - the decoded body; `html` is converted via turndown, `text`
- *   passes through verbatim.
- * @param maxInputChars - maximum source characters processed synchronously.
- * @returns the rendered prefix and whether the source was cut. HTML nested
- *   beyond {@link MAX_CONVERSION_DEPTH} or rejected by turndown passes through
- *   raw; a degraded page beats an error for a body the provider decoded.
- */
-function renderBody(body: WebFetchBody, maxInputChars: number): RenderedBody {
-  const content = body.content.slice(0, maxInputChars)
-  const sourceTruncated = content.length !== body.content.length
-  switch (body.kind) {
-    case 'html':
-      if (exceedsConversionDepth(content)) return { text: content, sourceTruncated }
-      try {
-        return { text: turndown.turndown(content), sourceTruncated }
-      } catch {
-        // turndown's DOM walk recurses per element; malformed markup the lexical
-        // guard cannot model can still throw RangeError. Provider errors stay
-        // structured WebErrors upstream; conversion failure downgrades to raw HTML.
-        return { text: content, sourceTruncated }
-      }
-    case 'text':
-      return { text: content, sourceTruncated }
-    /* v8 ignore next 2 -- WebFetchBody is a closed union; this arm is unreachable and only makes adding a kind a compile error. */
-    default:
-      return assertNever(body, 'unhandled web fetch body kind')
+  return {
+    url: args.url,
+    start,
+    ...args.max_chars !== undefined ? { maxChars: args.max_chars } : {},
+    format: args.format ?? 'markdown',
   }
 }
 
-/** The truncation notice appended when the provider or the output cap cut content. */
-const TRUNCATION_FOOTER = '\n\n(Content truncated. Fetch a more specific URL or section for the full text.)'
-
-/** A rendered fetch output: the model-facing text and its effective truncation. */
-interface RenderedFetch {
-  /** The complete bounded output — header, rendered body, and truncation footer. */
-  text: string
+/**
+ * The canonical `web_fetch` value: what a program receives from `tools.web_fetch(...)`, and the
+ * only input of the text a direct call shows. One part of the document's text plus where it sits
+ * in the whole, so a caller continues by passing `next` as `start` with no arithmetic.
+ */
+export interface WebFetchOutput {
+  /** The final URL after allowed redirects. */
+  url: string
+  /** HTTP status code of the fetched response. A non-2xx status is a result, not an error. */
+  statusCode: number
+  /** What `content` is: markdown converted from HTML, HTML as received, text as received, or the text of a PDF. */
+  kind: WebDocumentKind
+  /** The page's title, when it states one. */
+  title?: string
+  /** The author, when the page names one. */
+  author?: string
+  /** The publication date as the page states it, when it does. */
+  published?: string
+  /** The site's name, when the page states one. */
+  site?: string
+  /** Words in the page's main content, when it was extracted. */
+  wordCount?: number
+  /** Pages in the document, for a PDF. */
+  pages?: number
+  /** This part of the text. */
+  content: string
+  /** Character offset of `content` in the whole text. */
+  start: number
+  /** Length of the whole text in characters. */
+  totalChars: number
+  /** The `start` that returns the next part; absent when `content` reaches the end. */
+  next?: number
   /**
-   * True when the provider capped the body, a pre-conversion source cut applied,
-   * or the complete output exceeded `maxOutputChars`. This is the effective
-   * truncation the returned text reflects (its footer), wider than the
-   * provider-only `WebFetchResult.truncated`.
+   * True when the whole text is itself incomplete: the download was cut at the size cap, the
+   * extracted text was cut at its length cap, or a PDF was not read to its last page.
    */
   truncated: boolean
 }
 
-/**
- * Render a fetch result to its bounded model-facing text and effective
- * truncation. The single source of both the `render` text and the fetch card's
- * `truncated`, so the card never disagrees with the text the model saw. The cap
- * limits the source prefix processed synchronously, then applies again where the
- * complete output — header, rendered body, and footer — is known.
- *
- * Package-internal: the only callers are {@link formatFetchOutput} and
- * {@link fetchMetaFromValue}, both reached through the tool registry, which
- * deep-freezes the result value before calling `output.render` and
- * `output.presentationMeta`. The conversion is memoized per
- * `(result, maxOutputChars)` so the synchronous DOM parse and turndown walk run
- * once, not twice, on that same frozen value. Keeping it unexported means no
- * caller can mutate a cached input or the returned {@link RenderedFetch}, so the
- * memo needs no defensive copy.
- *
- * @param result - the seam's fetch outcome.
- * @param maxOutputChars - cap on the complete returned string; a cut body gets
- *   the same fetch-something-narrower notice as provider-side truncation.
- * @returns the complete `Fetched <url> (HTTP <status>)`-headed text and whether
- *   the provider, a source cut, or the cap trimmed the content.
- */
-function renderFetchOutput(result: WebFetchResult, maxOutputChars: number): RenderedFetch {
-  const byCap = renderCache.get(result) ?? new Map<number, RenderedFetch>()
-  const cached = byCap.get(maxOutputChars)
-  if (cached !== undefined) return cached
-  const computed = computeFetchOutput(result, maxOutputChars)
-  byCap.set(maxOutputChars, computed)
-  renderCache.set(result, byCap)
-  return computed
+const HIGH_SURROGATE_FIRST = 0xD800
+const HIGH_SURROGATE_LAST = 0xDBFF
+const LOW_SURROGATE_FIRST = 0xDC00
+const LOW_SURROGATE_LAST = 0xDFFF
+
+function isHighSurrogate(text: string, index: number): boolean {
+  const unit = text.charCodeAt(index)
+  return unit >= HIGH_SURROGATE_FIRST && unit <= HIGH_SURROGATE_LAST
+}
+
+function isLowSurrogate(text: string, index: number): boolean {
+  const unit = text.charCodeAt(index)
+  return unit >= LOW_SURROGATE_FIRST && unit <= LOW_SURROGATE_LAST
 }
 
 /**
- * Per-result memo for {@link renderFetchOutput}, keyed first on the frozen
- * result value so a garbage-collected result drops its entry, then on the output
- * cap (a deployment constant per registration). Collapses the registry's twin
- * `render`/`presentationMeta` calls into one HTML→markdown conversion.
+ * The end of the part that starts at `start`: at most `maxChars` characters, or the default part
+ * size bounded in UTF-8 bytes too, and never between the two halves of a surrogate pair.
  */
-const renderCache = new WeakMap<WebFetchResult, Map<number, RenderedFetch>>()
-
-/**
- * The uncached conversion behind {@link renderFetchOutput}. Separated so the
- * memo wraps exactly one call site and the conversion logic stays pure.
- *
- * @param result - the seam's fetch outcome.
- * @param maxOutputChars - cap on the complete returned string.
- * @returns the bounded text and effective truncation.
- */
-function computeFetchOutput(result: WebFetchResult, maxOutputChars: number): RenderedFetch {
-  const header = `Fetched ${result.url} (HTTP ${result.statusCode})\n\n`
-  const rendered = renderBody(result.body, maxOutputChars)
-  const prefix = `${header}${rendered.text}`
-  const truncated = result.truncated || rendered.sourceTruncated || prefix.length > maxOutputChars
-  const full = `${prefix}${truncated ? TRUNCATION_FOOTER : ''}`
-  if (full.length <= maxOutputChars) return { text: full, truncated }
-  if (maxOutputChars < TRUNCATION_FOOTER.length) return { text: full.slice(0, maxOutputChars), truncated }
-  return { text: `${prefix.slice(0, maxOutputChars - TRUNCATION_FOOTER.length)}${TRUNCATION_FOOTER}`, truncated }
+function partEnd(text: string, start: number, maxChars: number | undefined): number {
+  let end = Math.min(text.length, start + (maxChars ?? WEB_FETCH_DEFAULT_CHARS))
+  if (maxChars === undefined) {
+    // Each pass scales the part by how far over the byte budget it is; a part of 14,333
+    // characters cannot exceed 43,000 bytes, so this ends after a few passes.
+    const partBytes = (): number => Buffer.byteLength(text.slice(start, end))
+    for (let bytes = partBytes(); bytes > DEFAULT_PART_BYTES; bytes = partBytes()) {
+      end = start + Math.floor((end - start) * DEFAULT_PART_BYTES / bytes)
+    }
+  }
+  if (end < text.length && isHighSurrogate(text, end - 1)) {
+    // Keep the pair whole: leave it for the next part, unless it is all this part would hold.
+    return end - start > 1 ? end - 1 : end + 1
+  }
+  return end
 }
 
 /**
- * Format a fetch result as one model-facing text block, bounded as a whole.
+ * Cut the requested part out of a document.
  *
- * @param result - the seam's fetch outcome.
- * @param maxOutputChars - cap on the complete returned string.
- * @returns the complete text from {@link renderFetchOutput}.
+ * @param document - the full-text document.
+ * @param start - character offset to start at; moved past a low surrogate that would open the
+ *   part with half a character.
+ * @param maxChars - most characters to return; absent means the default part size.
+ * @returns the canonical `web_fetch` value for that part.
+ * @throws Error when `start` is past the end of the text.
  */
-export function formatFetchOutput(result: WebFetchResult, maxOutputChars: number): string {
-  return renderFetchOutput(result, maxOutputChars).text
+export function partOfDocument(document: WebDocument, start: number, maxChars?: number): WebFetchOutput {
+  const { text, kind, url, statusCode, truncated, ...metadata } = document
+  if (start > 0 && start >= text.length) {
+    throw new Error(`start ${start} is past the end of the text (${text.length} characters)`)
+  }
+  const from = isLowSurrogate(text, start) && isHighSurrogate(text, start - 1) ? start + 1 : start
+  const end = partEnd(text, from, maxChars)
+  return {
+    url,
+    statusCode,
+    kind,
+    ...metadata,
+    content: text.slice(from, end),
+    start: from,
+    totalChars: text.length,
+    ...end < text.length ? { next: end } : {},
+    truncated,
+  }
+}
+
+/** The metadata lines under the header: the title on its own line, the rest on one. */
+function metadataLines(value: WebFetchOutput): string {
+  const details = [
+    value.author !== undefined ? `Author: ${value.author}` : undefined,
+    value.published !== undefined ? `Published: ${value.published}` : undefined,
+    value.site !== undefined ? `Site: ${value.site}` : undefined,
+    value.wordCount !== undefined ? `Words: ${value.wordCount}` : undefined,
+    value.pages !== undefined ? `Pages: ${value.pages}` : undefined,
+  ].filter(detail => detail !== undefined)
+  return `${value.title !== undefined ? `Title: ${value.title}\n` : ''}${details.length > 0 ? `${details.join(' · ')}\n` : ''}`
+}
+
+/**
+ * What a reader needs to know after the content, each as an instruction it can follow as written:
+ * where the next part starts, that the text ended, that the page had no text, that the page was
+ * cut at a size limit or the text is only part of a PDF's. Empty for a short page returned whole.
+ */
+function closingNotes(value: WebFetchOutput, format: WebFetchFormat): string {
+  const end = value.start + value.content.length
+  const notes: string[] = []
+  if (value.kind === 'html' && format === 'markdown') {
+    notes.push('(This page could not be converted to markdown; the text above is its HTML as received.)')
+  }
+  if (value.totalChars === 0) {
+    notes.push(value.kind === 'markdown'
+      ? '(No readable text was found in this page; it may be built by JavaScript. Call web_fetch again with format="raw" for its HTML as received.)'
+      : '(The response body is empty.)')
+  } else if (value.next !== undefined) {
+    notes.push(`(Characters ${value.start}-${end} of ${value.totalChars}. More follows: call web_fetch again with the same url and start=${value.next}.)`)
+  } else if (value.start > 0) {
+    notes.push(`(Characters ${value.start}-${end} of ${value.totalChars}. This is the end of the text.)`)
+  }
+  if (value.truncated) {
+    notes.push(value.kind === 'pdf'
+      ? '(Only part of the text of this PDF is returned, so it ends before the document does.)'
+      : '(This page was cut at a size limit, so the text ends before the page does.)')
+  }
+  return notes.length > 0 ? `\n\n${notes.join('\n')}` : ''
+}
+
+/**
+ * Format a `web_fetch` value as the text a direct call shows the model: a status header, the
+ * page's metadata, the part's content, and the notes that say how to go on. Built from the
+ * canonical value alone, so a direct call and a program read the same thing.
+ *
+ * @param value - the canonical `web_fetch` value.
+ * @param format - the format the call asked for; it decides whether raw HTML needs explaining.
+ * @returns the complete model-facing text.
+ */
+export function formatFetchOutput(value: WebFetchOutput, format: WebFetchFormat = 'markdown'): string {
+  return `Fetched ${value.url} (HTTP ${value.statusCode})\n${metadataLines(value)}\n${value.content}${closingNotes(value, format)}`
 }
 
 /**
@@ -345,34 +260,27 @@ export function presentFetchCall(args: { url: string }): GenericCallView {
  * header line. Attached opaquely (as `JsonValue`) on the tool result and
  * persisted with the session log, so `presentResult` reproduces the fetch card
  * on replay. The body itself is already markdown in the result content, so it is
- * not duplicated here. `truncated` is the effective truncation the render text
- * reflects, which a client cannot recompute (it does not know the deployment's
- * `fetchMaxOutputChars`); this is why fetch meta is carried, not derived from the
- * header line (see the web-result-card Agent Note).
+ * not duplicated here (see the web-result-card Agent Note).
  */
 export interface WebFetchMeta {
   /** The final URL after allowed redirects. */
   url: string
   /** HTTP status code of the fetched response. */
   statusCode: number
-  /** True when the provider, a source cut, or the output cap trimmed the content. */
+  /** True when the result holds less than the whole page: more parts follow, or the text itself stops before the page does. */
   truncated: boolean
 }
 
 /**
- * Project a validated `web_fetch` output value into its replayable presentation
- * meta ({@link WebFetchMeta} as opaque JSON). `truncated` is the effective
- * truncation the model-facing text reflects (via {@link renderFetchOutput}), not
- * the provider-only `WebFetchResult.truncated`, so the fetch card never disagrees
- * with the returned text.
+ * Project a `web_fetch` value into its replayable presentation meta ({@link WebFetchMeta} as
+ * opaque JSON). `truncated` says the card shows less than the whole page, for either reason the
+ * model-facing text gives: another part follows, or the text itself stops before the page does.
  *
- * @param value - the canonical `web_fetch` output value (the seam's result shape).
- * @param maxOutputChars - the deployment's output cap, the same one
- *   {@link formatFetchOutput} applies to the render text.
- * @returns the URL, status code, and effective truncation flag.
+ * @param value - the canonical `web_fetch` value.
+ * @returns the URL, status code, and whether the result is partial.
  */
-export function fetchMetaFromValue(value: WebFetchResult, maxOutputChars: number): JsonValue {
-  return { url: value.url, statusCode: value.statusCode, truncated: renderFetchOutput(value, maxOutputChars).truncated }
+export function fetchMetaFromValue(value: WebFetchOutput): JsonValue {
+  return { url: value.url, statusCode: value.statusCode, truncated: value.truncated || value.next !== undefined }
 }
 
 /**
@@ -423,21 +331,30 @@ export function presentFetchResult(args: { url: string }, result: ToolResult): W
  *   registrations; both are effect-scoped and unregister on plugin dispose.
  * @param timeoutMs - the cooperative tool-call budget (ms) attached as the tool's
  *   `ToolDefinition.timeoutMs` for `@neo/tool-call-timeout-policy` to enforce.
- * @param maxOutputChars - cap on the complete rendered tool output (see
- *   {@link formatFetchOutput}) and on source characters converted synchronously.
+ * @param limits - the time budget and memory limit of the worker that extracts HTML and PDF text,
+ *   and the PDF page limit.
  */
-export function applyWebFetchTool(ctx: Context, timeoutMs: number, maxOutputChars: number): void {
+export function applyWebFetchTool(ctx: Context, timeoutMs: number, limits: DocumentLimits): void {
   ctx.systemPrompt.section({
     name: 'tool:web_fetch',
     order: 111,
-    text: 'Use the web_fetch tool to retrieve the content of a specific HTTP(S) URL (for example a result from web_search). It returns the page content decoded to text. Cite the URL as a markdown link when you use its content.',
+    text: 'Use the web_fetch tool to read a specific HTTP(S) URL (for example a result from web_search). It returns the main content of a web page as markdown, or the text of a PDF, one part at a time: when the result says more follows, call it again with the start it gives. Cite the URL as a markdown link when you use its content.',
   })
+
+  // Documents read through this registration, kept briefly so a later part needs no second fetch.
+  const documents = new DocumentCache()
+  const reportFailure = (failure: unknown): void => {
+    ctx.logger.warn(`web_fetch: an extraction worker ended without a reply: ${String(failure)}`)
+  }
 
   ctx.tools.register(defineTool({
     name: 'web_fetch',
-    description: 'Fetch the content of a specific HTTP(S) URL and return it decoded to text.',
+    description: 'Fetch an HTTP(S) URL and return its main content as markdown, one part at a time. Reads PDFs too.',
     parameters: {
       url: { type: 'string', required: true, description: 'The HTTP(S) URL to fetch.' },
+      start: { type: 'integer', description: 'Character offset to read from (default 0).' },
+      max_chars: { type: 'integer', description: `Most characters to return (default ${WEB_FETCH_DEFAULT_CHARS}, max ${WEB_FETCH_MAX_CHARS}).` },
+      format: { type: 'string', enum: ['markdown', 'raw'], description: 'markdown (default): main content. raw: an HTML page as received.' },
     },
     output: {
       schema: {
@@ -446,48 +363,38 @@ export function applyWebFetchTool(ctx: Context, timeoutMs: number, maxOutputChar
         properties: {
           url: { type: 'string', required: true },
           statusCode: { type: 'integer', required: true },
-          body: {
-            required: true,
-            oneOf: [
-              {
-                type: 'object',
-                additionalProperties: false,
-                properties: {
-                  kind: { type: 'string', required: true, const: 'html' },
-                  content: { type: 'string', required: true },
-                },
-              },
-              {
-                type: 'object',
-                additionalProperties: false,
-                properties: {
-                  kind: { type: 'string', required: true, const: 'text' },
-                  content: { type: 'string', required: true },
-                },
-              },
-            ],
-          },
-          truncated: { type: 'boolean', required: true },
+          kind: { type: 'string', required: true, enum: ['markdown', 'html', 'text', 'pdf'] },
+          title: { type: 'string' },
+          author: { type: 'string' },
+          published: { type: 'string' },
+          site: { type: 'string' },
+          wordCount: { type: 'integer' },
+          pages: { type: 'integer' },
+          content: { type: 'string', required: true },
+          start: { type: 'integer', required: true },
+          totalChars: { type: 'integer', required: true },
+          next: { type: 'integer', description: 'Pass as start to read the next part; absent at the end.' },
+          truncated: { type: 'boolean', required: true, description: 'The text stops before the document ends.' },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: formatFetchOutput(value, maxOutputChars) }],
-      presentationMeta: (_args, value) => fetchMetaFromValue(value, maxOutputChars),
+      render: (args, value) => [{ type: 'text', text: formatFetchOutput(value, args.format) }],
+      presentationMeta: (_args, value) => fetchMetaFromValue(value),
     },
     timeoutMs,
     // Provider reads do not mutate parent-agent state.
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const input = parseFetchArgs(args)
-      const result = await ctx.web.fetch(
-        { url: input.url },
-        exec.signal,
-      )
-      return {
-        url: result.url,
-        statusCode: result.statusCode,
-        body: { kind: result.body.kind, content: result.body.content },
-        truncated: result.truncated,
+      // One registration serves every session: a document is remembered for the session that read it.
+      const reader = exec.agent?.id ?? ''
+      // A first part is always read fresh; a later part comes from the same snapshot when it is still remembered.
+      let document = input.start > 0 ? documents.get(reader, input.url, input.format) : undefined
+      if (document === undefined) {
+        const result = await ctx.web.fetch({ url: input.url }, exec.signal)
+        document = await documentFromFetch(result, input.format, limits, exec.signal, reportFailure)
+        documents.set(reader, input.url, input.format, document)
       }
+      return partOfDocument(document, input.start, input.maxChars)
     },
     presentCall: presentFetchCall,
     presentResult: (args, result) => presentFetchResult(args, result),
