@@ -11,6 +11,7 @@ This family provides provider-neutral web search and fetch operations plus the m
 | [`web-search-perplexity/`](web-search-perplexity/README.md) | Provides web search through Perplexity | registers on `ctx.web` |
 | [`web-search-searxng/`](web-search-searxng/README.md) | Provides web search through a self-hosted SearXNG instance | registers on `ctx.web` |
 | [`web-fetch-http/`](web-fetch-http/README.md) | Fetches public HTTP and HTTPS resources | registers on `ctx.web` |
+| [`web-fetch-browser/`](web-fetch-browser/README.md) | Renders a page in a headless browser isolated in a container; the optional fallback for pages plain HTTP cannot read | registers on `ctx.web` |
 | [`tool-web/`](tool-web/README.md) | Exposes web search and fetch to the model | registers on `ctx.tools` |
 
 The [web capability decision](../../.agents/notes/implemented/architecture/2026-06-24-web-capability-seam.md) records why search and fetch share one provider-selection service.
