@@ -60,18 +60,25 @@ export function imageMediaTypeForPath(filePath: string): ImageMediaType | undefi
  * @param ctx - the plugin context used to resolve the optional `llm` service.
  * @param exec - the tool-execution context supplying the calling agent.
  * @param requestedPath - the raw, not-yet-resolved path rendered in refusal messages.
+ * @param medium - what the caller is about to put in front of the model as images; names it in refusals.
  */
-export async function assertImageCapableRoute(ctx: Context, exec: ToolExecution, requestedPath: string): Promise<void> {
+export async function assertImageCapableRoute(
+  ctx: Context,
+  exec: ToolExecution,
+  requestedPath: string,
+  medium: 'image' | 'video' = 'image',
+): Promise<void> {
+  const refusal = `cannot read "${requestedPath}" as ${medium === 'image' ? 'an image' : 'a video'}`
   const routed = exec.agent?.session.requestHeader()?.config
   const provider = routed?.provider ?? exec.agent?.options.provider
   const model = routed?.model ?? exec.agent?.options.model
   const llm = ctx.get('llm')
   if (provider === undefined || model === undefined || llm === undefined) {
-    throw new Error(`cannot read "${requestedPath}" as an image: the current model route could not be resolved`)
+    throw new Error(`${refusal}: the current model route could not be resolved`)
   }
   const active = await llm.resolveModelInfo(provider, model, exec.signal)
   if (active.inputModalities === undefined || !active.inputModalities.includes('image')) {
-    throw new Error(`cannot read "${requestedPath}" as an image: model "${model}" does not declare image input; switch to an image-capable model to read images`)
+    throw new Error(`${refusal}: model "${model}" does not declare image input; switch to an image-capable model to read ${medium}s`)
   }
 }
 

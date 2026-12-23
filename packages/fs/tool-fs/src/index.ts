@@ -1,5 +1,5 @@
 /**
- * Model-facing read, read_image, write, and edit tools over `ctx.fs`. This package owns schemas, validation,
+ * Model-facing read, read_image, read_video, write, and edit tools over `ctx.fs`. This package owns schemas, validation,
  * read windows, formatting, and observation events, never a concrete provider. An optional
  * event policy supplies mutation guards; without one the tools use unconditional provider calls.
  * @module @neo/tool-fs
@@ -13,6 +13,7 @@ import { applyWriteTool } from './write.ts'
 import { applyEditTool } from './edit.ts'
 import { applyListDirTool } from './list-dir.ts'
 import { applyReadImageTool } from './read-image.ts'
+import { applyReadVideoTool } from './read-video.ts'
 import { applyAttachFileTool } from './attach-file.ts'
 import { READ_MAX_BYTES, READ_MAX_LINE_LENGTH } from './read-render.ts'
 import { FsSandboxController } from './sandbox.ts'
@@ -52,7 +53,10 @@ function assertPositiveInteger(name: string, value: number): void {
   }
 }
 
-/** Register the full `read`/`write`/`edit` filesystem tool suite, plus `read_image` while `attachments` is mounted. */
+/**
+ * Register the full `read`/`write`/`edit` filesystem tool suite, plus `read_image` while `attachments` is mounted
+ * and `read_video` while `attachments` and `subprocess` both are.
+ */
 export function apply(ctx: Context, config: Config): void {
   // schemastery (Config) has already filled every defaulted field.
   const resolved = config as ResolvedConfig
@@ -73,6 +77,9 @@ export function apply(ctx: Context, config: Config): void {
     applyReadImageTool(imageCtx)
     applyAttachFileTool(imageCtx)
   })
+  // read_video needs both a durable home for its frames and a way to run
+  // ffmpeg; whether ffmpeg is installed is only known when a call runs it.
+  ctx.inject(['attachments', 'subprocess'], applyReadVideoTool)
   // One escalation API shared by both mutating tools: advertisement gating,
   // per-call policy resolution, and denial-marker mapping, all keyed off whether
   // the mounted ctx.fs confines (ctx.fs.sandboxMode).
