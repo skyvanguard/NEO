@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { compileErrorMessage, LogBuffer, makeBindingErrorClasses, makeConsoleShim, makeNamespaces, captureStreamWrites, prepareCompletion, prepareException, runWorkerMain, wireReplies } from '../src/bootstrap.ts'
 import type { BootstrapPort, PatchableStream, PendingCall } from '../src/bootstrap.ts'
-import type { ReplyMessage, WorkerToHost } from '../src/protocol.ts'
+import type { ReplyMessage, WorkerBootData, WorkerToHost } from '../src/protocol.ts'
 import { decodeWorkerJson, encodeWorkerJson } from '../src/worker-json.ts'
 
 /**
@@ -60,6 +60,11 @@ async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
 }
 
 const BOOT = { maxOutputBytes: 65_536 }
+
+/** Boot data for a program without type syntax: the text that runs is the text the model wrote. */
+function boot(data: Omit<WorkerBootData, 'program'>): WorkerBootData {
+  return { ...data, program: data.code }
+}
 const TOOL_ERROR_CLASS = { name: 'ToolCallError', memberNameProperty: 'toolName' } as const
 
 /** One worker declaration for the Code Mode tools namespace. */
@@ -368,22 +373,22 @@ describe('runWorkerMain', () => {
       const args = decodeWorkerJson(message.args) as { n: number }
       return { type: 'reply', id: message.id, ok: true, value: encodeWorkerJson(args.n * 2) }
     }
-    await runWorkerMain(port, {
+    await runWorkerMain(port, boot({
       ...BOOT,
       code: 'const doubled = await tools.double({ n: 21 }); console.log("got", doubled); return { doubled };',
       namespaces: [{ global: 'tools', names: ['double'] }],
-    }, fakeStreams())
+    }), fakeStreams())
     expect(port.logs()).toEqual(['got 42'])
     expect(port.doneValue()).toEqual({ doubled: 42 })
   })
 
   it('reports worker-side log capture overflow before completing', async () => {
     const port = new FakePort()
-    await runWorkerMain(port, {
+    await runWorkerMain(port, boot({
       maxOutputBytes: 4,
       code: 'console.log("12345"); return null',
       namespaces: [],
-    }, fakeStreams())
+    }), fakeStreams())
     expect(port.logs()).toEqual([])
     expect(port.sent).toContainEqual({ type: 'output-limit' })
     expect(port.done()).toEqual({
@@ -406,7 +411,7 @@ describe('runWorkerMain', () => {
     const port = new FakePort()
     // A name declared twice passes the host's type-strip, which checks syntax
     // only, and fails here: the kind of mistake that reaches this compile.
-    await runWorkerMain(port, { ...BOOT, code: 'console.log("ran"); const a = 1; const a = 2; return a', namespaces: [] }, fakeStreams())
+    await runWorkerMain(port, boot({ ...BOOT, code: 'console.log("ran"); const a = 1; const a = 2; return a', namespaces: [] }), fakeStreams())
     const done = port.done()
     expect(done?.type).toBe('done')
     const message = done?.type === 'done' ? done.error?.message ?? '' : ''
@@ -421,7 +426,7 @@ describe('runWorkerMain', () => {
 
   it('does not say a program did not run when it threw while running', async () => {
     const port = new FakePort()
-    await runWorkerMain(port, { ...BOOT, code: 'throw new Error("boom")', namespaces: [] }, fakeStreams())
+    await runWorkerMain(port, boot({ ...BOOT, code: 'throw new Error("boom")', namespaces: [] }), fakeStreams())
     const message = (() => { const d = port.done(); return d?.type === 'done' ? d.error?.message ?? '' : '' })()
     expect(message).toContain('boom')
     expect(message).not.toContain('did not run')
@@ -429,7 +434,7 @@ describe('runWorkerMain', () => {
 
   it('reports a thrown program error on the done message', async () => {
     const port = new FakePort()
-    await runWorkerMain(port, { ...BOOT, code: 'throw new Error("boom")', namespaces: [] }, fakeStreams())
+    await runWorkerMain(port, boot({ ...BOOT, code: 'throw new Error("boom")', namespaces: [] }), fakeStreams())
     const done = port.done()
     expect(done?.type).toBe('done')
     expect(done?.type === 'done' ? done.error?.kind : undefined).toBe('exception')
@@ -439,32 +444,32 @@ describe('runWorkerMain', () => {
 
   it('renders non-Error throws and stack-less Errors on the done message', async () => {
     const rawPort = new FakePort()
-    await runWorkerMain(rawPort, { ...BOOT, code: 'throw "raw-throw"', namespaces: [] }, fakeStreams())
+    await runWorkerMain(rawPort, boot({ ...BOOT, code: 'throw "raw-throw"', namespaces: [] }), fakeStreams())
     expect(rawPort.done()).toEqual({ type: 'done', error: { kind: 'exception', message: 'raw-throw' } })
 
     const barePort = new FakePort()
-    await runWorkerMain(barePort, { ...BOOT, code: 'const e = new Error("bare"); e.stack = undefined; throw e', namespaces: [] }, fakeStreams())
+    await runWorkerMain(barePort, boot({ ...BOOT, code: 'const e = new Error("bare"); e.stack = undefined; throw e', namespaces: [] }), fakeStreams())
     expect(barePort.done()).toEqual({ type: 'done', error: { kind: 'exception', message: 'bare' } })
   })
 
   it('replaces giant thrown strings and Error stacks before posting the done message', async () => {
     const rawPort = new FakePort()
-    await runWorkerMain(rawPort, {
+    await runWorkerMain(rawPort, boot({
       maxOutputBytes: 64,
       code: 'throw "x".repeat(1_000_000)',
       namespaces: [],
-    }, fakeStreams())
+    }), fakeStreams())
     expect(rawPort.done()).toEqual({
       type: 'done',
       error: { kind: 'output-limit', message: 'outer output exceeded 64 bytes' },
     })
 
     const stackPort = new FakePort()
-    await runWorkerMain(stackPort, {
+    await runWorkerMain(stackPort, boot({
       maxOutputBytes: 64,
       code: 'throw new Error("x".repeat(1_000_000))',
       namespaces: [],
-    }, fakeStreams())
+    }), fakeStreams())
     expect(stackPort.done()).toEqual({
       type: 'done',
       error: { kind: 'output-limit', message: 'outer output exceeded 64 bytes' },
@@ -474,11 +479,11 @@ describe('runWorkerMain', () => {
   it('surfaces a host failure reply as a program-side rejection it can catch', async () => {
     const port = new FakePort()
     port.respond = message => message.type === 'call' ? { type: 'reply', id: message.id, ok: false, message: 'denied by host' } : undefined
-    await runWorkerMain(port, {
+    await runWorkerMain(port, boot({
       ...BOOT,
       code: 'try { await tools.x({}) } catch (error) { return { caught: error instanceof ToolCallError, name: error.name, toolName: error.toolName, message: error.message } }',
       namespaces: [toolNamespace(['x'])],
-    }, fakeStreams())
+    }), fakeStreams())
     expect(port.doneValue()).toEqual({ caught: true, name: 'ToolCallError', toolName: 'x', message: 'denied by host' })
   })
 
@@ -487,7 +492,7 @@ describe('runWorkerMain', () => {
     port.respond = message => message.type === 'call'
       ? { type: 'reply', id: message.id, ok: false, message: 'helper denied' }
       : undefined
-    await runWorkerMain(port, {
+    await runWorkerMain(port, boot({
       ...BOOT,
       code: 'try { await helpers.x({}) } catch (error) { return { caught: error instanceof HelperCallError, name: error.name, helperName: error.helperName, message: error.message } }',
       namespaces: [{
@@ -495,7 +500,7 @@ describe('runWorkerMain', () => {
         names: ['x'],
         errorClass: { name: 'HelperCallError', memberNameProperty: 'helperName' },
       }],
-    }, fakeStreams())
+    }), fakeStreams())
     expect(port.doneValue()).toEqual({ caught: true, name: 'HelperCallError', helperName: 'x', message: 'helper denied' })
   })
 
@@ -507,18 +512,18 @@ describe('runWorkerMain', () => {
       port.deliver({ type: 'reply', id: 9_999, ok: true, value: encodeWorkerJson('stray') })
       return { type: 'reply', id: message.id, ok: true, value: encodeWorkerJson('real') }
     }
-    await runWorkerMain(port, {
+    await runWorkerMain(port, boot({
       ...BOOT,
       code: 'return await tools.x({})',
       namespaces: [{ global: 'tools', names: ['x'] }],
-    }, fakeStreams())
+    }), fakeStreams())
     expect(port.doneValue()).toBe('real')
   })
 
   it('captures raw stream writes through the patched process streams', async () => {
     const port = new FakePort()
     const streams = fakeStreams()
-    await runWorkerMain(port, { ...BOOT, code: 'return 1', namespaces: [] }, streams)
+    await runWorkerMain(port, boot({ ...BOOT, code: 'return 1', namespaces: [] }), streams)
     streams.stdout.write('never seen — already restored? no: patch persists in worker')
     // The patch stays installed for the worker's lifetime; writes during the
     // program landed in order. Here the program wrote nothing via streams, so

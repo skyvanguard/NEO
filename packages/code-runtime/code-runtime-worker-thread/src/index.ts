@@ -413,6 +413,7 @@ export class WorkerThreadCodeRuntime extends CodeRuntime {
   ): Promise<CodeRunResult> {
     const bootData: WorkerBootData = {
       code,
+      program: request.program,
       namespaces: [...bindings].map(([global, namespace]) => ({
         global,
         names: Object.keys(namespace.functions),

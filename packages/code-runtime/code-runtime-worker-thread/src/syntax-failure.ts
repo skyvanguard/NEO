@@ -13,19 +13,7 @@
  */
 
 import { stripTypeScriptTypes } from 'node:module'
-
-/** Columns of program text one excerpt row carries; a longer line is cut to fit. */
-const EXCERPT_COLUMNS = 160
-
-/**
- * Columns kept before the marked position when the offending line is windowed.
- * Most of the window goes to what precedes the mark, because the parser gives
- * up after the mistake, not on it.
- */
-const EXCERPT_LEAD_COLUMNS = 110
-
-/** The parser's snippet renders a tab as spaces up to the next multiple of this many columns. */
-const TAB_STOP = 4
+import { EXCERPT_COLUMNS, SINGLE_COLUMN, excerptRow, expandTabs, windowOf, windowStart } from './excerpt.ts'
 
 /** Line terminators as the parser counts them for the line it reports: LF, CRLF as one, and a lone CR. */
 const LINE_BREAK = /\r\n|\n|\r/
@@ -39,15 +27,6 @@ const LINE_BREAK = /\r\n|\n|\r/
  * location alone.
  */
 const DECORATION = /^:(\d+)\n(?:[^\n]*\n([^\n]*)\n( *\^+)(?:\n|$))?/
-
-/**
- * Text made only of characters the parser's snippet draws one column wide and
- * that are one UTF-16 unit long: printable ASCII, Latin letters and
- * punctuation, typographic punctuation, arrows and mathematical operators.
- * After such text a caret's column is also its index in the string; a wide,
- * combining or astral character before the caret breaks that.
- */
-const SINGLE_COLUMN = /^[\x20-\x7e\xa0-\xac\xae-\u02ff\u2010-\u2027\u2030-\u205e\u2190-\u22ff]*$/
 
 /**
  * Characters the parser's snippet draws two columns wide: East Asian wide and
@@ -111,11 +90,6 @@ interface Mark {
   exact: boolean
 }
 
-/** Render tabs the way the parser's snippet does, so a line can be compared with the one it printed. */
-function expandTabs(text: string): string {
-  return text.split('\t').reduce((out, piece) => `${out}${' '.repeat(TAB_STOP - out.length % TAB_STOP)}${piece}`)
-}
-
 /**
  * The index in `text` of the character the parser drew at display `column`:
  * exact where every character before it is one column wide and one unit long,
@@ -139,13 +113,6 @@ function markOf(text: string, carets: string): Mark {
   return { carets, index: indexAt(text, column), exact: SINGLE_COLUMN.test(text.slice(0, column + 1)) }
 }
 
-/** At most {@link EXCERPT_COLUMNS} columns of `text` starting at `from`, with `…` on each side that was cut. */
-function windowOf(text: string, from: number): string {
-  const to = from + EXCERPT_COLUMNS
-  // A cut can split a surrogate pair; the lone half would not survive as text.
-  return `${from > 0 ? '…' : ''}${text.slice(from, to)}${to < text.length ? '…' : ''}`.toWellFormed()
-}
-
 /**
  * The last {@link EXCERPT_COLUMNS} columns of a raw program line: the part
  * nearest whatever follows it. The line is cut before its tabs are expanded,
@@ -163,27 +130,24 @@ function endsOf(text: string): string {
   return (text.length <= EXCERPT_COLUMNS ? text : `${text.slice(0, half)}…${text.slice(-half)}`).toWellFormed()
 }
 
-/** One numbered excerpt row; `label` is empty for the row of carets. */
-function row(label: string, width: number, content: string): string {
-  return `${label.padStart(width)} | ${content}`
-}
-
 /**
  * The offending line with the line before it and, when the parser's carets
  * can be placed exactly, the row marking the rejected span.
  */
 function excerpt(line: number, before: string | undefined, text: string, mark: Mark | undefined): string {
   const label = String(line)
-  const rows = before === undefined ? [] : [row(String(line - 1), label.length, tailOf(before))]
-  if (mark === undefined) return [...rows, row(label, label.length, endsOf(text))].join('\n')
+  const rows = before === undefined ? [] : [excerptRow(String(line - 1), label.length, tailOf(before))]
+  if (mark === undefined) return [...rows, excerptRow(label, label.length, endsOf(text))].join('\n')
   // A line that fits is shown whole, over the carets exactly as the parser drew them.
-  if (text.length <= EXCERPT_COLUMNS) return [...rows, row(label, label.length, windowOf(text, 0)), row('', label.length, mark.carets)].join('\n')
-  const from = Math.max(0, Math.min(mark.index - EXCERPT_LEAD_COLUMNS, text.length - EXCERPT_COLUMNS))
-  const shown = [...rows, row(label, label.length, windowOf(text, from))]
+  if (text.length <= EXCERPT_COLUMNS) {
+    return [...rows, excerptRow(label, label.length, windowOf(text, 0)), excerptRow('', label.length, mark.carets)].join('\n')
+  }
+  const from = windowStart(text, mark.index)
+  const shown = [...rows, excerptRow(label, label.length, windowOf(text, from))]
   // A cut moves the carets by string index, which is their column only when the mark is exact.
   if (!mark.exact) return shown.join('\n')
   // One column more than the window: the parser marks the end of a line just past its last character.
-  return [...shown, row('', label.length, `${from > 0 ? ' ' : ''}${mark.carets.slice(from, from + EXCERPT_COLUMNS + 1)}`)].join('\n')
+  return [...shown, excerptRow('', label.length, `${from > 0 ? ' ' : ''}${mark.carets.slice(from, from + EXCERPT_COLUMNS + 1)}`)].join('\n')
 }
 
 /**
@@ -228,7 +192,7 @@ function describeUnbalancedEnd(message: string, body: string, line: number, wrap
   }
   const last = body.slice(Math.max(body.lastIndexOf('\n'), body.lastIndexOf('\r')) + 1)
   return `The program ends too early: something it opens is never closed, or its last statement is unfinished (parser: ${message}). `
-    + `It stops on line ${line}:\n${row(String(line), 0, tailOf(last))}\n`
+    + `It stops on line ${line}:\n${excerptRow(String(line), 0, tailOf(last))}\n`
     + 'The program did not run. It is executed exactly as sent and nothing is appended to it: finish the last statement and close '
     + 'every call, bracket, quote or backtick still open. Then send the whole program again.'
 }

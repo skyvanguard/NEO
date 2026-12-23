@@ -57,6 +57,7 @@
   "devDependencies": {
     "@neo/agent": "workspace:^",
     "@neo/code-runtime": "workspace:^",
+    "@neo/code-runtime-worker-thread": "workspace:^",
     "@neo/invariants": "workspace:^",
     "@neo/llm": "workspace:^",
     "@neo/scope": "workspace:^",

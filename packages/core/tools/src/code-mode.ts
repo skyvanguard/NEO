@@ -8,7 +8,7 @@
 
 import { CallId, HarnessError } from '@neo/llm'
 import type { ContentBlock } from '@neo/llm'
-import type { CodeBindingFunction, CodeRunResult, CodeRuntime } from '@neo/code-runtime'
+import type { CodeBindingFunction, CodeRunFailure, CodeRunResult, CodeRuntime } from '@neo/code-runtime'
 import { snapshotJsonValue } from '@neo/session'
 import type { JsonValue } from '@neo/session'
 import { defineTool, parameterSchemaSpecToJsonSchema } from './schema.ts'
@@ -134,13 +134,62 @@ function resolveFlavor(peekRuntime: () => CodeRuntime | undefined): RunCodeFlavo
  * exception, a budget expiry, an abort, or substrate death. Extends
  * {@link HarnessError} (`code: 'CODE_RUN_FAILED'`); the registry's execution
  * pipeline converts it into a structured `isError` result whose text carries
- * the failure kind plus the captured logs, so the model can self-correct.
+ * the failure kind, the runtime's message ({@link failureMessage} adds one
+ * sentence after it for an undeclared name), and the captured logs, so the
+ * model can self-correct.
  */
 export class CodeRunFailedError extends HarnessError {
   constructor(message: string) {
     super(message, 'CODE_RUN_FAILED')
     this.name = 'CodeRunFailedError'
   }
+}
+
+/**
+ * The first line V8 writes when a program reads a name that no scope declares:
+ * `ReferenceError: <identifier> is not defined`. It is matched against the
+ * first line of the runtime's message alone, so nothing after that line
+ * decides it. A `ReferenceError` with another cause
+ * (`Cannot access 'x' before initialization`) does not match.
+ */
+const UNDECLARED_NAME_LINE = /^ReferenceError: [$_\p{ID_Start}][$\p{ID_Continue}]* is not defined$/u
+
+/**
+ * The longest first line {@link UNDECLARED_NAME_LINE} is tried on. A program
+ * chooses the text of what it throws, and a first line of millions of
+ * characters would exhaust the stack of the regular expression engine in this
+ * process; an identifier written by hand is far shorter.
+ */
+const UNDECLARED_NAME_LINE_MAX = 512
+
+/**
+ * The model-facing sentence that follows a failure whose first line is
+ * {@link UNDECLARED_NAME_LINE}. Every run starts with nothing an earlier run
+ * declared, and a program that reads such a name fails with exactly that
+ * line, which does not say why. The text
+ * is fixed and names no identifier: the bridge does not know whether an
+ * earlier program declared the name, so it states only what holds for every
+ * such failure. It names no way to write the file, because the tools a program
+ * can call differ per agent. Placement and rationale: the
+ * [fresh-scope Agent Note](../../../../.agents/notes/implemented/bug-fix/2026-12-22-run-code-undeclared-name-says-fresh-scope.md).
+ */
+const FRESH_SCOPE_NOTE
+  = 'Each run_code program starts with a fresh scope: nothing declared in an earlier program exists here. '
+    + 'Declare or compute the value in this program; keep in a file any value a later program must read.'
+
+/**
+ * The runtime's failure message as the model receives it. An `exception` whose
+ * first line is {@link UNDECLARED_NAME_LINE} gets {@link FRESH_SCOPE_NOTE} on a
+ * line of its own after the runtime's whole message, which says where the
+ * program failed; every other failure keeps the runtime's message unchanged.
+ */
+function failureMessage(failure: CodeRunFailure): string {
+  const { kind, message } = failure
+  if (kind !== 'exception') return message
+  const lineEnd = message.indexOf('\n')
+  const firstLine = lineEnd === -1 ? message : message.slice(0, lineEnd)
+  if (firstLine.length > UNDECLARED_NAME_LINE_MAX || !UNDECLARED_NAME_LINE.test(firstLine)) return message
+  return `${message}\n${FRESH_SCOPE_NOTE}`
 }
 
 /**
@@ -630,7 +679,7 @@ export function createRunCodeTool(registry: ToolRuntime, options: RunCodeBridgeO
 
         if (result.error) {
           const logsText = result.logs.length > 0 ? `\nCaptured output:\n${result.logs.join('\n')}` : ''
-          throw new CodeRunFailedError(`code run failed (${result.error.kind}): ${result.error.message}${logsText}`)
+          throw new CodeRunFailedError(`code run failed (${result.error.kind}): ${failureMessage(result.error)}${logsText}`)
         }
         return {
           logs: result.logs,
