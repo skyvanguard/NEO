@@ -75,6 +75,7 @@
     "@neo/tool-jobs": "workspace:^",
     "@neo/tool-todo": "workspace:^",
     "@neo/tool-web": "workspace:^",
+    "@neo/web-fetch-browser": "workspace:^",
     "@neo/tool-workflow": "workspace:^",
     "@neo/web-app": "workspace:^",
     "@neo/workflow-worker-thread": "workspace:^",

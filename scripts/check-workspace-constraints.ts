@@ -147,6 +147,8 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
   // The address deny-list ships as its own import-free bundle: the egress proxy of
   // web-fetch-browser embeds it without the provider and its HTTP client.
   '@neo/web-fetch-http': ['lib/address.js'],
+  // The files that build and run the render service and the egress proxy in their containers.
+  '@neo/web-fetch-browser': ['docker'],
 }
 
 function sameStringList(actual: readonly string[] | undefined, expected: readonly string[]): boolean {

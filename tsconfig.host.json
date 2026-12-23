@@ -230,6 +230,7 @@
     { "path": "./packages/web/web-search-perplexity" },
     { "path": "./packages/web/web-search-searxng" },
     { "path": "./packages/web/web-fetch-http" },
+    { "path": "./packages/web/web-fetch-browser" },
     { "path": "./packages/web/tool-web" },
     { "path": "./packages/spill/spill" },
     { "path": "./packages/spill/spill-local" },
