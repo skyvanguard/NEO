@@ -1,7 +1,9 @@
 /**
  * The model-facing `web_fetch` tool. This module owns its schema, validation, slicing, and
  * presentation; `ctx.web` owns retrieval and document.ts owns turning a body into text. A call
- * returns one part of the page's text, and its result says where the next part starts.
+ * returns one part of the page's text, and its result says where the next part starts. A page
+ * whose HTML holds next to no readable text is read once more through the seam's fallback fetch
+ * provider when the deployment names one (fallback.ts).
  *
  * Timeout is deployment policy, not a model argument: config becomes `ToolDefinition.timeoutMs`,
  * timeout policy enforces it, and this tool forwards the resulting signal. A provider timeout
@@ -14,6 +16,8 @@ import type { GenericCallView, JsonValue, ToolResult, WebFetchResultView } from 
 import type {} from '@neo/system-prompt'
 import { DocumentCache, documentFromFetch } from './document.ts'
 import type { DocumentLimits, WebDocument, WebDocumentKind, WebFetchFormat } from './document.ts'
+import { secondReading } from './fallback.ts'
+import type { SecondReadingHost } from './fallback.ts'
 
 /**
  * Characters returned when the model names no `max_chars`. With {@link DEFAULT_PART_BYTES} it
@@ -330,7 +334,8 @@ export function presentFetchResult(args: { url: string }, result: ToolResult): W
  * @param ctx - context whose `tools` and `systemPrompt` registries receive the
  *   registrations; both are effect-scoped and unregister on plugin dispose.
  * @param timeoutMs - the cooperative tool-call budget (ms) attached as the tool's
- *   `ToolDefinition.timeoutMs` for `@neo/tool-call-timeout-policy` to enforce.
+ *   `ToolDefinition.timeoutMs` for `@neo/tool-call-timeout-policy` to enforce. A second reading
+ *   through the fallback provider is given what the first reading left of it.
  * @param limits - the time budget and memory limit of the worker that extracts HTML and PDF text,
  *   and the PDF page limit.
  */
@@ -345,6 +350,14 @@ export function applyWebFetchTool(ctx: Context, timeoutMs: number, limits: Docum
   const documents = new DocumentCache()
   const reportFailure = (failure: unknown): void => {
     ctx.logger.warn(`web_fetch: an extraction worker ended without a reply: ${String(failure)}`)
+  }
+  const fallbackHost: SecondReadingHost = {
+    fetchFallback: (request, signal) => ctx.web.fetchFallback(request, signal),
+    limits,
+    reportExtractionFailure: reportFailure,
+    reportFailure: (failure) => {
+      ctx.logger.warn(`web_fetch: the fallback fetch provider gave no page, the first reading is returned: ${String(failure)}`)
+    },
   }
 
   ctx.tools.register(defineTool({
@@ -390,8 +403,13 @@ export function applyWebFetchTool(ctx: Context, timeoutMs: number, limits: Docum
       // A first part is always read fresh; a later part comes from the same snapshot when it is still remembered.
       let document = input.start > 0 ? documents.get(reader, input.url, input.format) : undefined
       if (document === undefined) {
+        const startedAt = performance.now()
         const result = await ctx.web.fetch({ url: input.url }, exec.signal)
-        document = await documentFromFetch(result, input.format, limits, exec.signal, reportFailure)
+        const firstDocument = await documentFromFetch(result, input.format, limits, exec.signal, reportFailure)
+        const remainingMs = timeoutMs - (performance.now() - startedAt)
+        const first = { result, document: firstDocument, format: input.format, remainingMs }
+        // Whichever reading is kept is the one remembered, so a later part never asks either provider again.
+        document = await secondReading(first, exec.signal, fallbackHost) ?? firstDocument
         documents.set(reader, input.url, input.format, document)
       }
       return partOfDocument(document, input.start, input.maxChars)

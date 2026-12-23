@@ -11,14 +11,8 @@ import { Defuddle } from 'defuddle/node'
 import { parseHTML } from 'linkedom'
 import { exceedsConversionDepth, pageToMarkdown } from './html-markdown.ts'
 import { metadataField } from './bounds.ts'
+import { MIN_READABLE_WORDS } from './readable.ts'
 import type { ExtractionReply, PageMetadata } from './protocol.ts'
-
-/**
- * Below this many words the main-content extraction is treated as having found next to nothing,
- * and the whole-page conversion is tried against it. An error page, a login wall or a page built
- * by JavaScript extracts to a handful of words; the shortest real article is well above this.
- */
-const MIN_ARTICLE_WORDS = 40
 
 /**
  * The fetch handed to Defuddle. Extraction reads the bytes already fetched and nothing else; with
@@ -77,7 +71,7 @@ async function mainContent(html: string, url: string): Promise<MainContent | und
 
 /**
  * Extract a page's main content as markdown, never doing worse than the whole-page conversion:
- * when Defuddle throws or finds fewer than {@link MIN_ARTICLE_WORDS} words, the whole page is
+ * when Defuddle throws or finds fewer than {@link MIN_READABLE_WORDS} words, the whole page is
  * converted and the longer of the two texts wins.
  *
  * @param html - the decoded HTML body.
@@ -88,7 +82,7 @@ async function mainContent(html: string, url: string): Promise<MainContent | und
 export async function extractArticle(html: string, url: string): Promise<ExtractionReply> {
   if (exceedsConversionDepth(html)) return {}
   const article = await mainContent(html, url)
-  if (article !== undefined && article.words >= MIN_ARTICLE_WORDS) {
+  if (article !== undefined && article.words >= MIN_READABLE_WORDS) {
     return { ...article.metadata, wordCount: article.words, markdown: article.markdown }
   }
   const page = pageToMarkdown(html)

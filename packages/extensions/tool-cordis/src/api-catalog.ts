@@ -2105,6 +2105,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'request', description: 'the URL plus retrieval options.' }, { name: 'signal', description: 'optional cancellation signal forwarded to the provider.' }],
         returns: 'the retrieval outcome; non-2xx responses resolve descriptively.',
       },
+      {
+        signature: 'async fetchFallback(request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult | undefined>',
+        description: 'Retrieve one URL through the fallback fetch provider: a second way to read the same resource, which a consumer asks for after WebRuntime.fetch returned a result it could not use (a page whose text is built by a script, a response that refuses a plain client). The seam does not decide when that is; the consumer does. Unlike `fetch()` there is no auto-selection: only the provider `fetchFallbackProvider` names is run.',
+        parameters: [{ name: 'request', description: 'the URL to retrieve.' }, { name: 'signal', description: 'optional cancellation signal forwarded to the provider.' }],
+        returns: 'the fallback provider\'s outcome, or `undefined` when the deployment names no fallback provider. Throws {@link WebError} `WEB_PROVIDER_CONFIGURED_MISSING` or `WEB_PROVIDER_CONFIGURED_UNAVAILABLE` when the named provider cannot run, and whatever the provider throws.',
+      },
     ],
   },
   {

@@ -22,7 +22,8 @@ import { lookup } from 'node:dns/promises'
 import { lookup as lookupCb } from 'node:dns'
 import type { LookupAddress, LookupOptions } from 'node:dns'
 import { Agent } from 'undici'
-import { classifyContentType, decoderForCharset, isBlockedAddress, parseCharset, staysOnSameHost, validateFetchUrl } from './policy.ts'
+import { isBlockedAddress } from './address.ts'
+import { classifyContentType, decoderForCharset, parseCharset, staysOnSameHost, validateFetchUrl } from './policy.ts'
 import { describeNetworkFailure } from './network-failure.ts'
 
 /** Resolved provider limits (the plugin's schemastery Config supplies defaults). */
@@ -83,14 +84,15 @@ export class HttpFetchProvider implements WebFetchProvider {
 
   /**
    * Follow same-host redirects up to the hop cap, then read the final response. Every hop is
-   * validated as a request URL and passes the private-address pre-flight before it is requested.
+   * validated as a request URL and passes the private-address pre-flight ({@link assertPublicHost})
+   * before it is requested, unless `allowPrivateAddresses` opts out.
    */
   private async followAndRead(initialUrl: string, signal: AbortSignal): Promise<WebFetchResult> {
     let currentUrl = validateFetchUrl(initialUrl, this.limits.maxUrlLength)
     let redirectsFollowed = 0
 
     for (;;) {
-      await this.assertHostAllowed(currentUrl, signal)
+      if (!this.limits.allowPrivateAddresses) await assertPublicHost(currentUrl, signal)
       const response = await this.requestOnce(currentUrl, signal)
 
       if (isRedirectStatus(response.status)) {
@@ -130,42 +132,6 @@ export class HttpFetchProvider implements WebFetchProvider {
       }
 
       return await this.readBody(response, currentUrl, signal)
-    }
-  }
-
-  /**
-   * Pre-flight refusal of a target that points at an internal/reserved address:
-   * a literal-IP host is classified directly (no DNS), and a hostname is resolved
-   * and every answer classified, so the common case fails fast with a clear
-   * WEB_BLOCKED_URL before any connection. This is not the race-free layer — the
-   * pinned dispatcher (guardedLookup) validates the exact connect-time address and
-   * closes the rebinding window — but it gives an early, precise error and covers
-   * literal IPs, which the connector's lookup never sees. Opted out by
-   * `allowPrivateAddresses`.
-   */
-  private async assertHostAllowed(url: URL, signal: AbortSignal): Promise<void> {
-    if (this.limits.allowPrivateAddresses) return
-    // URL hostnames keep IPv6 in brackets; strip them for classification/lookup.
-    const host = url.hostname.startsWith('[') && url.hostname.endsWith(']') ? url.hostname.slice(1, -1) : url.hostname
-    if (net.isIP(host) !== 0) {
-      if (isBlockedAddress(host)) {
-        throw new WebError(`refusing to fetch a private or reserved address: ${host}`, 'WEB_BLOCKED_URL')
-      }
-      return
-    }
-    signal.throwIfAborted()
-    let addresses: { address: string }[]
-    try {
-      addresses = await lookup(host, { all: true })
-    } catch (error: unknown) {
-      /* v8 ignore next -- a lookup rejection racing an already-aborted signal; the resolve-failure path is tested. */
-      if (signal.aborted) throw translateAbortOrNetwork(error, signal, url)
-      throw new WebError(`web fetch failed: ${describeNetworkFailure(error, url)}`, 'WEB_PROVIDER_ERROR', { cause: error })
-    }
-    for (const { address } of addresses) {
-      if (isBlockedAddress(address)) {
-        throw new WebError(`host "${host}" resolves to a private or reserved address (${address})`, 'WEB_BLOCKED_URL')
-      }
     }
   }
 
@@ -295,6 +261,45 @@ export class HttpFetchProvider implements WebFetchProvider {
       offset += chunk.byteLength
     }
     return { bytes, truncatedByBytes }
+  }
+}
+
+/**
+ * Pre-flight refusal of a target that points at an internal or reserved address: a literal-IP
+ * host is classified directly (no DNS), and a host name is resolved and every answer classified,
+ * so the common case fails fast with a clear `WEB_BLOCKED_URL` before any connection. This is not
+ * the race-free check: a caller that then connects by name must pin the address it connects to
+ * ({@link guardedLookup} does for this provider; the egress proxy does for
+ * `@neo/web-fetch-browser`). It gives an early, precise error and covers literal IPs, which a
+ * connector's lookup never sees.
+ *
+ * @param url - the validated request URL of one hop.
+ * @param signal - the deadline or caller signal of the fetch the check belongs to.
+ * @throws WebError `WEB_BLOCKED_URL` for a private or reserved target; `WEB_PROVIDER_ERROR` when
+ *   the host does not resolve.
+ */
+export async function assertPublicHost(url: URL, signal: AbortSignal): Promise<void> {
+  // URL hostnames keep IPv6 in brackets; strip them for classification/lookup.
+  const host = url.hostname.startsWith('[') && url.hostname.endsWith(']') ? url.hostname.slice(1, -1) : url.hostname
+  if (net.isIP(host) !== 0) {
+    if (isBlockedAddress(host)) {
+      throw new WebError(`refusing to fetch a private or reserved address: ${host}`, 'WEB_BLOCKED_URL')
+    }
+    return
+  }
+  signal.throwIfAborted()
+  let addresses: { address: string }[]
+  try {
+    addresses = await lookup(host, { all: true })
+  } catch (error: unknown) {
+    /* v8 ignore next -- a lookup rejection racing an already-aborted signal; the resolve-failure path is tested. */
+    if (signal.aborted) throw translateAbortOrNetwork(error, signal, url)
+    throw new WebError(`web fetch failed: ${describeNetworkFailure(error, url)}`, 'WEB_PROVIDER_ERROR', { cause: error })
+  }
+  for (const { address } of addresses) {
+    if (isBlockedAddress(address)) {
+      throw new WebError(`host "${host}" resolves to a private or reserved address (${address})`, 'WEB_BLOCKED_URL')
+    }
   }
 }
 

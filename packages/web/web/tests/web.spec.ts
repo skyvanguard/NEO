@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@neo/cordis'
 import WebRuntime, {
   WebError,
@@ -203,6 +203,66 @@ describe('WebRuntime fetch capability', () => {
     await expect(web.fetch({ url: 'https://example.com' })).rejects.toThrow(
       expect.objectContaining({ code: 'WEB_PROVIDER_UNAVAILABLE' }),
     )
+  })
+})
+
+describe('WebRuntime fetch fallback', () => {
+  it('has no fallback unless the deployment names one, however many fetch providers are registered', async () => {
+    const { web } = await mountWeb({ fetchProvider: 'http' })
+    let asked = 0
+    web.registerFetchProvider(makeFetchProvider('http', available, fetchResult('http')))
+    web.registerFetchProvider({ id: 'browser', available: () => available, fetch: () => { asked += 1; return Promise.resolve(fetchResult('browser')) } })
+    expect(await web.fetchFallback({ url: 'https://example.com' })).toBeUndefined()
+    expect(asked).toBe(0)
+  })
+
+  it('runs the named fallback provider with the request and the signal, and leaves fetch() on the first provider', async () => {
+    const { web } = await mountWeb({ fetchProvider: 'http', fetchFallbackProvider: 'browser' })
+    const seen: { url: string; signal: AbortSignal | undefined }[] = []
+    web.registerFetchProvider(makeFetchProvider('http', available, fetchResult('http')))
+    web.registerFetchProvider({
+      id: 'browser',
+      available: () => available,
+      fetch: (request, signal) => { seen.push({ url: request.url, signal }); return Promise.resolve(fetchResult('browser')) },
+    })
+    const controller = new AbortController()
+    const fallback = await web.fetchFallback({ url: 'https://example.com/app' }, controller.signal)
+    expect(fallback?.body).toMatchObject({ content: 'browser' })
+    expect(seen).toEqual([{ url: 'https://example.com/app', signal: controller.signal }])
+    expect((await web.fetch({ url: 'https://example.com/app' })).body).toMatchObject({ content: 'http' })
+  })
+
+  it('fails with the configured-provider codes when the named fallback is not registered or not usable', async () => {
+    const { web } = await mountWeb({ fetchProvider: 'http', fetchFallbackProvider: 'browser' })
+    web.registerFetchProvider(makeFetchProvider('http', available, fetchResult('http')))
+    await expect(web.fetchFallback({ url: 'https://example.com' })).rejects.toThrow(
+      expect.objectContaining({ code: 'WEB_PROVIDER_CONFIGURED_MISSING' }),
+    )
+    web.registerFetchProvider(makeFetchProvider('browser', unavailable, fetchResult('browser')))
+    await expect(web.fetchFallback({ url: 'https://example.com' })).rejects.toThrow(
+      expect.objectContaining({ code: 'WEB_PROVIDER_CONFIGURED_UNAVAILABLE' }),
+    )
+  })
+
+  it('takes the fallback id from $NEO_WEB_FETCH_FALLBACK_PROVIDER when config names none', async () => {
+    vi.stubEnv('NEO_WEB_FETCH_FALLBACK_PROVIDER', 'browser')
+    try {
+      const { web } = await mountWeb({ fetchProvider: 'http' })
+      web.registerFetchProvider(makeFetchProvider('browser', available, fetchResult('browser')))
+      expect((await web.fetchFallback({ url: 'https://example.com' }))?.body).toMatchObject({ content: 'browser' })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('refuses at load a fallback without a named fetch provider, which fetch() could then select', () => {
+    expect(() => new WebRuntime(new Context(), { fetchFallbackProvider: 'browser' }))
+      .toThrow('fetchFallbackProvider ("browser") requires fetchProvider to be set')
+  })
+
+  it('refuses at load a fallback that is the fetch provider itself', () => {
+    expect(() => new WebRuntime(new Context(), { fetchProvider: 'http', fetchFallbackProvider: 'http' }))
+      .toThrow('fetchFallbackProvider must differ from fetchProvider ("http")')
   })
 })
 

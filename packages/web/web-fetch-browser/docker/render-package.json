@@ -1,0 +1,10 @@
+{
+  "name": "neo-browser-render",
+  "version": "1.66.1",
+  "private": true,
+  "description": "What the render image installs beside the service bundle: the browser driver, at the version whose browser build the base image carries",
+  "license": "MIT",
+  "dependencies": {
+    "playwright-core": "1.66.1"
+  }
+}
