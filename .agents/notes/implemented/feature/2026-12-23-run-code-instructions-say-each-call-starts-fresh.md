@@ -23,7 +23,7 @@ The sentence is the same in both flavors because the contract is the seam's and 
 ## Alternatives considered
 
 - **Leaving it to the error.** A `ReferenceError` does tell the model what went wrong, after the fact and at the cost of a call. One sentence in a prefix that is already cached is cheaper than one failed program.
-- **Saying it in the failure message instead**, for a `ReferenceError` only. That would need a change in the code runtime, which this change does not touch, and it still spends the failed call.
+- **Saying it in the failure message alone**, for a `ReferenceError` only. The bridge does add a sentence to that failure ([fresh-scope note](../bug-fix/2026-12-22-run-code-undeclared-name-says-fresh-scope.md)), and it still spends the failed call: the two are kept together, the instructions to prevent the failure and the sentence to explain it.
 - **A persistent kernel**, so that the assumption becomes true. Rejected in the Code Mode note for reasons that still hold: state outside the session log.
 - **Saying it in the `run_code` tool description.** The description is read under `both` mode as well, where the SDK section is also present; the usage contract lives in one place, the SDK instructions.
 
@@ -31,5 +31,5 @@ The sentence is the same in both flavors because the contract is the seam's and 
 
 - The request prefix under `code` and `both` grows by 190 characters, once, in a section that is byte-stable for an unchanged tool set. Deployments in `native` mode are unaffected.
 - The instructions now promise the seam's contract to the model. A backend that kept state between runs would make the sentence false and would have to change it.
-- No measurement of how often models relied on state across calls was taken for this change, and none of its effect: the bullet states a fact about the runtime, and whether it lowers the rate of failed programs is to be read from the weekly reports.
+- How often a model relied on state across calls was measured for the failure sentence: in the logged deployment, 68 of 134 `ReferenceError: <identifier> is not defined` failures read a name declared in one of the eight programs before, out of 46,956 calls. The effect of the bullet was not measured: whether it lowers that count is to be read from the weekly reports.
 - The `acp-agent` and `headless-agent` snapshot fixtures were edited by hand. The snapshot lane is not part of CI and was not re-recorded.

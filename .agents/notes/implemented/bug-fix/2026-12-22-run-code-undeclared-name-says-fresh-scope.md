@@ -48,7 +48,7 @@ Captured output:
 
 - Each matching failure grows by 199 characters. In the logged deployment that is 134 of 46,956 calls. The text is part of a tool result at the tail of the conversation, so no cached prefix changes.
 - For 68 of the 134 logged failures the sentence names the cause. For the other 66 it is true and beside the point: 57 need the name declared, which its second half says; 8 need something the runtime does not provide, and the sentence does not say what to use instead; 1 has its declaration in the same program. The same holds for a name read inside code the program created: `new Function('return r')()` sees no local of the program, fails with the same line and draws the sentence, although `r` is declared one line above.
-- The model still learns that state is fresh only after one program has failed on it. Whether the description or the SDK instructions should say so is open.
+- With this change alone the model learned that state is fresh only after one program had failed on it. The SDK instructions say it up front since the day after ([instructions note](../feature/2026-12-23-run-code-instructions-say-each-call-starts-fresh.md)); the sentence stays for the program that reads an undeclared name anyway.
 - No trial against the deployment's model was run. Whether fewer programs repeat the mistake is to be read from the logs after deployment.
 - The match depends on V8's first line reaching the bridge unchanged. A runtime of another language words the failure differently (Python's `NameError: name 'r' is not defined`) and gets no sentence.
 - The behavior is pinned by package tests over the real runtime. No snapshot of an assembled application exercises a failed program.
