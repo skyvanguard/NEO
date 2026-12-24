@@ -6,11 +6,11 @@ English | [中文](2026-07-30-versioned-gui-welcome-onboarding.zh.md)
 
 ## Problem
 
-The GUI's credential onboarding begins with a provider-specific readiness check, but the internal-test notice applies to every user and must precede provider setup even when a credential is already configured. Treating both as independent overlays permits simultaneous dialogs, while a process-local dismissal cannot distinguish a completed notice from a window closed before acknowledgement or intentionally present revised copy once.
+When this was decided, the GUI's credential onboarding began with a provider-specific readiness check, but the internal-test notice applied to every user and had to precede provider setup even when a credential was already configured. Treating both as independent overlays permits simultaneous dialogs, while a process-local dismissal cannot distinguish a completed notice from a window closed before acknowledgement or intentionally present revised copy once.
 
 ## Decision
 
-**The Settings shell coordinates ordered steps.** `settings.onboarding` remains a root-scoped list, but `ui-settings` projects its entry ids and order into one coordinator and mounts only the first incomplete step. The active registrant receives `complete()` and `openSection(id)`; no later step mounts until ownership transfers. `ui-settings-models` now registers the restored welcome notice at order `-100`, the only step today: the conditional credential step that followed it at order `0` was removed with the built-in models UI. The current presentation is owned by the [shared-modal onboarding decision](2026-08-13-shared-modal-product-onboarding.md).
+**The Settings shell coordinates ordered steps.** `settings.onboarding` remains a root-scoped list, but `ui-settings` projects its entry ids and order into one coordinator and mounts only the first incomplete step. The active registrant receives `complete()` and `openSection(id)`; no later step mounts until ownership transfers. `ui-settings-models` now registers the restored welcome notice at order `-100`, the only step today: the conditional credential step that followed it at order `0` was removed with the setup UI of the first-party provider adapter (since removed), as the [adapter removal](../simplification/2026-10-13-remove-first-party-provider-adapter.md) records. The current presentation is owned by the [shared-modal onboarding decision](2026-08-13-shared-modal-product-onboarding.md).
 
 **The product welcome step is versioned and feature-owned.** The notice was historically removed by the [first-run beta notice removal](../simplification/2026-08-13-remove-first-run-beta-notice.md) and is now restored in `ui-settings-models` with new testing-stage copy. `ui-settings-general` still seats no onboarding step; the plugin that owns the current step also owns the copy, store, and shared modal.
 
@@ -30,4 +30,4 @@ The GUI's credential onboarding begins with a provider-specific readiness check,
 
 ## Consequences
 
-A fresh profile sees the current testing-stage notice; the conditional key dialog that followed it when no provider was usable was removed with the built-in models UI, and so was the Chromium scenario that verified both dialogs and the key write. Focused store and React tests pin exact-version acknowledgement, coordinator ordering, conditional transfer, shared modal behavior, and HMR cleanup.
+A fresh profile sees the current testing-stage notice; the conditional key dialog that followed it when no provider was usable was removed with the first-party provider adapter's setup UI, and so was the Chromium scenario that verified both dialogs and the key write. Focused store and React tests pin exact-version acknowledgement, coordinator ordering, conditional transfer, shared modal behavior, and HMR cleanup.
