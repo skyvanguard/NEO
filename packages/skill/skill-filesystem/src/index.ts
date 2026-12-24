@@ -243,14 +243,14 @@ export class FileSystemSkillProvider implements SkillProvider {
     if (this.includeDefaultRoots && cwd !== undefined) {
       const projectRoot = await findProjectRoot(resolve(cwd), optionalFileSystem(this.ctx))
       roots.push(
-        { path: join(projectRoot, '.neo/skills'), source: 'project-dsh', rank: PROJECT_NEO_RANK, projectRoot },
+        { path: join(projectRoot, '.neo/skills'), source: 'project-neo', rank: PROJECT_NEO_RANK, projectRoot },
         { path: join(projectRoot, '.agents/skills'), source: 'project-agents', rank: PROJECT_AGENTS_RANK, projectRoot },
       )
     }
     roots.push(...this.customSkillDirs.map(path => ({ path, source: 'custom' as const, rank: CUSTOM_RANK })))
     if (this.includeDefaultRoots) {
       roots.push(
-        { path: join(this.neoHome, 'skills'), source: 'user-dsh', rank: USER_NEO_RANK, skipSystem: true },
+        { path: join(this.neoHome, 'skills'), source: 'user-neo', rank: USER_NEO_RANK, skipSystem: true },
         { path: join(this.agentsHome, 'skills'), source: 'user-agents', rank: USER_AGENTS_RANK },
       )
     }
