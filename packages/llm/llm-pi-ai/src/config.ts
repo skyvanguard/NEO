@@ -11,7 +11,7 @@
  * once, while the configuration key that made a route unserviceable can still be
  * named in the failure.
  *
- * @module dsh-llm-pi-ai/config
+ * @module @neo/llm-pi-ai/config
  */
 
 import type { CacheRetention, ModelThinkingLevel, Provider, ThinkingBudgets, Transport } from '@earendil-works/pi-ai'
