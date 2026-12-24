@@ -105,15 +105,30 @@ interface WebPluginRecord {
   clientPath: string
 }
 
+/** The manifest keys that may hold the `client` declaration, the current spelling first. */
+const MANIFEST_SECTION_KEYS = ['neo', 'dsh'] as const
+
 /**
- * The manifest section holding the `client` declaration: `neo`, or the
- * pre-rename `dsh` section a package published before the NEO rename still
- * carries. `neo` wins when both are present.
+ * The package's `client` declaration and the manifest section it was read
+ * from: `neo.client`, else the `dsh.client` a package published before the NEO
+ * rename still carries. The role resolves on its own, `neo.client ?? dsh.client`
+ * — the rule the profile launcher applies to its own roles (`neoManifestSection`
+ * in `@neo/app-boot`) — so a `neo` section that is null, empty or declares
+ * only other roles does not hide a declaration `dsh` still carries. A null
+ * declaration with nothing behind it is returned as written, so it is still
+ * reported as malformed.
  */
-function clientSection(pkg: Record<string, unknown>): { key: 'neo' | 'dsh'; client: unknown } {
-  const key = pkg.neo !== undefined ? 'neo' : 'dsh'
-  const section = pkg[key]
-  return { key, client: section !== null && typeof section === 'object' ? (section as Record<string, unknown>).client : undefined }
+function clientDeclaration(pkg: Record<string, unknown>): { key: 'neo' | 'dsh'; client: unknown } {
+  let nullAt: 'neo' | 'dsh' | undefined
+  for (const key of MANIFEST_SECTION_KEYS) {
+    const section = pkg[key]
+    if (section === null || typeof section !== 'object') continue
+    const client = (section as Record<string, unknown>).client
+    if (client === undefined) continue
+    if (client !== null) return { key, client }
+    nullAt ??= key
+  }
+  return nullAt === undefined ? { key: 'neo', client: undefined } : { key: nullAt, client: null }
 }
 
 /** Narrow an unknown parsed JSON value to the `neo.client` declaration, throwing on malformed fields. */
@@ -353,7 +368,7 @@ export class ClientModuleRegistry extends Service {
       return null
     }
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as Record<string, unknown>
-    const { key, client } = clientSection(pkg)
+    const { key, client } = clientDeclaration(pkg)
     const decl = parseNeoClient(pkgName, key, client)
     if (decl === undefined || decl.platform !== 'web') {
       this.pkgMeta.set(pkgName, null)

@@ -132,6 +132,38 @@ describe('client bundle activation', () => {
       .toEqual([legacyName, shadowedName])
   })
 
+  it('reads dsh.client when the neo section is null, empty or declares only other roles', () => {
+    const client = { platform: 'web' }
+    const names = Object.entries({
+      'null-section': { neo: null, dsh: { client } },
+      'empty-section': { neo: {}, dsh: { client } },
+      'other-role': { neo: { bundle: { patch: './cordis.patch.yml' } }, dsh: { client } },
+      'null-role': { neo: { client: null }, dsh: { client } },
+    }).map(([shape, metadata]) => {
+      const packageName = `@fixture/mixed-${shape}`
+      const clientPath = writePackage(packageName, metadata)
+      mkdirSync(dirname(clientPath), { recursive: true })
+      writeFileSync(clientPath, 'module.exports = {}\n')
+      return packageName
+    })
+    expect(construct(names).graph().entries.map(entry => entry.id)).toEqual(names)
+  })
+
+  it('leaves a package out of the roster when neither section declares a client', () => {
+    const packageName = '@fixture/no-client'
+    writePackage(packageName, {
+      neo: { bundle: { patch: './cordis.patch.yml' } },
+      dsh: { profile: { bundles: [] } },
+    })
+    expect(construct([packageName]).graph().entries).toEqual([])
+  })
+
+  it('still reports a null client declaration with nothing behind it', () => {
+    const packageName = '@fixture/null-client'
+    writePackage(packageName, { neo: { client: null }, dsh: {} })
+    expect(() => construct([packageName])).toThrow(`${packageName} has a non-object neo.client declaration`)
+  })
+
   it('names the section a malformed client declaration came from', () => {
     const legacyName = '@fixture/legacy-malformed'
     writePackage(legacyName, { dsh: { client: { platform: 7 } } })
