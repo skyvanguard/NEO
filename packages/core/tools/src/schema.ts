@@ -144,7 +144,7 @@ type InferObject<S extends { additionalProperties: boolean }, Depth extends unkn
 type InferScalar<S, Fallback> =
   S extends { const: infer C } ? C :
     S extends { enum: readonly (infer E)[] } ? E :
-      Fallback
+    Fallback
 
 /** Add one schema-container level to bounded compile-time inference. */
 type NextInferenceDepth<Depth extends unknown[]> = [unknown, ...Depth]
@@ -153,17 +153,17 @@ type NextInferenceDepth<Depth extends unknown[]> = [unknown, ...Depth]
 type InferValueAt<S, Depth extends unknown[]> =
   Depth['length'] extends 16 ? JsonValue :
     S extends { type: 'string' } ? InferScalar<S, string> :
-      S extends { type: 'number' | 'integer' } ? InferScalar<S, number> :
-        S extends { type: 'boolean' } ? InferScalar<S, boolean> :
-          S extends { type: 'null' } ? null :
-            S extends { type: 'array' }
-              ? S extends { items: infer I } ? InferValueAt<I, NextInferenceDepth<Depth>>[] : JsonValue[]
-              : S extends { type: 'object'; additionalProperties: boolean }
-                ? InferObject<S, NextInferenceDepth<Depth>>
-                : S extends { type: 'json' } ? JsonValue :
-                  S extends { oneOf: readonly unknown[] }
-                    ? InferValueAt<S['oneOf'][number], NextInferenceDepth<Depth>>
-                    : never
+    S extends { type: 'number' | 'integer' } ? InferScalar<S, number> :
+    S extends { type: 'boolean' } ? InferScalar<S, boolean> :
+    S extends { type: 'null' } ? null :
+    S extends { type: 'array' }
+      ? S extends { items: infer I } ? InferValueAt<I, NextInferenceDepth<Depth>>[] : JsonValue[]
+      : S extends { type: 'object'; additionalProperties: boolean }
+        ? InferObject<S, NextInferenceDepth<Depth>>
+        : S extends { type: 'json' } ? JsonValue :
+        S extends { oneOf: readonly unknown[] }
+          ? InferValueAt<S['oneOf'][number], NextInferenceDepth<Depth>>
+          : never
 
 /**
  * Infer the TypeScript value accepted by an author-facing value schema. Exact

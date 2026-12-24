@@ -58,7 +58,7 @@ export interface AgentPresetsApi {
    * neither exposes a Host path.
    */
   list(request: RpcRequest<{}>):
-  Promise<RpcResponse<{ presets: readonly AgentPresetEntry[]; authorable: boolean; hasDocument: boolean }>>
+    Promise<RpcResponse<{ presets: readonly AgentPresetEntry[]; authorable: boolean; hasDocument: boolean }>>
 
   /**
    * Recompose one session's agent from a different preset.
@@ -69,7 +69,7 @@ export interface AgentPresetsApi {
    * make; the attempt answers `agent-preset-locked`.
    */
   select(request: RpcRequest<{ sessionId: SessionId; agentPreset: string }>):
-  Promise<RpcResponse<{ agentPreset: string }>>
+    Promise<RpcResponse<{ agentPreset: string }>>
 
   /**
    * Read one preset's composition text, for the read-only viewer.
@@ -78,13 +78,13 @@ export interface AgentPresetsApi {
    * one is reconnaissance.
    */
   read(request: RpcRequest<{ agentPreset: string }>):
-  Promise<RpcResponse<{
-    agentPreset: string
-    trust: 'system' | 'user'
-    content: string
-    name?: string
-    description?: string
-  }>>
+    Promise<RpcResponse<{
+      agentPreset: string
+      trust: 'system' | 'user'
+      content: string
+      name?: string
+      description?: string
+    }>>
 
   /**
    * Create a locally authored preset by copying an existing one whole.
@@ -97,7 +97,7 @@ export interface AgentPresetsApi {
    * here or the id fallback is what distinguishes the rows.
    */
   copy(request: RpcRequest<{ from: string; agentPreset: string; name?: string }>):
-  Promise<RpcResponse<{ agentPreset: string }>>
+    Promise<RpcResponse<{ agentPreset: string }>>
 
   /**
    * Hand one locally authored preset's DIRECTORY to the platform opener, for
@@ -109,7 +109,7 @@ export interface AgentPresetsApi {
    * presets are refused: their install is not the user's to manage.
    */
   openDocument(request: RpcRequest<{ agentPreset: string }>, signal: AbortSignal):
-  Promise<RpcResponse<{ opened: true } | { opened: false; path: string }>>
+    Promise<RpcResponse<{ opened: true } | { opened: false; path: string }>>
 
   /** Delete a locally authored preset. Shipped presets are refused. */
   remove(request: RpcRequest<{ agentPreset: string }>): Promise<RpcResponse<{}>>

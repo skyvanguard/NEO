@@ -54,7 +54,7 @@ export interface WorkspaceApi {
    * the registry's basename title default names the new workspace.
    */
   create(request: RpcRequest<{ path: string }>):
-  Promise<RpcResponse<{ workspace: WorkspaceView; created: boolean }>>
+    Promise<RpcResponse<{ workspace: WorkspaceView; created: boolean }>>
 
   /**
    * Renames a workspace. `title` is trimmed and must be non-empty
@@ -63,7 +63,7 @@ export interface WorkspaceApi {
    * Renaming to the current title is a no-op success (no durable write).
    */
   rename(request: RpcRequest<{ workspaceId: WorkspaceId; title: string }>):
-  Promise<RpcResponse<{ workspace: WorkspaceView }>>
+    Promise<RpcResponse<{ workspace: WorkspaceView }>>
 
   /**
    * Removes one Workspace registration. The directory, every user file, and
@@ -71,7 +71,7 @@ export interface WorkspaceApi {
    * ungrouped. An unknown id fails with `workspace-not-found`.
    */
   delete(request: RpcRequest<{ workspaceId: WorkspaceId }>):
-  Promise<RpcResponse<{ deleted: true }>>
+    Promise<RpcResponse<{ deleted: true }>>
 
   /**
    * Moves one Workspace within the registry display order,
@@ -105,5 +105,5 @@ export interface WorkspaceApi {
    * updated set (same snapshot the changed frame carries).
    */
   archiveSession(request: RpcRequest<{ sessionId: SessionId }>):
-  Promise<RpcResponse<{ archivedSessionIds: SessionId[] }>>
+    Promise<RpcResponse<{ archivedSessionIds: SessionId[] }>>
 }

@@ -20,7 +20,7 @@ import type { ClientRequest, ClientResponse, RpcError, RpcId, RpcReceipt, Server
  */
 export type Wire<T> = T extends readonly (infer E)[] ? Wire<E>[]
   : T extends object ? { [K in keyof T]: Wire<T[K]> | undefined }
-    : T
+  : T
 
 /**
  * RpcId: one brand cast after schema validation (the only cast point in this

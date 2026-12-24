@@ -105,7 +105,7 @@ interface ContextPressureState {
  * a legal log never reports usage for an earlier step again.
  */
 export const tokenUsageProjectionDefinition:
-ProjectionDefinition<'tokenUsage', TokenUsageState> = {
+  ProjectionDefinition<'tokenUsage', TokenUsageState> = {
   key: 'tokenUsage',
   schema: projectionSchema,
   init: () => ({ totals: zeroBuckets(), last: null }),
@@ -161,7 +161,7 @@ ProjectionDefinition<'tokenUsage', TokenUsageState> = {
  * against the surface its own request saw.
  */
 export const contextPressureProjectionDefinition:
-ProjectionDefinition<'contextPressure', ContextPressureState> = {
+  ProjectionDefinition<'contextPressure', ContextPressureState> = {
   key: 'contextPressure',
   schema: pressureSchema,
   init: () => ({ surfaceTokens: 0 }),
