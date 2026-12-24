@@ -344,7 +344,7 @@ describe('count entries', () => {
   })
 })
 
-describe('the temporary exemption of the active Agent Notes', () => {
+describe('a sealed archive inside the checked notes tree', () => {
   const files = {
     '.agents/notes/README.md': 'the pre-rename `dsh.client` section\n',
     '.agents/notes/archived/feature/2026-01-01-dsh-history.md': 'dsh history\n',
@@ -353,14 +353,14 @@ describe('the temporary exemption of the active Agent Notes', () => {
     'src/a.ts': 'clean\n',
   }
   const archive = { path: '.agents/notes/archived/', reason: 'sealed archive' }
-  const temporary = { path: '.agents/notes/', reason: 'rename in progress' }
+  const wholeTree = { path: '.agents/notes/', reason: 'every note' }
   const remaining = [
     { file: '.agents/notes/README.md', count: 1, reason: 'documents the compatibility read' },
     { file: '.agents/notes/implemented/feature/2026-01-02-dsh-current.md', count: 3, reason: 'records the compatibility read' },
   ]
 
-  it('passes while the block exempts the whole notes tree', () => {
-    expect(inspectRetiredNames(repository(files), { paths: [archive, temporary], counts: [] })).toEqual({
+  it('checks no note while a wider path entry exempts the whole tree', () => {
+    expect(inspectRetiredNames(repository(files), { paths: [archive, wholeTree], counts: [] })).toEqual({
       checkedFiles: 1,
       exemptFiles: 4,
       allowedOccurrences: 0,
@@ -368,7 +368,7 @@ describe('the temporary exemption of the active Agent Notes', () => {
     })
   })
 
-  it('holds the active notes to the rules once the block is deleted, and keeps the archive exempt', () => {
+  it('holds the active notes to the rules and keeps the archive exempt', () => {
     expect(failuresOf(files, { paths: [archive], counts: [] })).toEqual([
       '.agents/notes/README.md:1: "dsh" in "the pre-rename `dsh.client` section"',
       '.agents/notes/implemented/feature/2026-01-02-dsh-current.md: "dsh" in the path',
@@ -377,7 +377,7 @@ describe('the temporary exemption of the active Agent Notes', () => {
     ])
   })
 
-  it('accepts per-file counts for what remains after the block is deleted', () => {
+  it('accepts per-file counts for the active notes that keep an occurrence', () => {
     expect(inspectRetiredNames(repository(files), { paths: [archive], counts: remaining })).toEqual({
       checkedFiles: 4,
       exemptFiles: 1,
@@ -386,8 +386,8 @@ describe('the temporary exemption of the active Agent Notes', () => {
     })
   })
 
-  it('rejects a per-file count that the block still shadows', () => {
-    expect(failuresOf(files, { paths: [archive, temporary], counts: remaining })).toEqual(
+  it('rejects a per-file count that a wider path entry shadows', () => {
+    expect(failuresOf(files, { paths: [archive, wholeTree], counts: remaining })).toEqual(
       remaining.map(({ file }) =>
         `${ALLOWLIST_FILE}: count entry ${JSON.stringify(file)} is never checked: path entry ".agents/notes/" already exempts the file; delete one of the two.`),
     )
