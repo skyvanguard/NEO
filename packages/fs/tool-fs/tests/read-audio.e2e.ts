@@ -64,8 +64,8 @@ function ffmpegPiped(...args: string[]): Buffer {
 
 beforeAll(async () => {
   if (!CAN_LISTEN) return
-  dir = await mkdtemp(join(tmpdir(), 'dsh-read-audio-e2e-'))
-  scratchDir = await mkdtemp(join(tmpdir(), 'dsh-read-audio-e2e-scratch-'))
+  dir = await mkdtemp(join(tmpdir(), 'neo-read-audio-e2e-'))
+  scratchDir = await mkdtemp(join(tmpdir(), 'neo-read-audio-e2e-scratch-'))
   // The harness makes its scratch files in the temporary directory: here, where the tests can count them.
   formerTmpdir = process.env.TMPDIR
   process.env.TMPDIR = scratchDir

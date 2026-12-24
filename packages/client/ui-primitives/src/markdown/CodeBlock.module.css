@@ -41,7 +41,7 @@
 
 .infostring {
   color: var(--neo-alias-label-primary);
-  font-family: var(--ds-font-family-code);
+  font-family: var(--neo-font-family-code);
   font-size: 12px;
   line-height: 18px;
   min-width: 0;

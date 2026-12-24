@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-The tool-independent shell environment plugin: owns the `ctx.shellEnv` registry of trusted, per-execution `NEO_*` variables that the model-facing shell tools (`dsh-tool-bash`, `dsh-tool-pwsh`) collect into every shell call's environment. Built-in shell facts (`NEO_HOME`, `NEO_SHELL=1`, `NEO_SESSION_ID`) are owned by the registry itself; other plugins register additional enumerable facts with effect-scoped disposal, and duplicate ownership or undeclared runtime keys fail loudly.
+The tool-independent shell environment plugin: owns the `ctx.shellEnv` registry of trusted, per-execution `NEO_*` variables that the model-facing shell tools (`@neo/tool-bash`, `@neo/tool-pwsh`) collect into every shell call's environment. Built-in shell facts (`NEO_HOME`, `NEO_SHELL=1`, `NEO_SESSION_ID`) are owned by the registry itself; other plugins register additional enumerable facts with effect-scoped disposal, and duplicate ownership or undeclared runtime keys fail loudly.
 
 The package root exports the Cordis plugin contract (`name`, `inject`, `Config`, `apply`) plus the `ShellEnvRegistry` service class and its contributor types; consumers use `ctx.shellEnv` after loading this plugin.
 
@@ -36,11 +36,11 @@ export function apply(ctx: Context): void {
 }
 ```
 
-The overlay is computed from the current `ToolExecution` and passed through the dedicated `ShellExecRequest.dshEnv` channel. The local executors remove all inherited `NEO_*` before merging that snapshot, so nested harnesses and concurrent parent/child agents cannot leak stale identities. `process.env` is never modified. The shell tools' descriptions teach the generic `$NEO_*` convention rather than naming persistence-specific variables or adding a permanent system-prompt section.
+The overlay is computed from the current `ToolExecution` and passed through the dedicated `ShellExecRequest.neoEnv` channel. The local executors remove all inherited `NEO_*` before merging that snapshot, so nested harnesses and concurrent parent/child agents cannot leak stale identities. `process.env` is never modified. The shell tools' descriptions teach the generic `$NEO_*` convention rather than naming persistence-specific variables or adding a permanent system-prompt section.
 
 ## Model Experience
 
-Indirectly, through the shell tools (`dsh-tool-bash`, `dsh-tool-pwsh`), which collect this registry's managed `NEO_*` snapshot into every shell-tool call.
+Indirectly, through the shell tools (`@neo/tool-bash`, `@neo/tool-pwsh`), which collect this registry's managed `NEO_*` snapshot into every shell-tool call.
 
 #### KV Cache effect
 

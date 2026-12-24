@@ -81,7 +81,7 @@
   padding: 16px;
   border-radius: 12px;
   background: var(--neo-alias-markdown-code-block);
-  font-family: var(--ds-font-family-code);
+  font-family: var(--neo-font-family-code);
   font-size: 13px;
   line-height: 22px;
   color: var(--neo-alias-label-primary);

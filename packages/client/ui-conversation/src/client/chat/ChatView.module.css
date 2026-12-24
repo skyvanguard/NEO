@@ -83,7 +83,7 @@
   border-radius: 50%;
   border: 2px solid color-mix(in srgb, var(--neo-static-brand-500) 22%, transparent);
   border-top-color: var(--neo-static-brand-500);
-  animation: dsh-turn-status-spin 0.7s linear infinite;
+  animation: neo-turn-status-spin 0.7s linear infinite;
 }
 
 .turnStatusClock {
@@ -95,7 +95,7 @@
   -webkit-text-fill-color: var(--neo-alias-label-caption);
 }
 
-@keyframes dsh-turn-status-spin {
+@keyframes neo-turn-status-spin {
   to {
     transform: rotate(360deg);
   }

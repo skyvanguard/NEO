@@ -17,7 +17,7 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-describe('dsh path helpers', () => {
+describe('neo path helpers', () => {
   it('owns the shared default NEO home directory name', () => {
     expect(NEO_HOME_DIR_NAME).toBe('.neo')
     expect(DEFAULT_NEO_HOME_DISPLAY).toBe('~/.neo')
@@ -33,10 +33,10 @@ describe('dsh path helpers', () => {
   })
 
   it('resolves explicit path before NEO_HOME and the default', () => {
-    const envHome = join(homedir(), 'env-dsh')
+    const envHome = join(homedir(), 'env-neo')
 
-    expect(resolveNeoHome('/tmp/explicit-dsh', { NEO_HOME: '~/env-dsh' })).toBe(resolve('/tmp/explicit-dsh'))
-    expect(resolveNeoHome(undefined, { NEO_HOME: '~/env-dsh' })).toBe(envHome)
+    expect(resolveNeoHome('/tmp/explicit-neo', { NEO_HOME: '~/env-neo' })).toBe(resolve('/tmp/explicit-neo'))
+    expect(resolveNeoHome(undefined, { NEO_HOME: '~/env-neo' })).toBe(envHome)
     expect(resolveNeoHome(undefined, {})).toBe(defaultNeoHome())
   })
 
@@ -46,9 +46,9 @@ describe('dsh path helpers', () => {
   })
 
   it('joins child segments onto the resolved NEO_HOME', () => {
-    vi.stubEnv('NEO_HOME', '~/env-dsh')
-    expect(neoHomePath()).toBe(join(homedir(), 'env-dsh'))
-    expect(neoHomePath('storages', 'cache')).toBe(join(homedir(), 'env-dsh', 'storages', 'cache'))
+    vi.stubEnv('NEO_HOME', '~/env-neo')
+    expect(neoHomePath()).toBe(join(homedir(), 'env-neo'))
+    expect(neoHomePath('storages', 'cache')).toBe(join(homedir(), 'env-neo', 'storages', 'cache'))
   })
 
   it('labels a resolved home by whether it is the default root', () => {
@@ -57,7 +57,7 @@ describe('dsh path helpers', () => {
   })
 
   it('canonicalizes a watcher ancestor while preserving a missing suffix', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'dsh-watch-path-'))
+    const root = await mkdtemp(join(tmpdir(), 'neo-watch-path-'))
     const target = join(root, 'target')
     const alias = join(root, 'alias')
     try {

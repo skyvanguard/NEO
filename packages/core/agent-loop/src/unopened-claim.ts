@@ -3,7 +3,7 @@
  * records at each claim, its return to the pending lists it left, and its
  * reconstruction from a log whose last turn the resume repair closed as
  * interrupted.
- * @module dsh-agent-loop/unopened-claim
+ * @module @neo/agent-loop/unopened-claim
  */
 
 import type { Inbox, InboxTarget } from '@neo/agent'

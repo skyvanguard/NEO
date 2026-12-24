@@ -21,7 +21,7 @@ import { PLATFORM_MODULES } from './web/src/platform.ts'
  * (which requires @tsdown/css). The suffix matters: tsdown's guard matches ids
  * ending in `.css`, so the virtual id must not.
  */
-const CSS_VIRTUAL_PREFIX = '\0dsh-css:'
+const CSS_VIRTUAL_PREFIX = '\0neo-css:'
 const CSS_VIRTUAL_SUFFIX = '.mjs'
 
 /**
@@ -212,7 +212,7 @@ function clientConfig(id: string, entry: string): UserConfig {
       // cross-plugin value import either inlines a duplicate runtime instance
       // or requires a specifier the frozen module table cannot answer.
       // Cross-plugin collaboration goes through cordis services instead.
-      name: 'dsh-client-bundle-purity',
+      name: 'neo-client-bundle-purity',
       resolveId(source: string) {
         if (!source.startsWith('@neo/')) return null
         if (CLIENT_EXTERNALS.includes(source)) return null // platform module: external wins
@@ -224,7 +224,7 @@ function clientConfig(id: string, entry: string): UserConfig {
         )
       },
     }, {
-      name: 'dsh-css-modules-inline',
+      name: 'neo-css-modules-inline',
       resolveId(source: string, importer: string | undefined) {
         if (!source.endsWith('.module.css')) return null
         const abs = importer !== undefined ? sourceAssetPath(source, importer) : source

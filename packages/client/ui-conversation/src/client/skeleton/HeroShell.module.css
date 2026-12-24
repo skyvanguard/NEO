@@ -54,7 +54,7 @@
   border-radius: 24px;
   background: var(--neo-alias-state-business-tertiary);
   color: var(--neo-alias-label-primary-bluish);
-  font-family: var(--ds-font-family-code);
+  font-family: var(--neo-font-family-code);
   font-size: 12px;
   line-height: 18px;
   font-weight: 500;
@@ -92,7 +92,7 @@
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .fishHitbox:hover .fish {
-    animation: hero-fish-swim var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+    animation: hero-fish-swim var(--neo-transition-duration-slow) var(--neo-ease-in-out);
   }
 }
 

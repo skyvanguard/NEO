@@ -4,7 +4,7 @@
  * the checks `validateJsonSchemaValue` runs on a number, a string's length,
  * and an array's size, and the description of a property's bounds that the
  * generated Code Mode SDK prints.
- * @module dsh-tools/json-schema-bounds
+ * @module @neo/tools/json-schema-bounds
  */
 
 /** Bounds on a number, in the order they are checked, described, and reported. */

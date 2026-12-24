@@ -9,7 +9,7 @@ import type { AttachmentIdType, FileAttachmentRef, ImageAttachmentLimits, ImageA
 import type { ContentBlock } from '@neo/llm/types'
 import type { SessionEvent, SessionId } from '@neo/session/types'
 // The pure-type outlet: api/ is browser-importable, and the package root's
-// cordis Context merge (via dsh-agent) must not enter client aggregates.
+// cordis Context merge (via @neo/agent) must not enter client aggregates.
 import type { SessionProjectionMap } from '@neo/session-projection/types'
 import type { RpcId, RpcRequest, RpcResponse } from './rpc.ts'
 import type { ToolEventView } from './events.ts'

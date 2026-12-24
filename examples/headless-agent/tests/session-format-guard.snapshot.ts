@@ -56,7 +56,7 @@ describe('session format guard through the assembled app', () => {
     let sessionPath = ''
     const result = await runLoaderSmoke({
       label: 'newer-format resume refusal',
-      tempDirPrefix: 'dsh-format-guard-version-',
+      tempDirPrefix: 'neo-format-guard-version-',
       binScript,
       libBinScript: binScript,
       configPath,
@@ -81,7 +81,7 @@ describe('session format guard through the assembled app', () => {
     let sessionPath = ''
     const result = await runLoaderSmoke({
       label: 'unknown-event resume refusal',
-      tempDirPrefix: 'dsh-format-guard-event-',
+      tempDirPrefix: 'neo-format-guard-event-',
       binScript,
       libBinScript: binScript,
       configPath,

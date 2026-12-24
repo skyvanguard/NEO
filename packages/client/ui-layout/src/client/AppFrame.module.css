@@ -6,8 +6,8 @@
   overflow: hidden;
   background: var(--neo-alias-bg-base);
   /* Collapse/expand animates the tracks on the deepsuite sider curve
-     (--ds-ease-in-out / --ds-transition-duration-slow, ui-theme base.css). */
-  transition: grid-template-columns var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+     (--neo-ease-in-out / --neo-transition-duration-slow, ui-theme base.css). */
+  transition: grid-template-columns var(--neo-transition-duration-slow) var(--neo-ease-in-out);
 }
 
 /* Dragging writes widths at pointer cadence; easing them would detach the
@@ -46,8 +46,8 @@
   z-index: 11;
   box-sizing: border-box;
   transition:
-    width var(--ds-transition-duration-slow) var(--ds-ease-in-out),
-    box-shadow var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+    width var(--neo-transition-duration-slow) var(--neo-ease-in-out),
+    box-shadow var(--neo-transition-duration-slow) var(--neo-ease-in-out);
 }
 
 .frame[data-sidebar-floating]:not([data-sidebar-collapsed]) .sidebarCol {
@@ -61,7 +61,7 @@
   inset: 0;
   z-index: 10;
   background: var(--neo-alias-bg-mask-1);
-  animation: scrimIn var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+  animation: scrimIn var(--neo-transition-duration-slow) var(--neo-ease-in-out);
 }
 
 @keyframes scrimIn {
@@ -115,7 +115,7 @@
   touch-action: none;
   /* Rides the same curve as the tracks so the pill stays on the moving
      border during collapse/expand; paused while dragging (frame rule). */
-  transition: left var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+  transition: left var(--neo-transition-duration-slow) var(--neo-ease-in-out);
 }
 
 .frame[data-dragging] .handle {
@@ -144,8 +144,8 @@
      column, the strip itself, or a drag. */
   opacity: 0;
   transition:
-    opacity var(--ds-transition-duration-slow) var(--ds-ease-in-out),
-    background var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+    opacity var(--neo-transition-duration-slow) var(--neo-ease-in-out),
+    background var(--neo-transition-duration-slow) var(--neo-ease-in-out);
 }
 
 .detailsCol:hover ~ .handle[data-side='details']::after,

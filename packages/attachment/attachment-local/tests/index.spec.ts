@@ -25,7 +25,7 @@ describe('local attachment service', () => {
   })
 
   it('saves and reads through the service boundary', async () => {
-    const neoHome = await mkdtemp(join(tmpdir(), 'dsh-attachment-service-'))
+    const neoHome = await mkdtemp(join(tmpdir(), 'neo-attachment-service-'))
     try {
       const service = new LocalAttachmentStore(new Context(), { neoHome })
       const data = Uint8Array.from(Buffer.from(
@@ -40,7 +40,7 @@ describe('local attachment service', () => {
   })
 
   it('validates without persisting: a rejected image leaves no storage root behind', async () => {
-    const neoHome = await mkdtemp(join(tmpdir(), 'dsh-attachment-validate-'))
+    const neoHome = await mkdtemp(join(tmpdir(), 'neo-attachment-validate-'))
     try {
       const service = new LocalAttachmentStore(new Context(), { neoHome })
       await expect(service.validateImage({ data: Uint8Array.of(1, 2, 3), mediaType: 'image/png' }))

@@ -52,7 +52,7 @@ for (const manifestPath of manifests) {
   // pnpm dependency links. Junctioning node_modules elsewhere breaks pnpm's
   // relative workspace links on Windows. Copy the manifest-declared lib view
   // so a companion that imports an undeclared runtime chunk fails here.
-  const stagedPackageDir = mkdtempSync(resolve(packageDir, '.dsh-built-invariant-'))
+  const stagedPackageDir = mkdtempSync(resolve(packageDir, '.neo-built-invariant-'))
   try {
     copyFileSync(resolve(packageDir, 'package.json'), resolve(stagedPackageDir, 'package.json'))
     copyDeclaredLibFiles(packageDir, stagedPackageDir, manifest.files)
@@ -93,7 +93,7 @@ for (const manifestPath of manifests) {
     return typeof entry === 'object' && typeof entry.default === 'string'
   })
   if (artifactSubpaths.length === 0) continue
-  const stagedPackageDir = mkdtempSync(resolve(packageDir, '.dsh-built-artifact-'))
+  const stagedPackageDir = mkdtempSync(resolve(packageDir, '.neo-built-artifact-'))
   try {
     copyFileSync(resolve(packageDir, 'package.json'), resolve(stagedPackageDir, 'package.json'))
     copyDeclaredLibFiles(packageDir, stagedPackageDir, manifest.files)

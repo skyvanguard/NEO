@@ -4,7 +4,7 @@
  *
  * The rules sit on `body`, not `html`: design-platform.css declares the
  * --neo-alias-* tokens on `body` (and the dark overrides on
- * `body[data-ds-dark-theme]`), and custom properties only inherit downward,
+ * `body[data-neo-dark-theme]`), and custom properties only inherit downward,
  * so an `html` rule resolves them to the guaranteed-invalid value and
  * `scrollbar-color` falls back to `auto`.
  *

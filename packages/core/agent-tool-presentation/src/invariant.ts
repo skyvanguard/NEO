@@ -18,7 +18,7 @@ export const inject = ['invariants']
  * No runtime invariant: this package makes exactly one scoped call into
  * `ctx.tools` and owns no event or snapshot of its own; the relation it
  * establishes — which presentation one agent's assembly uses — is the tool
- * registry's to hold, and `dsh-tools` observes it there.
+ * registry's to hold, and `@neo/tools` observes it there.
  */
 const install: InvariantInstaller = () => {}
 

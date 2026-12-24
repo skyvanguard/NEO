@@ -1,2 +1,2 @@
-globalThis.__dshLazyRequireLoads = (globalThis.__dshLazyRequireLoads ?? 0) + 1
+globalThis.__neoLazyRequireLoads = (globalThis.__neoLazyRequireLoads ?? 0) + 1
 module.exports = { value: 42 }

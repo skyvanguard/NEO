@@ -18,7 +18,7 @@ describe('product-provider public Loader composition', () => {
   it('loads both opt-in packages and foreground tools without starting either product', async () => {
     const { stdout, stderr } = await runLoaderSmoke({
       label: 'product-provider Loader composition',
-      tempDirPrefix: 'dsh-product-provider-loader-',
+      tempDirPrefix: 'neo-product-provider-loader-',
       binScript: driver,
       libBinScript: driver,
       configPath,

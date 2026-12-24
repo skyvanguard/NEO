@@ -58,7 +58,7 @@ class FakeBash extends ShellExecutor {
       ...request.signal ? { signal: request.signal } : {},
       ...request.stdin !== undefined ? { stdin: request.stdin } : {},
       ...request.env !== undefined ? { env: request.env } : {},
-      ...request.dshEnv !== undefined ? { dshEnv: request.dshEnv } : {},
+      ...request.neoEnv !== undefined ? { neoEnv: request.neoEnv } : {},
       sandboxPolicy: request.sandboxPolicy,
     }
   }
@@ -177,7 +177,7 @@ class ConfiningFakeBash extends ShellExecutor {
       timeoutMs: request.timeoutMs ?? 60_000,
       stdoutMaxBytes: request.stdoutMaxBytes ?? 64_000,
       ...request.signal ? { signal: request.signal } : {},
-      ...request.dshEnv !== undefined ? { dshEnv: request.dshEnv } : {},
+      ...request.neoEnv !== undefined ? { neoEnv: request.neoEnv } : {},
       sandboxPolicy: request.sandboxPolicy,
     }
   }
@@ -375,7 +375,7 @@ describe('argument validation', () => {
 
 describe('execution through the bash seam', () => {
   it('forwards command, session cwd, timeout, and managed NEO_* environment', async () => {
-    const neoHome = mkdtempSync(join(tmpdir(), 'dsh-tool-pwsh-home-'))
+    const neoHome = mkdtempSync(join(tmpdir(), 'neo-tool-pwsh-home-'))
     const { ctx, bash } = await setup({}, neoHome)
     bash.handler = () => runResult('hi\n')
     const agent = registerFakeAgent(ctx, 'session-1')
@@ -390,7 +390,7 @@ describe('execution through the bash seam', () => {
     expect(request?.command).toBe('Write-Output hi')
     expect(request?.workdir).toBe('/sessions/s1')
     expect(request?.timeoutMs).toBe(1234)
-    expect(request?.dshEnv).toEqual({
+    expect(request?.neoEnv).toEqual({
       NEO_HOME: neoHome,
       NEO_SHELL: '1',
       NEO_SESSION_ID: 'session-1',
@@ -414,11 +414,11 @@ describe('execution through the bash seam', () => {
     bash.handler = () => runResult('ok\n')
     await call(ctx, 'pwsh', { command: 'Write-Output ok', description: 'ok' })
     expect(bash.requests[0]).not.toHaveProperty('workdir')
-    const dshEnv = bash.requests[0]?.dshEnv
-    expect(dshEnv).toBeDefined()
-    expect(dshEnv?.['NEO_SHELL']).toBe('1')
-    expect(dshEnv?.['NEO_HOME']).toEqual(expect.any(String))
-    expect(dshEnv).not.toHaveProperty('NEO_SESSION_ID')
+    const neoEnv = bash.requests[0]?.neoEnv
+    expect(neoEnv).toBeDefined()
+    expect(neoEnv?.['NEO_SHELL']).toBe('1')
+    expect(neoEnv?.['NEO_HOME']).toEqual(expect.any(String))
+    expect(neoEnv).not.toHaveProperty('NEO_SESSION_ID')
   })
 
   it('forwards exec.signal into the resolved request', async () => {
@@ -525,7 +525,7 @@ describe('execution through the bash seam', () => {
 describe('per-call sandbox policy resolution', () => {
   it('stamps the CALLING SESSION\'s resolved policy onto the request (session cwd, not the server launch dir)', async () => {
     const { ctx, bash } = await setupSandboxed()
-    const sessionCwd = mkdtempSync(join(tmpdir(), 'dsh-tool-pwsh-policy-'))
+    const sessionCwd = mkdtempSync(join(tmpdir(), 'neo-tool-pwsh-policy-'))
     const agent = registerFakeAgent(ctx, 'policy-session')
     Object.assign(agent.session.header, { cwd: sessionCwd })
     const result = await call(ctx, 'pwsh', { command: 'Write-Output hi', description: 'say hi' }, agent)

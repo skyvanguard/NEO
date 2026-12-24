@@ -8,7 +8,7 @@
  * arguments. pi-ai also reports failures as terminal stream events, which this
  * module maps into Harness finish chunks.
  *
- * @module dsh-llm-pi-ai/stream
+ * @module @neo/llm-pi-ai/stream
  */
 
 import { CallId, CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, errorChain, INVALID_TOOL_ARGUMENTS_CODE, isContextWindowExceededError, isQuotaExceededError, LlmError, QUOTA_EXCEEDED_CODE } from '@neo/llm'

@@ -18,7 +18,7 @@ describe('Codex provider public Loader composition', () => {
   it('loads the opt-in package and foreground tool without starting Codex', async () => {
     const { stdout, stderr } = await runLoaderSmoke({
       label: 'subagent-codex Loader composition',
-      tempDirPrefix: 'dsh-subagent-codex-loader-',
+      tempDirPrefix: 'neo-subagent-codex-loader-',
       binScript: driver,
       libBinScript: driver,
       configPath,

@@ -1,0 +1,4 @@
+interface:
+  display_name: "NEO Pre-Push Checks"
+  short_description: "Run the relevant NEO checks before push"
+  default_prompt: "Use $neo-pre-push-checks before pushing this NEO branch."

@@ -20,7 +20,7 @@ exports[`sidebar shell snapshots > renders the collapsed rail after the crossfad
         <span
           aria-hidden="true"
           class="railFish"
-          style="display: inline-flex; align-items: center; justify-content: center; font-family: var(--ds-font-family-code); font-weight: 800; font-size: 20px; color: currentcolor;"
+          style="display: inline-flex; align-items: center; justify-content: center; font-family: var(--neo-font-family-code); font-weight: 800; font-size: 20px; color: currentcolor;"
         >
           N
         </span>
@@ -100,7 +100,7 @@ exports[`sidebar shell snapshots > renders the expanded column (wordmark, capsul
       >
         <svg
           aria-hidden="true"
-          data-content="fc2a7ea9"
+          data-content="32b03086"
           fill="none"
           height="24"
           viewBox="0 0 72 24"
@@ -193,7 +193,7 @@ exports[`sidebar shell snapshots > renders the expanded column in the default lo
       >
         <svg
           aria-hidden="true"
-          data-content="fc2a7ea9"
+          data-content="32b03086"
           fill="none"
           height="24"
           viewBox="0 0 72 24"

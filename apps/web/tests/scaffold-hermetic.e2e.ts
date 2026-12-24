@@ -20,17 +20,17 @@ Ambient host state.
 }
 
 it('isolates replay skill discovery from every ambient host root', async () => {
-  const ambient = await mkdtemp(join(tmpdir(), 'dsh-web-ambient-skills-'))
-  const neoHome = join(ambient, 'dsh-home')
+  const ambient = await mkdtemp(join(tmpdir(), 'neo-web-ambient-skills-'))
+  const neoHome = join(ambient, 'neo-home')
   const agentsHome = join(ambient, 'agents-home')
   const bundled = join(ambient, 'bundled')
   await Promise.all([
-    writeSkill(join(neoHome, 'skills'), 'ambient-dsh'),
+    writeSkill(join(neoHome, 'skills'), 'ambient-neo'),
     writeSkill(join(agentsHome, 'skills'), 'ambient-agents'),
     writeSkill(bundled, 'ambient-bundled'),
   ])
 
-  const originalDshHome = process.env.NEO_HOME
+  const originalNeoHome = process.env.NEO_HOME
   const originalAgentsHome = process.env.NEO_AGENTS_HOME
   const originalBundled = process.env.NEO_BUNDLED_SKILL_DIR
   process.env.NEO_HOME = neoHome
@@ -52,7 +52,7 @@ it('isolates replay skill discovery from every ambient host root', async () => {
       const skills = ctx.get('skills')
       if (skills === undefined) throw new Error('the composition mounts no skill registry')
       const names = (await skills.list({ cwd: scaffold.workspaceCwd, scope: handle.agent })).map(skill => skill.name)
-      expect(names).not.toContain('ambient-dsh')
+      expect(names).not.toContain('ambient-neo')
       expect(names).not.toContain('ambient-agents')
       expect(names).not.toContain('ambient-bundled')
     } finally {
@@ -62,8 +62,8 @@ it('isolates replay skill discovery from every ambient host root', async () => {
     try {
       await scaffold?.close()
     } finally {
-      if (originalDshHome === undefined) delete process.env.NEO_HOME
-      else process.env.NEO_HOME = originalDshHome
+      if (originalNeoHome === undefined) delete process.env.NEO_HOME
+      else process.env.NEO_HOME = originalNeoHome
       if (originalAgentsHome === undefined) delete process.env.NEO_AGENTS_HOME
       else process.env.NEO_AGENTS_HOME = originalAgentsHome
       if (originalBundled === undefined) delete process.env.NEO_BUNDLED_SKILL_DIR

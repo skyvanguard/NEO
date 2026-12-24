@@ -1,8 +1,12 @@
 /** Release family discovery, publish order, tag naming, and the bump judgements. */
 
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import { releaseFamily, type ReleaseMember } from './families.ts'
-import { compareVersions, nextVendorVersion, reachesPayload } from './bump.ts'
+import { compareVersions, lastTaggedVersion, nextVendorVersion, reachesPayload } from './bump.ts'
+import { capture, type RunOptions } from './process.ts'
 
 /**
  * A release member standing in for a manifest on disk.
@@ -16,13 +20,13 @@ function member(directory: string, name: string, manifest: Record<string, unknow
 }
 
 describe('release families', () => {
-  it('names one tag for the whole dsh family and one per vendored package', () => {
-    const dsh = releaseFamily('dsh')
+  it('names one tag for the whole neo family and one per vendored package', () => {
+    const neo = releaseFamily('neo')
     const vendor = releaseFamily('vendor')
     const cli = member('apps/cli', '@neo/cli')
     const cordis = { ...member('vendor/cordis', '@neo/cordis'), version: '4.0.1' }
 
-    expect(dsh.tagFor(cli)).toBe('dsh-v0.0.1')
+    expect(neo.tagFor(cli)).toBe('neo-v0.0.1')
     expect(vendor.tagFor(cordis)).toBe('vendor-cordis-v4.0.1')
     // The prefix is constructed, not recovered from a tag: a version with a
     // hyphen would defeat any suffix-stripping.
@@ -31,11 +35,11 @@ describe('release families', () => {
   })
 
   it('rejects a family whose members disagree on the shared version', () => {
-    const dsh = releaseFamily('dsh')
+    const neo = releaseFamily('neo')
     const members = [member('apps/cli', '@neo/cli'), { ...member('apps/web', '@neo/web-frontend'), version: '0.0.2' }]
 
-    expect(() => { dsh.verifyVersions(members) }).toThrow(/must share one version/)
-    expect(() => { dsh.verifyVersions([members[0]!]) }).not.toThrow()
+    expect(() => { neo.verifyVersions(members) }).toThrow(/must share one version/)
+    expect(() => { neo.verifyVersions([members[0]!]) }).not.toThrow()
   })
 
   it('accepts independent vendored versions and rejects an unpublishable one', () => {
@@ -50,14 +54,14 @@ describe('release families', () => {
   })
 
   it('publishes a dependency before its consumer, and orders ties by name', () => {
-    const dsh = releaseFamily('dsh')
+    const neo = releaseFamily('neo')
     const members = [
       member('packages/a/consumer', '@neo/consumer', { dependencies: { '@neo/library': 'workspace:^' } }),
       member('packages/a/library', '@neo/library'),
       member('packages/a/zebra', '@neo/zebra'),
     ]
 
-    expect(dsh.publishOrder(members).map(entry => entry.name)).toEqual([
+    expect(neo.publishOrder(members).map(entry => entry.name)).toEqual([
       '@neo/library',
       '@neo/consumer',
       '@neo/zebra',
@@ -65,34 +69,89 @@ describe('release families', () => {
   })
 
   it('reports a runtime dependency cycle instead of emitting an arbitrary order', () => {
-    const dsh = releaseFamily('dsh')
+    const neo = releaseFamily('neo')
     const members = [
       member('packages/a/left', '@neo/left', { dependencies: { '@neo/right': 'workspace:^' } }),
       member('packages/a/right', '@neo/right', { dependencies: { '@neo/left': 'workspace:^' } }),
     ]
 
-    expect(() => { dsh.publishOrder(members) }).toThrow(/dependency cycle/)
+    expect(() => { neo.publishOrder(members) }).toThrow(/dependency cycle/)
   })
 
-  it('applies the harness payload policy to dsh and keeps upstream payloads for vendored packages', () => {
-    const dsh = releaseFamily('dsh')
+  it('applies the harness payload policy to neo and keeps upstream payloads for vendored packages', () => {
+    const neo = releaseFamily('neo')
     const vendor = releaseFamily('vendor')
     const harness = member('packages/a/library', '@neo/library')
     const vendored = member('vendor/cordis', '@neo/cordis')
 
-    expect(() => { dsh.validatePayload(harness, ['package/lib/index.js', 'package/src/index.ts']) })
+    expect(() => { neo.validatePayload(harness, ['package/lib/index.js', 'package/src/index.ts']) })
       .toThrow(/publishes source file/)
     expect(() => { vendor.validatePayload(vendored, ['package/lib/index.js', 'package/src/index.ts']) }).not.toThrow()
     expect(() => { vendor.validatePayload(vendored, []) }).toThrow(/empty tarball/)
   })
 
   it('drives the installed entry only for the family that publishes one', () => {
-    expect(releaseFamily('dsh').installedEntry).toEqual({ packageName: '@neo/cli', binPath: 'lib/bin.js' })
+    expect(releaseFamily('neo').installedEntry).toEqual({ packageName: '@neo/cli', binPath: 'lib/bin.js' })
     expect(releaseFamily('vendor').installedEntry).toBeUndefined()
   })
 
   it('rejects an unknown family identifier', () => {
     expect(() => { releaseFamily('native') }).toThrow(/unknown release family/)
+  })
+})
+
+describe('last tagged version', () => {
+  const roots: string[] = []
+
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  })
+
+  /**
+   * A repository whose single commit carries the given tags, reached with git
+   * cut off from the user's and the system's configuration and from any
+   * repository the caller's environment names.
+   * @param tags - tag names to create.
+   * @returns Where and with what environment git reads that repository.
+   */
+  function taggedRepository(tags: readonly string[]): RunOptions {
+    const root = mkdtempSync(join(tmpdir(), 'neo-release-tags-'))
+    roots.push(root)
+    const repository: RunOptions = {
+      cwd: root,
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
+        GIT_AUTHOR_EMAIL: 'release-tests@example.com',
+        GIT_AUTHOR_NAME: 'Release Tests',
+        GIT_COMMITTER_EMAIL: 'release-tests@example.com',
+        GIT_COMMITTER_NAME: 'Release Tests',
+        GIT_CONFIG_GLOBAL: join(root, 'global.gitconfig'),
+        GIT_CONFIG_NOSYSTEM: '1',
+      },
+    }
+    capture('git', ['init', '--initial-branch=master'], repository)
+    capture('git', ['commit', '--allow-empty', '-m', 'initial'], repository)
+    for (const tag of tags) capture('git', ['tag', tag], repository)
+    return repository
+  }
+
+  it('finds the newest version each family tagged under its own prefix', () => {
+    const neo = releaseFamily('neo')
+    const vendor = releaseFamily('vendor')
+    const cli = member('apps/cli', '@neo/cli')
+    const cordis = member('vendor/cordis', '@neo/cordis')
+    // git lists tags by name, which puts 0.10.0 between 0.1.0 and 0.9.0: the
+    // newest is chosen by version, not by position.
+    const repository = taggedRepository(['neo-v0.1.0', 'neo-v0.9.0', 'neo-v0.10.0', 'vendor-cordis-v4.0.1'])
+
+    expect(lastTaggedVersion(neo, cli, repository)).toBe('0.10.0')
+    expect(lastTaggedVersion(vendor, cordis, repository)).toBe('4.0.1')
+  })
+
+  it('reports no version for a member without a release tag', () => {
+    const repository = taggedRepository(['vendor-cordis-v4.0.1'])
+
+    expect(lastTaggedVersion(releaseFamily('neo'), member('apps/cli', '@neo/cli'), repository)).toBeUndefined()
   })
 })
 

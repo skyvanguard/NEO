@@ -38,7 +38,11 @@ const { mockConnect, mockClose, mockListTools, mockCallTool, mockSetNotification
     close = mockClose
     request = mockRequest
     setNotificationHandler = mockSetNotificationHandler
-    constructor() { instances.push(this) }
+    readonly clientInfo: unknown
+    constructor(clientInfo: unknown) {
+      this.clientInfo = clientInfo
+      instances.push(this)
+    }
   }
   const instances: MockClient[] = []
   return { mockConnect, mockClose, mockListTools, mockCallTool, mockSetNotificationHandler, MockClient, instances }
@@ -135,6 +139,20 @@ describe('reconnect supervisor', () => {
     mockListTools.mockResolvedValue(listing('remote'))
     mockCallTool.mockResolvedValue({ content: [{ type: 'text', text: 'ok' }] })
     ctx = await mountRegistry()
+  })
+
+  it('names itself neo-mcp-client to the server in every generation', async () => {
+    await apply(ctx, stdioConfig({ initialDelayMs: 5, maxDelayMs: 40, maxAttempts: 5 }))
+    await vi.waitFor(() => { expect(ctx.tools.get('mcp__srv__remote')).toBeDefined() })
+    instances[0]!.onclose?.()
+    await vi.waitFor(() => { expect(instances).toHaveLength(2) })
+
+    // The server receives this on `initialize` and may log it or key behaviour
+    // on it, so a reconnect must not present a different name.
+    expect(instances.map(instance => instance.clientInfo)).toEqual([
+      { name: 'neo-mcp-client', version: '0.0.1' },
+      { name: 'neo-mcp-client', version: '0.0.1' },
+    ])
   })
 
   it('reconnects after a transport close, re-syncs tools through the new generation, and serves calls', async () => {

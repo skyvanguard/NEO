@@ -60,7 +60,7 @@
      keeps design-platform brand-text as near-black, so links use the blue
      business-primary alias instead. */
   color: var(--neo-alias-state-business-primary);
-  transition: box-shadow var(--ds-transition-duration) var(--ds-ease-in-out);
+  transition: box-shadow var(--neo-transition-duration) var(--neo-ease-in-out);
   position: relative;
   text-decoration: none;
   /* Transparent hit-area padding; literal zero-alpha only (no painted color). */
@@ -139,7 +139,7 @@
 
 .markdown pre {
   margin: 16px 0;
-  font-family: var(--ds-font-family-code);
+  font-family: var(--neo-font-family-code);
   overflow: auto;
 }
 
@@ -148,7 +148,7 @@
   align-items: center;
   box-sizing: border-box;
   font: var(--neo-font-markdown-code);
-  font-family: var(--ds-font-family-code);
+  font-family: var(--neo-font-family-code);
   font-size: 0.875em !important;
   background-color: var(--neo-alias-markdown-inline-code);
   border-radius: 6px;
@@ -157,7 +157,7 @@
 
 .markdown :where(h1, h2, h3, h4, h5, h6) code {
   font: inherit;
-  font-family: var(--ds-font-family-code);
+  font-family: var(--neo-font-family-code);
 }
 
 .markdown :global(.katex-display) {

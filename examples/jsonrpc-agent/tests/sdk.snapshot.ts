@@ -1,6 +1,6 @@
 /**
  * Keyless snapshot coverage for the TypeScript SDK path: each scenario spawns
- * the REAL `dsh-jsonrpc-agent` runtime (per `NEO_EXAMPLE_MODE`) through the
+ * the REAL `neo-jsonrpc-agent` runtime (per `NEO_EXAMPLE_MODE`) through the
  * REAL `@neo/sdk-client`, drives one turn over stdio JSON-RPC,
  * and pins the SDK `RunResult`, the complete notification stream, and the
  * persisted session logs. Replay serves recorded model
@@ -90,7 +90,7 @@ const SCENARIOS: SdkScenario[] = [
   },
   {
     name: 'bash-tool',
-    prompt: 'Run this exact command with your bash tool, then reply with its stdout only: echo dsh-sdk-proof-7391',
+    prompt: 'Run this exact command with your bash tool, then reply with its stdout only: echo neo-sdk-proof-7391',
     sessionId: 'sdk-snapshot-bash',
     children: 0,
   },

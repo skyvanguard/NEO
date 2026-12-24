@@ -25,7 +25,7 @@
   background: var(--neo-alias-markdown-code-block);
   border: 1px solid var(--neo-alias-border-l1);
   border-radius: 6px;
-  font-family: var(--ds-font-family-code);
+  font-family: var(--neo-font-family-code);
   font-size: 11px;
   line-height: 16px;
   color: var(--neo-alias-label-primary);

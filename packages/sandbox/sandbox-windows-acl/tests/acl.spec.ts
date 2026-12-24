@@ -111,7 +111,7 @@ describe.skipIf(!isWin32)('ACL editing', () => {
   })
 
   function scratch(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'dsh-acl-edit-'))
+    const dir = mkdtempSync(join(tmpdir(), 'neo-acl-edit-'))
     scratchDirs.push(dir)
     return dir
   }

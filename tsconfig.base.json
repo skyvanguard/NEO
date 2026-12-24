@@ -142,8 +142,8 @@
         "./packages/mcp/*/src/invariant.ts",
         "./packages/test-support/*/src/invariant.ts"
       ],
-      // host/client package names prefix the group dir (dsh-client-<dir>), so
-      // the generic dsh-*/invariant list above cannot map them; strip the
+      // host/client package names prefix the group dir (@neo/client-<dir>), so
+      // the generic @neo/*/invariant list above cannot map them; strip the
       // group prefix with a dedicated wildcard per group instead.
       "@neo/host-*/invariant": ["./packages/host/*/src/invariant.ts"],
       "@neo/client-*/invariant": ["./packages/client/*/src/invariant.ts"],
