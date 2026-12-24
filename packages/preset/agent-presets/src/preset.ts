@@ -59,7 +59,21 @@ export interface Config {
    * configured root. False mounts a roster over `roots` alone.
    */
   includeUserRoot: boolean
+  /**
+   * Config keys this deployment states for the rows of the presets it mounts.
+   * A preset is written for every machine it ships to; this is where one
+   * machine states what only it knows, such as where a program is installed.
+   * Absent means none.
+   */
+  rowConfig?: RowConfig
 }
+
+/**
+ * Config keys stated for preset rows, by row id. A stated key takes the place
+ * of the row's own value for it in every preset that has the row; the row's
+ * other keys stay the preset's, and a preset without the row is left as it is.
+ */
+export type RowConfig = Readonly<Record<string, Readonly<Record<string, unknown>>>>
 
 /**
  * No configured root supplies the requested preset.
