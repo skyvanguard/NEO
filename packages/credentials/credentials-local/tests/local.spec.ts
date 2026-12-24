@@ -3,6 +3,7 @@ import { Context } from '@neo/cordis'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { inspect } from 'node:util'
 import { credentialRef } from '@neo/credentials'
 import { createLaunchEnvironmentSnapshot, NEO_LAUNCH_ENVIRONMENT_KEY } from '@neo/launch-environment'
 import type { CredentialRef } from '@neo/credentials'
@@ -235,6 +236,7 @@ describe('document validation', () => {
     ['an empty value', 'NEO_CRED_TEST: ""\n', /is empty/],
     ['duplicate keys', 'NEO_CRED_TEST: one\nNEO_CRED_TEST: two\n', /invalid document/],
     ['malformed yaml', 'NEO_CRED_TEST: "unterminated\n', /invalid document/],
+    ['an alias without an anchor', 'NEO_CRED_TEST: *unquoted\n', /holds YAML aliases that cannot be resolved/],
   ])('fails boot on %s', async (_case, text, message) => {
     const dir = await tempDir()
     const path = join(dir, '.credentials.yaml')
@@ -262,6 +264,25 @@ describe('document validation', () => {
     expect(String(failure)).toMatch(/line 2, column 1/)
     expect(String(failure)).not.toContain(secret)
     expect((failure as Error).stack ?? '').not.toContain(secret)
+  })
+
+  it('never repeats a value the parser read as an alias', async () => {
+    const dir = await tempDir()
+    const path = join(dir, '.credentials.yaml')
+    const secret = 'sk-live-DO-NOT-LOG-abcdef123456'
+    // An unquoted value that starts with an asterisk is a YAML alias. The
+    // parser accepts one without an anchor and fails only when the tree is
+    // read, with a message that repeats the alias name.
+    await writeCredentials(path, `NEO_CRED_TEST: *${secret}\n`)
+    let failure: unknown
+    try {
+      await new Context().plugin(LocalCredentialProvider, { path, watch: false })
+    } catch (error) {
+      failure = error
+    }
+    expect(String(failure)).toMatch(/holds YAML aliases that cannot be resolved; quote any value that starts with "\*"/)
+    // Message, stack, and cause chain: the parser's error is not kept at all.
+    expect(inspect(failure, { depth: 6 })).not.toContain(secret)
   })
 
   it('reads an empty document as an empty store', async () => {

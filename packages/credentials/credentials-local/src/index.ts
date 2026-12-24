@@ -145,8 +145,8 @@ function describeYamlError(error: YAMLError): string {
  * key that is not a POSIX identifier, a non-string value, and an empty string
  * are all rejected rather than skipped, because this file holds nothing but
  * credentials and a silently ignored entry reads as "the key I stored has no
- * effect". Duplicate keys surface as parser errors. An empty document is an
- * empty store.
+ * effect". Duplicate keys surface as parser errors, and an alias without an
+ * anchor is rejected without its name. An empty document is an empty store.
  * @param text - the document's text.
  * @param filename - absolute path, quoted in errors.
  * @returns the parsed entries, keyed by reference.
@@ -162,7 +162,19 @@ export function parseCredentialsDocument(text: string, filename: string): Map<st
     throw new Error(`credentials-local: invalid document at ${filename}: ${
       document.errors.map(describeYamlError).join('; ')}`)
   }
-  const root: unknown = document.toJS() ?? {}
+  let root: unknown
+  try {
+    root = document.toJS() ?? {}
+  } catch {
+    // The parser accepts an alias whose anchor is missing and fails only when
+    // the tree is read. Its message repeats the alias name, and a value that
+    // starts with `*`, written unquoted, is such an alias: neither the message
+    // nor the error itself leaves this function.
+    throw new Error(
+      `credentials-local: ${filename} holds YAML aliases that cannot be resolved;`
+      + ' quote any value that starts with "*"',
+    )
+  }
   if (typeof root !== 'object' || root === null || Array.isArray(root)) {
     throw new TypeError(`credentials-local: ${filename} must be a mapping of credential reference to value`)
   }
