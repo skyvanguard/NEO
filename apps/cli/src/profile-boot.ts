@@ -1,6 +1,6 @@
 /**
- * Shared profile boot for every `dsh` surface: resolve the profile, stack its
- * patch layers (bundle layers in `dsh.profile.bundles` order, the profile's
+ * Shared profile boot for every `neo` surface: resolve the profile, stack its
+ * patch layers (bundle layers in `neo.profile.bundles` order, the profile's
  * own `cordis.patch.yml`, `--patch` overlays), mount the tree over the
  * profile's empty root config, keep the profile patch layer live, and wire
  * fail-loud plus bounded shutdown.
@@ -38,7 +38,7 @@ import { NEO_LAUNCH_ENVIRONMENT_KEY, type LaunchEnvironmentSnapshot } from '@neo
 import { provideCmdline } from '@neo/cmdline'
 import { createProcessShutdown, type ProcessShutdown } from './process-shutdown.ts'
 
-const NAME = 'dsh'
+const NAME = 'neo'
 
 /**
  * The home-level user patch layer (`$NEO_HOME/cordis.patch.yml`), applied
@@ -50,12 +50,12 @@ export function homePatchPath(): string {
   return join(resolveNeoHome(), PROFILE_PATCH_FILENAME)
 }
 
-/** Absolute path of this dsh installation's package.json (both anchors: src/ and lib/ sit one level under apps/cli). */
+/** Absolute path of this NEO installation's package.json (both anchors: src/ and lib/ sit one level under apps/cli). */
 export const INSTALL_ANCHOR = fileURLToPath(new URL('../package.json', import.meta.url))
 
 /** The empty root entry list every profile tree patches over. */
-const PROFILE_ROOT_CONFIG = `# dsh profile root — an empty entry list. The tree is composed as patches:
-# each bundle in package.json's dsh.profile.bundles, then cordis.patch.yml, then any
+const PROFILE_ROOT_CONFIG = `# NEO profile root — an empty entry list. The tree is composed as patches:
+# each bundle in package.json's neo.profile.bundles, then cordis.patch.yml, then any
 # --patch overlays. Edit cordis.patch.yml, not this file.
 []
 `
@@ -111,7 +111,7 @@ function allPatches(composed: ComposedProfile): PatchOptions[] {
 
 /**
  * Load `name` and compose its effective patch stack: bundle layers in
- * `dsh.profile.bundles` order (the base bundle gates the shell stacks by
+ * `neo.profile.bundles` order (the base bundle gates the shell stacks by
  * platform on its own rows), the profile's user layer, the home-level user
  * layer (`$NEO_HOME/cordis.patch.yml` — machine-local preferences that apply
  * to every profile, so it outranks the per-profile layer), `--patch` overlays,
