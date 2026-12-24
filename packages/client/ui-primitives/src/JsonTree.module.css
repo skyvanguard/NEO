@@ -12,12 +12,12 @@
   position: relative;
   color: var(--neo-alias-label-primary);
   background: var(--neo-alias-bg-layer-1);
-  font: 12px/16px var(--ds-font-family-code);
+  font: 12px/16px var(--neo-font-family-code);
   overscroll-behavior-x: contain;
   overscroll-behavior-y: auto;
 }
 
-:global(body[data-ds-dark-theme]) .root {
+:global(body[data-neo-dark-theme]) .root {
   --json-tree-property: #5db0d7;
   --json-tree-string: #f28b82;
   --json-tree-number: #99c8ff;

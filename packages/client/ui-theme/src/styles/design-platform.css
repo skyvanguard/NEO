@@ -77,7 +77,7 @@ body {
   --neo-static-red-900: rgb(87, 12, 12);
 }
 
-body[data-ds-dark-theme] {
+body[data-neo-dark-theme] {
   --neo-static-amber-100: rgb(254, 245, 231);
   --neo-static-amber-400: rgb(247, 173, 49);
   --neo-static-amber-500: rgb(245, 158, 11);
@@ -245,7 +245,7 @@ body {
   --neo-specific-tip: var(--neo-static-neutral-bluish-60);
 }
 
-body[data-ds-dark-theme] {
+body[data-neo-dark-theme] {
   --neo-alias-bg-base: var(--neo-static-neutral-bluish-950);
   --neo-alias-bg-layer-1: var(--neo-static-neutral-bluish-875);
   --neo-alias-bg-layer-2: var(--neo-static-neutral-bluish-850);

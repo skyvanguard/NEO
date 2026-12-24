@@ -11,7 +11,7 @@ body {
   --neo-mask-blur: blur(2px);
 }
 
-body[data-ds-dark-theme] {
+body[data-neo-dark-theme] {
   --neo-linear-gradient-think: linear-gradient(180deg, #151517 20.19%, rgba(21, 21, 23, 0) 100%);
   --neo-linear-think-select: linear-gradient(180deg, #232325 20.19%, rgba(35, 35, 37, 0) 100%);
 }
@@ -117,23 +117,23 @@ body {
   --neo-font-markdown-small-strong-italic-font-size: 14px;
   --neo-font-markdown-small-strong-italic-font-style: italic;
 
-  --neo-font-markdown-code: 14px/22px var(--ds-font-family-code);
-  --neo-font-markdown-code-font-family: var(--ds-font-family-code);
+  --neo-font-markdown-code: 14px/22px var(--neo-font-family-code);
+  --neo-font-markdown-code-font-family: var(--neo-font-family-code);
   --neo-font-markdown-code-font-weight: 400;
   --neo-font-markdown-code-line-height: 22px;
   --neo-font-markdown-code-font-size: 14px;
   --neo-font-markdown-code-font-style: normal;
 
-  --neo-font-markdown-code-block: 13px/22px var(--ds-font-family-code);
-  --neo-font-markdown-code-block-font-family: var(--ds-font-family-code);
+  --neo-font-markdown-code-block: 13px/22px var(--neo-font-family-code);
+  --neo-font-markdown-code-block-font-family: var(--neo-font-family-code);
   --neo-font-markdown-code-block-font-weight: 400;
   --neo-font-markdown-code-block-line-height: 22px;
   --neo-font-markdown-code-block-font-size: 13px;
   --neo-font-markdown-code-block-font-style: normal;
 
   /* 手工补充（非插件导出）：tool row 展开卡片内的小号 code 字体。 */
-  --neo-font-markdown-code-block-small: 12px/18px var(--ds-font-family-code);
-  --neo-font-markdown-code-block-small-font-family: var(--ds-font-family-code);
+  --neo-font-markdown-code-block-small: 12px/18px var(--neo-font-family-code);
+  --neo-font-markdown-code-block-small-font-family: var(--neo-font-family-code);
   --neo-font-markdown-code-block-small-font-weight: 400;
   --neo-font-markdown-code-block-small-line-height: 18px;
   --neo-font-markdown-code-block-small-font-size: 12px;

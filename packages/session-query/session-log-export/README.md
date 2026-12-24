@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-Web Session-log download control over the host-streamed ZIP endpoint owned by `dsh-host-apiproxy`. The Host half registers `/export`; the browser half owns a 32px-high `Session log` action in the Session Header (localized label, 111px floor; icon-only at 32×32 on screens up to 640px wide, where the button's `aria-label` carries the name), one download controller, and one modal shared by that button and the slash command. ZIP generation, raw JSONL/zstd reads, descendants, attachments, backpressure, and HTTP error semantics remain owned by the [ApiProxy download implementation](../../host/apiproxy/README.md).
+Web Session-log download control over the host-streamed ZIP endpoint owned by `@neo/host-apiproxy`. The Host half registers `/export`; the browser half owns a 32px-high `Session log` action in the Session Header (localized label, 111px floor; icon-only at 32×32 on screens up to 640px wide, where the button's `aria-label` carries the name), one download controller, and one modal shared by that button and the slash command. ZIP generation, raw JSONL/zstd reads, descendants, attachments, backpressure, and HTTP error semantics remain owned by the [ApiProxy download implementation](../../host/apiproxy/README.md).
 
 ## Command contract
 
@@ -24,7 +24,7 @@ The modal reports preparation, download start, or failure. Closing it does not c
   name: '@neo/session-log-export'
 ```
 
-The Web bundle mounts the package beside `dsh-host-apiproxy`, `dsh-commands`, `dsh-client-ui-commands`, and `dsh-client-ui-conversation`. The package contributes its button and modal to the right-aligned `conversation.session.header.utilities` list, independently of the title-adjacent mode, Subagent, and Task entries in `conversation.session.header.actions`; Trajectory carries no export control.
+The Web bundle mounts the package beside `@neo/host-apiproxy`, `@neo/commands`, `@neo/client-ui-commands`, and `@neo/client-ui-conversation`. The package contributes its button and modal to the right-aligned `conversation.session.header.utilities` list, independently of the title-adjacent mode, Subagent, and Task entries in `conversation.session.header.actions`; Trajectory carries no export control.
 
 ## Model Experience
 

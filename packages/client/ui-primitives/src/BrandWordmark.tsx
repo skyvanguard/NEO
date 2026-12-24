@@ -25,7 +25,7 @@ export function BrandWordmark({ size = 24, className }: IconProps) {
         y="18.5"
         fill="currentColor"
         style={{
-          fontFamily: 'var(--ds-font-family-code)',
+          fontFamily: 'var(--neo-font-family-code)',
           fontSize: '19px',
           fontWeight: 800,
           letterSpacing: '3.5px',

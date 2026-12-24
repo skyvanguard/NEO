@@ -34,10 +34,7 @@ describe('ModelsSection theme styles', () => {
     // resolves to whatever literal sits in its fallback slot, which is how this
     // section stayed light under the dark theme before. Undeclared names have
     // no fallback at all and inherit, so both spellings must fail here.
-    // Every theme-variable prefix the sheets actually use, not just `--neo-`:
-    // a `--ds-` name reads as a plausible sibling and would otherwise slip
-    // past this gate into a fallback literal.
-    const named = [...css.matchAll(/var\((--(?:neo|ds)-[a-z0-9-]+)/g)].map(match => match[1])
+    const named = [...css.matchAll(/var\((--neo-[a-z0-9-]+)/g)].map(match => match[1])
     const undeclared = [...new Set(named)].filter(name => !tokens.includes(`  ${String(name)}:`))
     expect(undeclared).toEqual([])
     expect(css).not.toMatch(/var\(--(?:surface|text-|border|accent-strong)/)

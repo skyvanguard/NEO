@@ -669,7 +669,7 @@ select.input {
 
 .candidateId {
   flex: 1 1 auto;
-  font-family: var(--ds-font-family-code);
+  font-family: var(--neo-font-family-code);
   font-size: 13px;
   overflow-wrap: anywhere;
 }
@@ -708,7 +708,7 @@ select.input {
 }
 
 .modelReasoningValueInput {
-  font-family: var(--ds-font-family-code);
+  font-family: var(--neo-font-family-code);
   font-size: 13px;
 }
 
