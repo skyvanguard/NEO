@@ -324,6 +324,33 @@ describe('loadProfile', () => {
     const asNull = stageProfile('demo', { neo: { profile: { bundles: null } } })
     expect(loadProfile('t', 'demo', anchor, asNull.home).layers).toEqual([])
   })
+
+  const roleOfAnotherType: { shape: string; sections: Record<string, unknown>; key: string }[] = [
+    { shape: 'a string', sections: { neo: { profile: '@@@' } }, key: 'neo.profile' },
+    { shape: 'an array', sections: { neo: { profile: [] } }, key: 'neo.profile' },
+    { shape: 'a number under dsh', sections: { neo: {}, dsh: { profile: 7 } }, key: 'dsh.profile' },
+    // neo wins the role whole: a good list under dsh does not stand in for it.
+    {
+      shape: 'a string beside a good list under dsh',
+      sections: { neo: { profile: '@@@' }, dsh: { profile: { bundles: ['@neo/base', '@neo/headless'] } } },
+      key: 'neo.profile',
+    },
+  ]
+
+  it.each(roleOfAnotherType)('rejects a profile role that is $shape, naming the file and the key only', ({ sections, key }) => {
+    const anchor = stageInstallation({
+      '@neo/base': { patch: '[]\n' },
+      '@neo/headless': { patch: '[]\n' },
+    })
+    const { home, dir } = stageProfile('headless', sections)
+    const manifestPath = join(dir, 'package.json')
+    const before = readFileSync(manifestPath, 'utf8')
+    const attempt = (): unknown => loadProfile('t', 'headless', anchor, home)
+    expect(attempt).toThrow(`t: profile manifest ${manifestPath} must hold an object at ${key}`)
+    expect(attempt).not.toThrow(/@@@/)
+    // The manifest is left as it was.
+    expect(readFileSync(manifestPath, 'utf8')).toBe(before)
+  })
 })
 
 describe('neo manifest section', () => {

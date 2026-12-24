@@ -792,6 +792,32 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
     }
   }, 30_000)
 
+  // Read as "no list", the reconcile would store the value's own elements as
+  // fields of the role and drop the `dsh` section with its good list.
+  const roleOfAnotherType: { shape: string; sections: Record<string, unknown> }[] = [
+    {
+      shape: 'a string beside a layer list the dsh section still holds',
+      sections: { neo: { profile: '@@@' }, dsh: { profile: { bundles: ['@neo/base'] } } },
+    },
+    { shape: 'an array', sections: { neo: { profile: [] } } },
+  ]
+
+  it.each(roleOfAnotherType)('refuses a profile role that is $shape before pnpm runs, writing nothing', async ({ sections }) => {
+    const { home, manifestPath } = stageProfileWithInstalledBundle(sections)
+    try {
+      const before = readFileSync(manifestPath, 'utf8')
+      const result = await runBuiltBin(['plugin', '--profile', 'up', 'root'], { NEO_HOME: home })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain(`neo: profile manifest ${manifestPath} must hold an object at neo.profile`)
+      expect(result.stderr).not.toContain('@@@')
+      // pnpm never started: `root` printed nothing.
+      expect(result.stdout).toBe('')
+      expect(readFileSync(manifestPath, 'utf8')).toBe(before)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 30_000)
+
   describe('config dump', () => {
     let home: string
     beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'dsh-dump-bin-')) })

@@ -109,22 +109,33 @@ function isPackageNameList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(entry => typeof entry === 'string')
 }
 
+/** Whether a value read from a manifest is an object with fields: no primitive, no array. */
+function isManifestObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /**
- * A profile manifest's bundle layer list, checked as file data before use.
+ * A profile manifest's bundle layer list, checked as file data before use: the
+ * resolved `profile` role must be an object and its `bundles` an array of
+ * package names. A role of another type is refused, not read as "no list":
+ * that would boot an empty tree without an error, and the next rewrite
+ * ({@link withProfileBundles}) would spread the value into the stored role.
  * @param binName - the diagnostic prefix on the thrown error.
  * @param dir - the profile directory, to name the manifest in the error.
  * @param manifest - the profile manifest.
  * @returns a copy of the list; empty when the manifest declares none.
  */
 export function profileBundles(binName: string, dir: string, manifest: ProfileManifest): string[] {
-  const bundles: unknown = neoManifestSection(manifest)?.profile?.bundles
+  const profile: unknown = neoManifestSection(manifest)?.profile
+  if (profile === undefined) return []
+  // Name the file and the key, never the content.
+  const subject = `${binName}: profile manifest ${join(dir, 'package.json')}`
+  const key = `${declaredRoles(manifest.neo).profile === undefined ? 'dsh' : 'neo'}.profile`
+  if (!isManifestObject(profile)) throw new Error(`${subject} must hold an object at ${key}`)
+  const { bundles } = profile
   if (bundles === undefined || bundles === null) return []
   if (!isPackageNameList(bundles)) {
-    // Name the file and the key, never the content.
-    const key = declaredRoles(manifest.neo).profile === undefined ? 'dsh' : 'neo'
-    throw new Error(
-      `${binName}: profile manifest ${join(dir, 'package.json')} must hold an array of package names at ${key}.profile.bundles`,
-    )
+    throw new Error(`${subject} must hold an array of package names at ${key}.bundles`)
   }
   return [...bundles]
 }
