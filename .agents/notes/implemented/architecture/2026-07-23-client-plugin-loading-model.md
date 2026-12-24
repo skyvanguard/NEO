@@ -116,7 +116,7 @@ The support boundary, stated honestly. Reload is coarse by design: fresh fiber, 
 | `@neo/client-connection` | wire layer | plugin (`neo.client` + bundle), declares `immediately` | transport swap (Electron IPC carrier) |
 | `@neo/client-runtime` | session object layer + slots service + store engine | plugin, declares `immediately` | keeps shrinking toward a pure session object layer |
 | `@neo/client-ui-theme` | theme tokens/service | plugin, declares `immediately`, plus the `./styles/*` source channel | Theme Registry (separate ruling) |
-| `dsh-client-i18n` | I18nService | plugin, declares `immediately` | per-deployment locale composition |
+| `@neo/client-locale` | LocaleRuntime | plugin, declares `immediately` | per-deployment locale composition |
 | `@neo/client-hmr` | hot reload driver | plugin, declares `immediately` | rollback; reconnect handshake |
 | ui-layout / ui-sidebar / ui-conversation / ui-trajectory | UI features | plugins, on-demand | conversation domain split; trajectory real implementation |
 

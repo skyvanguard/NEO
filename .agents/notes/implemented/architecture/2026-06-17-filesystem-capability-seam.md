@@ -44,7 +44,7 @@ The filesystem seam uses the same dependency direction as the bash trio:
 
 ```text
 @neo/tool-fs  --depends on-->  @neo/fs  <--depends on--  @neo/fs-local
-        consumer                                interface                         implementation
+  consumer                    interface                  implementation
 ```
 
 `@neo/fs` depends only on `cordis` plus the repo-wide `HarnessError` base from `@neo/llm`. It declares the `ctx.fs` key, the abstract `FileSystem` service, the vocabulary types shared by backends and consumers, the filesystem error vocabulary, and the `fs/*` policy event vocabulary. It carries no observed-state store and no owner-derivation shape; the events pass an opaque `object` actor that the provider never reads, and the `@neo/fs-observation-policy` plugin owns the owner-derivation shape and the observed-state store on top of those events.

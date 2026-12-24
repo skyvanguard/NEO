@@ -21,14 +21,14 @@ Because the tool calls `fileContext` methods, removing the policy layer is a bre
 Invert the control flow. **`@neo/tool-fs` becomes the executor and calls `ctx.fs` directly**; **`@neo/fs-observation-policy` becomes a gate + recorder plugin** that participates through events, never through a method the tool calls and never by registering a `ctx.fileContext` service.
 
 ```text
-tool          @neo/tool-fs       executor: resolves, reads windows, writes/edits via ctx.fs;
+tool          @neo/tool-fs      executor: resolves, reads windows, writes/edits via ctx.fs;
                                 emits fs policy events; renders results
 policy        @neo/fs-observation-policy  plugin: listens to fs/write-intent +
                                 fs/edit-intent (single-slot waterfall) and fs/observed
                                 (emit) events; adds observed-state + freshness.
-provider contract @neo/fs            ctx.fs: text IO + ATOMIC mutation primitives whose version
+provider contract @neo/fs           ctx.fs: text IO + ATOMIC mutation primitives whose version
                                 guard is OPTIONAL; owns the fs policy event vocabulary
-provider      @neo/fs-local      local implementation of ctx.fs
+provider      @neo/fs-local     local implementation of ctx.fs
 ```
 
 The model is additive: bare `ctx.fs` performs atomic, unconstrained text I/O, while `@neo/fs-observation-policy` adds observed state, read-before-edit, and version guards. Removing the policy therefore leaves the tools usable but unconstrained. Shipped agent configs load the policy; the bare mode exists to keep policy optional at the service boundary, not as the normal deployment stance.
