@@ -9,7 +9,7 @@ overrides:
   '@neo/schemastery': link:vendor/schemastery
 
 patchedDependencies:
-  node-pty@1.1.0: 7a0c04f1f49d798a9ffe2f7f414c01064a44ca2489772d0c3e1235ab336755e6
+  node-pty@1.1.0: 24d42a4077e8974db2bf9e22b4d5c4b276fa6d490138b1168b20d5f3bba3f082
 
 importers:
 
@@ -7601,7 +7601,7 @@ importers:
     dependencies:
       node-pty:
         specifier: ^1.1.0
-        version: 1.1.0(patch_hash=7a0c04f1f49d798a9ffe2f7f414c01064a44ca2489772d0c3e1235ab336755e6)
+        version: 1.1.0(patch_hash=24d42a4077e8974db2bf9e22b4d5c4b276fa6d490138b1168b20d5f3bba3f082)
     devDependencies:
       '@neo/cordis':
         specifier: workspace:^
@@ -18282,7 +18282,7 @@ snapshots:
       fetch-blob: 3.2.0
       formdata-polyfill: 4.0.10
 
-  node-pty@1.1.0(patch_hash=7a0c04f1f49d798a9ffe2f7f414c01064a44ca2489772d0c3e1235ab336755e6):
+  node-pty@1.1.0(patch_hash=24d42a4077e8974db2bf9e22b4d5c4b276fa6d490138b1168b20d5f3bba3f082):
     dependencies:
       node-addon-api: 7.1.1
 
