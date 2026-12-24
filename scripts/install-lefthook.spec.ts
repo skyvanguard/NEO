@@ -458,6 +458,38 @@ describe('worktree-local Lefthook installer', { timeout: 15_000 }, () => {
     expect(git(fixture, fixture.main, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(current)
   }, MULTI_PROCESS_TEST_TIMEOUT_MS)
 
+  it('switches the worktrees of one repository off the pre-rename layout one install at a time', async () => {
+    const fixture = createFixture()
+    for (const root of [fixture.main, fixture.linked]) {
+      const install = await runInstaller(fixture, root)
+      expect(install.status, install.stderr).toBe(0)
+    }
+    const legacyMain = downgradeToLegacyLayout(fixture, fixture.main)
+    const legacyLinked = downgradeToLegacyLayout(fixture, fixture.linked)
+    const legacyLinkedHook = readFileSync(join(legacyLinked, 'pre-commit'), 'utf8')
+
+    const mainInstall = await runInstaller(fixture, fixture.main)
+
+    // Only the worktree that installed moves: the other keeps its path and its hooks.
+    expect(mainInstall.status, mainInstall.stderr).toBe(0)
+    const mainHooks = hooksPath(fixture, fixture.main)
+    const linkedHooks = hooksPath(fixture, fixture.linked)
+    expect(git(fixture, fixture.main, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(mainHooks)
+    expect(git(fixture, fixture.linked, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(legacyLinked)
+    expect(readFileSync(join(legacyLinked, 'pre-commit'), 'utf8')).toBe(legacyLinkedHook)
+    expect(existsSync(linkedHooks)).toBe(false)
+
+    const linkedInstall = await runInstaller(fixture, fixture.linked)
+
+    expect(linkedInstall.status, linkedInstall.stderr).toBe(0)
+    expect(git(fixture, fixture.linked, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(linkedHooks)
+    expect(readFileSync(join(linkedHooks, 'pre-commit'), 'utf8')).toContain('# config=linked-worktree-config')
+    expect(git(fixture, fixture.main, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(mainHooks)
+    expect(readFileSync(join(mainHooks, 'pre-commit'), 'utf8')).toContain('# config=main-worktree-config')
+    expect(existsSync(join(legacyMain, '.dsh-lefthook-owned'))).toBe(true)
+    expect(existsSync(join(legacyLinked, '.dsh-lefthook-owned'))).toBe(true)
+  }, MULTI_PROCESS_TEST_TIMEOUT_MS)
+
   it('switches a pre-rename install whose checkout moved since', async () => {
     const fixture = createFixture()
     const oldRoot = fixture.main
