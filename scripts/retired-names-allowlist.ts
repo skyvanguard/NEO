@@ -47,6 +47,7 @@ const MEMORY_FILE = 'pre-rename memory graph file, served while the current one 
 const STALE_EXECUTABLE = 'executable name a pre-rename build may have left in a checkout; kept out of git and of packages'
 const HOOK_INSTALL = 'pre-rename hook directory, marker and lock names: an existing install is detected and migrated'
 const ACL_LOCK = 'lock directory shared with pre-rename builds: two builds on one host must contend on the same lock'
+const ARCHIVE_LINK = 'link to a note in the sealed archive, whose file name keeps its pre-rename spelling'
 
 /** The allowlist `verify-retired-names` enforces on this repository. */
 export const RETIRED_NAME_ALLOWLIST: RetiredNameAllowlist = {
@@ -59,15 +60,9 @@ export const RETIRED_NAME_ALLOWLIST: RetiredNameAllowlist = {
     { path: '.agents/notes/archived/', reason: 'hash-sealed archive of frozen Agent Notes; its content and file names never change' },
     { path: 'scripts/verify-retired-names.ts', reason: 'the gate: its patterns are the retired spellings' },
     { path: 'scripts/verify-retired-names.spec.ts', reason: 'the gate\'s tests: their fixtures are the retired spellings' },
-    // TEMPORARY-BEGIN: delete from this line to TEMPORARY-END when the rename of the
-    // active Agent Notes merges. Then run the gate: it lists what is left under
-    // `.agents/notes/`, and it asks for a lower count on `AGENTS.md`, whose link to
-    // a note with a pre-rename file name goes away with that rename.
-    { path: '.agents/notes/', reason: 'active Agent Notes are being renamed in a separate change' },
-    // TEMPORARY-END
   ],
   counts: [
-    { file: 'AGENTS.md', count: 4, reason: `${FORK_PROVENANCE} (3); link to an active note whose file name is not renamed yet (1)` },
+    { file: 'AGENTS.md', count: 3, reason: FORK_PROVENANCE },
     { file: 'CONTRIBUTING.md', count: 3, reason: FORK_PROVENANCE },
     { file: 'README.md', count: 3, reason: FORK_PROVENANCE },
     { file: 'packages/context/progress-updates/README.md', count: 1, reason: 'port provenance: names the upstream project and commit' },
@@ -123,5 +118,17 @@ export const RETIRED_NAME_ALLOWLIST: RetiredNameAllowlist = {
     { file: 'scripts/install-lefthook.mjs', count: 4, reason: HOOK_INSTALL },
     { file: 'scripts/install-lefthook.spec.ts', count: 10, reason: `test: ${HOOK_INSTALL}` },
     { file: 'scripts/wine-windows-gates.sh', count: 4, reason: 'pre-rename environment variables, read when the current ones are unset' },
+
+    { file: '.agents/notes/implemented/architecture/2026-07-29-neo-source-launch-tsx-esm.md', count: 2, reason: ARCHIVE_LINK },
+    { file: '.agents/notes/implemented/architecture/2026-08-09-headless-direct-core-entry-point.md', count: 1, reason: ARCHIVE_LINK },
+    { file: '.agents/notes/implemented/bug-fix/2026-07-30-source-checkout-workdir-distinction.md', count: 1, reason: ARCHIVE_LINK },
+    { file: '.agents/notes/implemented/simplification/2026-08-04-remove-tui-package.md', count: 1, reason: ARCHIVE_LINK },
+    { file: '.agents/notes/rejected/simplification/2026-07-26-dependency-swaps-rejected-by-nih-audit.md', count: 1, reason: ARCHIVE_LINK },
+    { file: '.agents/notes/implemented/architecture/2026-08-06-app-owned-command-line.md', count: 1, reason: 'URL of a third-party repository, under the organization name its owner chose' },
+    { file: '.agents/notes/implemented/architecture/2026-07-30-web-config-plane.md', count: 1, reason: 'decision record: quotes the provider id the third-party model catalog owns' },
+    { file: '.agents/notes/implemented/feature/2026-08-08-pi-ai-per-model-reasoning-declarations.md', count: 1, reason: 'decision record: quotes the reasoning dialect name the third-party model catalog owns' },
+    { file: '.agents/notes/implemented/architecture/2026-08-11-repository-naming-contract-and-rename-ledger.md', count: 1, reason: `rename ledger: ${REGISTRY_NAME}` },
+    { file: '.agents/notes/implemented/process/2026-07-27-worktree-local-lefthook.md', count: 7, reason: `decision record: ${HOOK_INSTALL}` },
+    { file: '.agents/notes/implemented/simplification/2026-11-27-remove-vendor-web-search-provider.md', count: 1, reason: `removal record: ${EVENT_TYPE}` },
   ],
 }
