@@ -42,7 +42,7 @@
 
 # ── web-only host rows, the transport layer, and the browser roster ─────────
 
-# `dsh.client` rows are the browser roster the modules node half scans into
+# `neo.client` rows are the browser roster the modules node half scans into
 # window.__NEO_BOOT__; the modules row is simultaneously a host row.
 - insert:
     - id: code-runtime
@@ -154,7 +154,7 @@
     - id: client-hmr
       name: '@neo/client-hmr'
 
-    # ── browser plugin roster (dsh.client rows; node halves are layer-2 hosts) ──
+    # ── browser plugin roster (neo.client rows; node halves are layer-2 hosts) ──
 
     # Dual-face: the node half scans this tree, composes window.__NEO_BOOT__,
     # and serves /plugins/<id>/client.js; the browser half is the module table

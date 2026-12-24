@@ -49,7 +49,7 @@
     "@types/react": "~18.3.1",
     "react": "^18.2.0"
   },
-  "dsh": {
+  "neo": {
     "client": {
       "inject": [
         "@neo/client-locale",
