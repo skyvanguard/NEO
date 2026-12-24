@@ -5,7 +5,7 @@
  * some deduction; this is the primitive that answers "what is in here?" in
  * one call.
  *
- * @module dsh-tool-fs/list-dir
+ * @module @neo/tool-fs/list-dir
  */
 
 import type { Context } from '@neo/cordis'

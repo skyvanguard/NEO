@@ -263,8 +263,8 @@ let home = ''
 /** Give every test of the calling spec a workspace directory and a harness home of its own. */
 export function useVideoWorkspace(): void {
   beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), 'dsh-read-video-'))
-    home = await mkdtemp(join(tmpdir(), 'dsh-read-video-home-'))
+    dir = await mkdtemp(join(tmpdir(), 'neo-read-video-'))
+    home = await mkdtemp(join(tmpdir(), 'neo-read-video-home-'))
   })
   afterEach(async () => {
     await rm(dir, { recursive: true, force: true })

@@ -11,7 +11,7 @@ import { HarnessError } from '@neo/llm'
 export type WebSearchTimeRange = 'day' | 'week' | 'month' | 'year'
 
 /**
- * What one search-capable backend is asked for. `maxResults` is a `dsh-tool-web`-layer
+ * What one search-capable backend is asked for. `maxResults` is a `@neo/tool-web`-layer
  * bound passed through unchanged and enforced on the way back by the seam (see
  * {@link WebSearchResult}). `page`, `timeRange`, and `language` are optional refinements:
  * a provider applies each one its API can express and ignores the others, so a caller
@@ -27,7 +27,7 @@ export interface WebSearchRequest {
   readonly language?: string
   /**
    * Upper bound on returned sources; the seam truncates to it. Omitted = no
-   * bound. `dsh-tool-web` always sets it. A provider whose API supports a
+   * bound. `@neo/tool-web` always sets it. A provider whose API supports a
    * result-count control (Exa's `numResults`) should apply it at the request
    * layer as a cost/latency optimization; the seam enforces the bound
    * regardless.
@@ -55,7 +55,7 @@ export interface WebSearchResult {
  * One citeable source. A source always has a URL; `title`, `snippet`, and
  * `publishedAt` are optional because not every provider returns them — forcing
  * adapters to invent them would make the seam lie (Perplexity citations may be
- * URL-only). `dsh-tool-web` renders `title ?? hostname(url)` for display.
+ * URL-only). `@neo/tool-web` renders `title ?? hostname(url)` for display.
  */
 export interface WebSearchSource {
   readonly url: string
@@ -94,7 +94,7 @@ export interface WebFetchResult {
 
 /**
  * The body of a fetched resource. A CLOSED discriminated union owned by
- * `dsh-web`: the provider classifies the kind and `dsh-tool-web` renders it, so a
+ * `@neo/web`: the provider classifies the kind and `@neo/tool-web` renders it, so a
  * new kind is a coordinated change across known packages, not a plugin
  * extension. Consumers `switch` on `kind` exhaustively, so adding a kind breaks
  * compilation at every consumer until handled. Each arm stays its own object
