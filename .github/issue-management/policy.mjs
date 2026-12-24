@@ -9,9 +9,6 @@ import config from './config.json' with { type: 'json' }
 const API_VERSION = '2026-03-10'
 const BODY_LIMIT = 50
 const AUDIT_MARKER = '<!-- neo-issue-policy -->'
-// Audit comments posted under this earlier marker are still recognized, so the
-// next run edits or deletes them in place. It is read and never written.
-const PRE_RENAME_AUDIT_MARKER = '<!-- dsh-issue-policy -->'
 const OWNER_LINE = /^Owner: @([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)$/
 const TYPES = new Set(['Idea', 'Feature', 'Bug', 'Research', 'Task'])
 const PRIORITIES = ['p0', 'p1', 'p2', 'p3']
@@ -558,32 +555,13 @@ async function setStatus(number, status) {
   await updateStatus(await ensureProjectItem(number), status)
 }
 
-/**
- * Recognize an audit comment posted by this automation.
- * @param {{ user?: { type?: string }|null, body?: string|null }} comment Issue comment.
- * @returns {boolean} True for a Bot comment carrying the current or the earlier audit marker.
- */
-export function isAuditComment(comment) {
-  return (
-    comment.user?.type === 'Bot' &&
-    [AUDIT_MARKER, PRE_RENAME_AUDIT_MARKER].some((marker) => comment.body?.includes(marker))
-  )
-}
-
-/**
- * Render the audit comment for a failed policy check.
- * @param {string[]} errors Policy violations.
- * @returns {string} Comment body, which starts with the current audit marker.
- */
-export function auditCommentBody(errors) {
-  return `${AUDIT_MARKER}\n⚠️ Issue policy 未通过：\n\n${errors.map((error) => `- ${error}`).join('\n')}`
-}
-
 async function upsertAudit(number, errors) {
   const comments = await api(
     `/repos/${config.organization}/${config.repository}/issues/${number}/comments?per_page=100`,
   )
-  const existing = comments.find(isAuditComment)
+  const existing = comments.find(
+    (comment) => comment.user?.type === 'Bot' && comment.body?.includes(AUDIT_MARKER),
+  )
   if (errors.length === 0) {
     if (existing) {
       await api(`/repos/${config.organization}/${config.repository}/issues/comments/${existing.id}`, {
@@ -592,7 +570,7 @@ async function upsertAudit(number, errors) {
     }
     return
   }
-  const body = auditCommentBody(errors)
+  const body = `${AUDIT_MARKER}\n⚠️ Issue policy 未通过：\n\n${errors.map((error) => `- ${error}`).join('\n')}`
   if (existing) {
     if (existing.body === body) return
     await api(`/repos/${config.organization}/${config.repository}/issues/comments/${existing.id}`, {

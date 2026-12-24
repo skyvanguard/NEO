@@ -2,9 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  auditCommentBody,
   countVisibleUnits,
-  isAuditComment,
   nextResolvingIssueStatus,
   parseReferences,
   retainIssueReferences,
@@ -302,18 +300,6 @@ test('toggles automation-owned work on request changes and repeated review reque
   assert.equal(status, 'In progress')
   status = nextResolvingIssueStatus(status, 'review-requested')
   assert.equal(status, 'In review')
-})
-
-test('writes the current audit marker and still finds a comment under the earlier one', () => {
-  const bot = (body) => ({ user: { type: 'Bot' }, body })
-  const written = auditCommentBody(['缺少 Owner'])
-  assert.equal(written, '<!-- neo-issue-policy -->\n⚠️ Issue policy 未通过：\n\n- 缺少 Owner')
-  assert.equal(isAuditComment(bot(written)), true)
-  assert.equal(isAuditComment(bot('<!-- dsh-issue-policy -->\n⚠️ Issue policy 未通过：\n\n- 缺少 Owner')), true)
-  assert.equal(isAuditComment(bot('LGTM')), false)
-  assert.equal(isAuditComment(bot(null)), false)
-  assert.equal(isAuditComment({ user: { type: 'User' }, body: written }), false)
-  assert.equal(isAuditComment({ user: null, body: written }), false)
 })
 
 test('preserves human review status and terminal Issues', () => {
