@@ -309,7 +309,17 @@
         "packages/typert/generator/tests/fixtures/type-model/packages/host/src/models.ts"
       ],
       "rules": {
-        "@stylistic/quotes": "off"
+        "@stylistic/quotes": "off",
+        // @stylistic/eslint-plugin 6.0.1 offsets the member that follows a type predicate; upstream fixed it in 6.0.2.
+        "@stylistic/indent": [
+          "error",
+          2,
+          {
+            "ignoredNodes": [
+              "TSTypePredicate > TSTypeAnnotation"
+            ]
+          }
+        ]
       }
     }
   ]

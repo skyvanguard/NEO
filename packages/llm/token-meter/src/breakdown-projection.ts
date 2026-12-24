@@ -40,7 +40,7 @@ const breakdownSchema = z.object({
  * O(1) over the session's life.
  */
 export const contextBreakdownProjectionDefinition:
-ProjectionDefinition<'contextBreakdown', ContextBreakdownState> = {
+  ProjectionDefinition<'contextBreakdown', ContextBreakdownState> = {
   key: 'contextBreakdown',
   schema: breakdownSchema,
   init: () => ({ systemTokens: 0, toolsTokens: 0, messageTokens: 0 }),

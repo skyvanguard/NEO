@@ -61,14 +61,14 @@ declare module '@neo/typert-protocol' {
   ): void
 
   export function Remote(exportName: string):
-  <This extends object, Args extends unknown[], Result>(
-    method: (this: This, ...args: Args) => Result,
-    context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Result>,
-  ) => void
+    <This extends object, Args extends unknown[], Result>(
+      method: (this: This, ...args: Args) => Result,
+      context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Result>,
+    ) => void
 
   export function RemoteScope(key: Extract<keyof TypertContextMap, string>, exportName?: string):
-  <This extends object, Args extends unknown[], Result>(
-    method: (this: This, ...args: Args) => Result,
-    context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Result>,
-  ) => void
+    <This extends object, Args extends unknown[], Result>(
+      method: (this: This, ...args: Args) => Result,
+      context: ClassMethodDecoratorContext<This, (this: This, ...args: Args) => Result>,
+    ) => void
 }

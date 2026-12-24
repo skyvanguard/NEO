@@ -42,7 +42,7 @@ const projectionSchema = z.object({
  * the final reset the child's authoritative timing origin.
  */
 export const subagentTimingProjectionDefinition:
-ProjectionDefinition<'subagentTiming', TimingState> = {
+  ProjectionDefinition<'subagentTiming', TimingState> = {
   key: 'subagentTiming',
   schema: projectionSchema,
   init: () => ({ descriptorSeen: false, settledMs: 0 }),
@@ -140,7 +140,7 @@ function descriptorIdentity(event: SessionEvent): SubagentIdentityProjection | u
  * `null` ⟺ no valid descriptor, with the causes deliberately undistinguished.
  */
 export const subagentIdentityProjectionDefinition:
-ProjectionDefinition<'subagent', IdentityState> = {
+  ProjectionDefinition<'subagent', IdentityState> = {
   key: 'subagent',
   schema: identitySchema,
   init: () => ({}),

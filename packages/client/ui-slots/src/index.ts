@@ -217,7 +217,7 @@ export type PropsRuntime<
   SlotInjectFace<SlotInjectOf<K>> &
   (ScopeOf<K> extends 'session' ? SessionStandardProps
     : ScopeOf<K> extends 'session-maybe' ? SessionMaybeStandardProps
-      : object) &
+    : object) &
   GlobalStandardProps
 
 /** renderSlot dispatch options: keyed dispatch key, list filtering, and empty fallback. */
@@ -381,7 +381,7 @@ export type HooksSources = Record<string, HostObservable<unknown>>
 export type StandardPropsOf<K extends keyof SlotMap & string> =
   (ScopeOf<K> extends 'session' ? SessionStandardProps
     : ScopeOf<K> extends 'session-maybe' ? SessionMaybeStandardProps
-      : object) &
+    : object) &
   GlobalStandardProps
 
 /**
@@ -494,19 +494,19 @@ export type KindOptions<
       /** Cell shadowing rank (ascending, default 0, lowest renders; same id + same priority throws — see {@link SlotCore.register}). */
       priority?: number
     }
-      : SlotMap[K]['kind'] extends 'chain' ? {
-        /** Routing selector, mandatory on chain entries; `M` (the component's `matched` prop) infers from its return. */
-        select: ChainSelect<SlotMap[K] extends { owner: infer O extends object } ? O : object, M>
-        /** Explicit chain position (ascending, default 0, lower tries first); ties keep registration = assembly order. */
-        priority?: number
-      }
-        : {
-          /**
-           * Cell shadowing rank (ascending, default 0, lowest renders; a
-           * same-priority second registration throws — see {@link SlotCore.register}).
-           */
-          priority?: number
-        }
+    : SlotMap[K]['kind'] extends 'chain' ? {
+      /** Routing selector, mandatory on chain entries; `M` (the component's `matched` prop) infers from its return. */
+      select: ChainSelect<SlotMap[K] extends { owner: infer O extends object } ? O : object, M>
+      /** Explicit chain position (ascending, default 0, lower tries first); ties keep registration = assembly order. */
+      priority?: number
+    }
+    : {
+      /**
+       * Cell shadowing rank (ascending, default 0, lowest renders; a
+       * same-priority second registration throws — see {@link SlotCore.register}).
+       */
+      priority?: number
+    }
 
 /**
  * Compile-time presence check: an entry declaring children MUST consume
@@ -520,7 +520,7 @@ type RendersCheck<C, D> =
     : C extends (props: infer P) => ReactNode
       ? ('renderSlot' extends keyof P ? unknown
         : 'renderSlotChain' extends keyof P ? unknown
-          : { 'children declared but the component consumes no renderSlot': keyof D & keyof SlotMap & string })
+        : { 'children declared but the component consumes no renderSlot': keyof D & keyof SlotMap & string })
       : unknown
 
 /** Common register options share (see {@link SlotCore.register} for semantics). */
