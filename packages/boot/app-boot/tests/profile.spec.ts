@@ -364,6 +364,14 @@ describe('neo manifest section', () => {
     expect(neoManifestSection({ neo: {}, dsh: {} })).toBeUndefined()
   })
 
+  it('reads a section that is an array as declaring no role, so a rewrite does not store its elements', () => {
+    // File data: an array is an object to `typeof`, and its indexes would pass for roles.
+    const manifest = JSON.parse(JSON.stringify({ neo: ['x'], dsh: { profile: { bundles: ['a'] } } })) as ProfileManifest
+    expect(neoManifestSection(manifest)).toEqual({ profile: { bundles: ['a'] } })
+    expect(withProfileBundles(join('home', 'profiles', 'web'), manifest, ['a', 'b']))
+      .toEqual({ neo: { profile: { bundles: ['a', 'b'] } } })
+  })
+
   it('reads the bundle list as a copy, empty when no section declares one', () => {
     const manifest: ProfileManifest = { dsh: { profile: { bundles: ['x'] } } }
     const bundles = profileBundles('t', 'dir', manifest)

@@ -80,12 +80,13 @@ export interface ProfileManifest {
 
 /**
  * The roles one manifest section declares. The section is file data: anything
- * but an object declares none, and a role set to null counts as not declared.
- * The role values keep the trust of the manifest's own parse type: each reader
- * checks the role it uses.
+ * but an object with fields declares none (an array too, whose indexes would
+ * otherwise pass for roles and be stored by the next rewrite), and a role set
+ * to null counts as not declared. The role values keep the trust of the
+ * manifest's own parse type: each reader checks the role it uses.
  */
 function declaredRoles(section: unknown): NeoManifestSection {
-  if (section === null || typeof section !== 'object') return {}
+  if (section === null || typeof section !== 'object' || Array.isArray(section)) return {}
   return Object.fromEntries(Object.entries(section).filter(([, value]) => value !== undefined && value !== null))
 }
 
