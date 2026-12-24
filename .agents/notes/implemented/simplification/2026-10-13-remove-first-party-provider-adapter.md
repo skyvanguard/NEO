@@ -6,7 +6,7 @@ Status: implemented
 
 NEO inherited two production adapters for one LLM seam. The first-party provider adapter spoke directly to the upstream vendor's hosted API: its own `fetch`, its own translation between the vendor's wire format and the seam's `StreamChunk` vocabulary, an advisory model list, and vendor-specific request options. The second adapter, `@neo/llm-pi-ai`, reaches providers through the pi-ai library. The upstream project shipped both on purpose. A streaming vocabulary defined against one adapter risks taking that adapter's quirks as the contract, and the mistake stays hidden until a second provider arrives. Two implementations on deliberately different internals enforced one rule: anything the vocabulary cannot express for both is a bug in the vocabulary.
 
-The first-party provider adapter was also the product's default route, and the Web client was built around it. A first-time user with no stored key met a first-run step that rendered the Models page's credential editor inline, and the Models page opened that provider's setup card in the same posture.
+The first-party provider adapter was also the product's default route, and the Web client was built around it. A first-time user with no stored key met a first-run step that rendered the Models page's credential editor inline, and the Models page opened that provider's setup card in the same posture. The upstream reason for the step: without it, a first-time user whose default route had no credential landed on the empty conversation with no actionable explanation, and the Models page could repair that state only for a user who found it.
 
 NEO points at a model the user configures. The commit that took that adapter out of the base bundle states the reason: NEO is local-first and reaches a user-configured, OpenAI-compatible endpoint through the catalog adapter, while the mounted first-party provider adapter made Settings → Models always show a provider row that could not be removed and that the local-first posture never needs. With that adapter out of the composition, the first-run step could never render, because its readiness check always answered that the adapter was absent, and only that adapter's curated whole-section profile could open the setup card.
 
@@ -18,7 +18,7 @@ The first-party provider adapter is deleted with no replacement and no compatibi
 - The Web client lost the first-run credential step, its readiness projection, the adapter-specific editor layout, the editor's credential-only mode, and the whole-section setup card.
 - The package was deleted once every remaining dependent had moved: the examples, the Python SDK runtime, and the package end-to-end suites now declare an OpenAI-compatible route on the catalog adapter, selected by `LLM_BASE_URL` (default: a local server at `http://127.0.0.1:8080/v1`) and authenticated with `LLM_API_KEY`. The SDK JSON-RPC server no longer mounts that adapter as a fallback; `initialize` rejects a provider that no registered adapter serves.
 
-The default model selection names a placeholder route that only the replay and test adapters serve. A turn sent to a route that no adapter serves fails with `NO_ADAPTER`, and the Web client's row for that failure points the user at Settings → Models.
+In the base bundle the default model selection names a placeholder route that no adapter serves; the selection a user saves after configuring a provider overrides it. The examples and the Python SDK runtime declare a route of that id on the catalog adapter, and the replay adapter serves it in recorded suites. A turn sent to a route that no adapter serves fails with `NO_ADAPTER`, and the Web client's row for that failure points the user at Settings → Models.
 
 The vendor's hosted API is still reachable like any other endpoint: as a hand-declared OpenAI-compatible route, or through the pi-ai catalog's own provider for that vendor. The catalog adapter withholds that catalog provider from the list of providers to add, through `UNOFFERED_CATALOG_PROVIDERS` in `packages/llm/llm-pi-ai/src/catalog.ts`. A profile that a settings document already stores under that id keeps its catalog defaults and its directory entry, so it stays editable and deletable.
 
@@ -38,9 +38,11 @@ The seam still carries what that adapter published and the catalog adapter does 
 
 **One join answers both the Models page and onboarding.** A single client store joined the provider directory, the redacted settings description, and the credential descriptors. A second store would have been a second interpretation of provider identity, settings paths, secret slots, and invalidation order.
 
-**The prompt reuses the credential editor.** The step rendered the Models editor in a credential-only mode, so the secret draft, validation, write errors, and post-write refresh had one implementation. The key went to credential storage, never into provider settings, where a literal secret would enter the settings mutation path. "Configure later" ended the step for the current pass and recorded nothing.
+**The prompt reuses the credential editor.** The step rendered the Models editor in a credential-only mode, so the secret draft, validation, write errors, and post-write refresh had one implementation. The key went to credential storage, never into provider settings, where a literal secret would enter the settings mutation path and a whole-section replacement could not safely reconstruct redacted values. The scenario that covered the step checked that the typed key reached neither the DOM, nor ARIA attributes, nor the browser console. "Configure later" ended the step for the current pass and recorded nothing.
 
 **Usable means registered, not configurable.** After the step took over the screen for users who had configured a different provider, readiness was redefined: a provider is usable when its route is registered with the adapter registry and whatever credential its resolved profile names is stored. A profile that names no reference authenticates by the provider's own path and owes the page no key. Any usable provider ended onboarding. Requiring the route to be configurable through the page would have excluded routes a deployment mounts through `cordis.yml`.
+
+**The prompt offers one route.** The step could offer a key field for exactly one route, the one that adapter owned. The upstream fix that generalized the readiness check noted that a step offering more than one route to configure would replace the prompt, not the readiness projection.
 
 **Dismissal is viewing state.** Closing the setup card was component-local, like an open editor, and each card kind owned its close handler so that cancelling one card could not discard another's draft. A stored "do not ask" flag would have been a second fact about first-run state that could disagree with the join; storing the credential already ended the posture for good.
 
@@ -52,7 +54,7 @@ The seam still carries what that adapter published and the catalog adapter does 
 
 **Offer the vendor through the catalog adapter instead.** The pi-ai catalog ships a provider for the vendor, and for a time the Models page offered it. It was then withheld from the offer, on the recorded ground that NEO carries no integration with that vendor, while stored profiles keep working.
 
-**Keep the first-run step and point it at the catalog adapter.** Not taken. The step could offer a key field for exactly one route, the one that adapter owned; the upstream fix that generalized its readiness check had already noted that a step offering more than one route would replace the prompt. The Models page's add-provider and custom-provider cards are the configuration path.
+**Leave the first-run step in place, inert.** This was the state between the first two changes. The commit that unmounted that adapter records that the step degraded cleanly: with the adapter absent it completed without rendering, and a first run landed on Settings → Models with the add-provider and custom-provider actions. The next change deleted the step, its readiness projection, and the setup card as dead code.
 
 The removed designs had also decided the following.
 
@@ -62,11 +64,13 @@ The removed designs had also decided the following.
 
 **Show the prompt when the adapter is absent, or give onboarding its own key form.** Rejected because the browser cannot mount a plugin, and because a second key form would duplicate the editor's secret handling.
 
+**Only add a dismissal and leave the setup card opening by itself.** Rejected because it fixed the cancel button and nothing else: a user with a working provider would still have been handed that provider's form on every visit to the Models page.
+
 ## Consequences
 
 No provider is configured out of the box. A new deployment has no model until the user adds a provider in Settings → Models, and no first-run step asks for a key.
 
-One production adapter means the seam's neutrality is no longer validated continuously by a second, independently written implementation, and there is no second implementation to read as an example. A quirk of the pi-ai library can now pass as the contract; the stream-grammar invariant and the documented conventions limit that, and they do not replace a second real wire.
+One production adapter means the seam's neutrality is no longer validated continuously by a second, independently written implementation, and there is no second implementation to read as an example. The upstream record priced the pair at double the adapter maintenance and double the key-gated end-to-end maintenance; NEO no longer pays that. A quirk of the pi-ai library can now pass as the contract; the stream-grammar invariant and the documented conventions limit that, and they do not replace a second real wire.
 
 The catalog adapter classifies failures from the error text its SDK renders. It does not publish the HTTP status, the `Retry-After` delay, or the provider request id, so retry policy cannot honor a provider's requested delay and a failure cannot be traced by request id.
 

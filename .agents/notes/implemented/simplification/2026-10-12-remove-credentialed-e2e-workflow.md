@@ -34,7 +34,7 @@ This repository is public, so the conditions below are the ones the upstream rec
 
 **An endpoint the runner can reach.** The suites default to a model server on loopback, which a hosted runner does not have. A credentialed workflow needs a model endpoint reachable from the runner, or a self-hosted runner beside the model.
 
-**Signal on several triggers.** Push to the main branch gives a post-merge signal, a nightly schedule catches drift in the external API, manual dispatch is the escape hatch, and trusted pull requests give a pre-merge signal at the exposure described above. A scheduled trigger is disabled by GitHub after 60 days without repository activity. Superseded pull-request runs are cancelled; push and scheduled runs complete.
+**Signal on several triggers.** Push to the main branch gives a post-merge signal, a nightly schedule catches drift in the external API, manual dispatch is the escape hatch, and trusted pull requests give a pre-merge signal at the exposure described above. The upstream record chose every suite on every trigger on the stated ground that its inference was internal and its cost was not the limiting constraint, so it optimized for coverage and signal. That ground has to be re-examined wherever requests are paid for. A scheduled trigger is disabled by GitHub after 60 days without repository activity. Superseded pull-request runs are cancelled; push and scheduled runs complete.
 
 ## Alternatives considered
 

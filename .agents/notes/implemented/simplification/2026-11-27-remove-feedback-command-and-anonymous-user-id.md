@@ -4,13 +4,13 @@ Status: implemented
 
 ## Problem
 
-NEO inherited two small capabilities that existed to serve reporting.
+NEO inherited two small capabilities, and the same cleanup removed both.
 
 The `/feedback <text>` command let a user put a remark about a session into that session's log. Its motivation stands on its own: a user who notices something wrong mid-session otherwise has nowhere to put the observation. Telling the model spends a turn, changes the conversation the user was having, and buries the remark in derived history; writing it elsewhere loses which session it concerned and at which point. The command therefore recorded the text as a log-only session event without model tokens, a turn of work, or any change to the request in progress.
 
 The anonymous user id was a random UUID stored in one file under the harness home. It was introduced so that the telemetry collector could aggregate sessions per user and count active users, then shared with the command's acknowledgement so that an operator could correlate a remark with exported records, and finally sent by the first-party provider adapter (since removed) as a request header so that the upstream vendor could correlate requests across sessions.
 
-Neither kept a reader once NEO stopped reporting. The remark had no product or model consumer: the one consumer of the stored event was session telemetry, which used it to release a session's records or to say that nothing had been shared. [Session telemetry is removed](2026-11-27-remove-session-telemetry.md), so a remark would have been written to a local log that nothing reads. The id's three consumers were the telemetry export, the command's acknowledgement, and that adapter; they were removed in turn, and the commit that deleted the id's package records that it had no consumer left.
+The change that removed [session telemetry](2026-11-27-remove-session-telemetry.md) removed the command with it and records no separate reason. What the record does show is that the remark never had a product or model consumer, which the original design deferred, and that the one consumer the stored event later gained was session telemetry, which used it to release a session's records or to say that nothing had been shared. Without telemetry, a remark would have been written to a local log that nothing reads. The id's three consumers were the telemetry export, the command's acknowledgement, and that adapter; they were removed in turn, and the commit that deleted the id's package records that it had no consumer left.
 
 ## Decision
 
@@ -46,15 +46,15 @@ The catalog adapter passes `GenerateOptions.sessionId` to the provider SDK's str
 
 **Known limits.** The command existed only where a surface exposed slash commands: the Web client did, while headless mode, ACP, and JSON-RPC did not. A web session that was still blank rendered no command row, so a remark recorded before the first message got no visible acknowledgement. A remark could not be amended or withdrawn, because the log is append-only and the package added no tombstone.
 
-**An anonymous id is random and never derived.** An id hashed from the hostname, a network address, or a git remote is reversible, which makes "anonymous" a fiction; an earlier ruling to derive it that way was superseded. Loss was accepted: deleting the file minted a new id at the next launch, because recovery would need derivation material that conflicts with anonymity. One harness home was one user and separate homes could not be linked. The file was read once per process, so deleting it mid-run changed nothing until the next launch; concurrent first launches were settled by an exclusive create, the loser rereading the winner's id; and a read-only home got an in-memory id for the process instead of blocking the consumer.
+**An anonymous id is random and never derived.** An id hashed from the hostname, a network address, or a git remote is reversible, which makes "anonymous" a fiction; an earlier ruling to derive it that way was superseded. Loss was accepted: deleting the file minted a new id at the next launch, because recovery would need derivation material that conflicts with anonymity. One harness home was one user and separate homes could not be linked. The file was read once per process, so deleting it mid-run changed nothing until the next launch; concurrent first launches were settled by an exclusive create, the loser rereading the winner's id, although a reread that landed inside the winner's create-to-write window could still leave each process with its own id for that run, converging on the stored value at the next launch; and a read-only home got an in-memory id for the process instead of blocking the consumer.
 
 **Identity is a standalone fact with one owner.** The id lived in its own file, not inside one feed's document, and moved to its own package when a second consumer appeared, so that the command did not depend on an exporter backend and two implementations of one file contract could not drift. The id was created only by an act that used it: an empty remark or a failed credential lookup did not create the file.
 
-**A per-user value never goes into provider-neutral headers.** The attribution helper is static application identity sent by every HTTP adapter; putting a stable per-user value there would have sent it to unrelated providers. The id travelled only in that adapter's own headers, never in the request body, where a field can affect the provider's schema, logging, caching, or tokenization. The recipient was the adapter's resolved base URL, so a configured gateway received the id too and had to be treated as an identity recipient. The header was not tied to the telemetry opt-out, because the provider and the collector are different recipients with different purposes and one switch would have hidden that.
+**A per-user value never goes into provider-neutral headers.** The attribution helper is static application identity sent by every HTTP adapter; putting a stable per-user value there would have sent it to unrelated providers. That adapter already sent a session header so that the provider could correlate turns within one conversation; the user id was added because nothing it sent was stable across sessions. The id travelled only in that adapter's own headers, never in the request body, where a field can affect the provider's schema, logging, caching, or tokenization, and it was never written to the session log. The recipient was the adapter's resolved base URL, so a configured gateway received the id too and had to be treated as an identity recipient. The header was not tied to the telemetry opt-out, because the provider and the collector are different recipients with different purposes and one switch would have hidden that.
 
 ## Alternatives considered
 
-**Keep the command and its event without a consumer.** Not taken: the command was deleted in the change that removed the only consumer of its event. The original design had already rejected a command that records nothing as pointless.
+**Keep the command and its event without a consumer.** Not taken, and the record gives no reason: the command was deleted in the change that removed the only consumer of its event. The original design had shipped in exactly that state, an event with no product or model consumer, before telemetry began to read it.
 
 **Keep the id package after telemetry went.** This was the state between the two removals: the package stayed while that adapter still sent the id, and was deleted with the adapter, its last consumer.
 
@@ -80,7 +80,7 @@ The removed designs had also decided the following.
 
 A user can no longer attach a free-text remark to a session as a whole. Message feedback covers a rating and a note on one assistant message, and it stays local. There is no acknowledgement that names a session's sharing policy, because there is no sharing.
 
-No identifier issued by NEO reaches a model provider or a collector, so a provider cannot correlate NEO's requests across sessions by one. The vendor-specific session and user headers went with that adapter.
+The user id reaches no model provider and no collector, so a provider cannot use it to correlate NEO's requests across sessions. The vendor-specific session and user headers went with that adapter. A session's own id is still handed to the provider SDK, as described above, so requests within one session can be tied together wherever that SDK sends it.
 
 The session event set lost `feedback/record`, and the persistence load path carries a permanent exception list for retired types.
 
