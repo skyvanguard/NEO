@@ -2627,9 +2627,10 @@ function hasPackageSurface(model: PackageModel): boolean {
 }
 
 function isDualFacePackage(manifest: Record<string, unknown>): boolean {
-  const dsh = manifest.dsh
-  const client = dsh !== null && typeof dsh === 'object'
-    ? (dsh as Record<string, unknown>).client
+  // `dsh` is the section's pre-rename key; a package published before the NEO rename still carries it.
+  const section = manifest.neo ?? manifest.dsh
+  const client = section !== null && typeof section === 'object'
+    ? (section as Record<string, unknown>).client
     : undefined
   return client !== null
     && typeof client === 'object'

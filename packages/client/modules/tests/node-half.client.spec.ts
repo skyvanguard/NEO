@@ -21,9 +21,9 @@ afterEach(() => {
 /** Create a resolvable package whose client export points at the returned path. */
 function writePackage(
   packageName: string,
-  metadata: Record<string, unknown> = { dsh: { client: { platform: 'web' } } },
+  metadata: Record<string, unknown> = { neo: { client: { platform: 'web' } } },
 ): string {
-  root ??= realpathSync(mkdtempSync(join(tmpdir(), 'dsh-client-modules-')))
+  root ??= realpathSync(mkdtempSync(join(tmpdir(), 'neo-client-modules-')))
   const pkgRoot = join(root, 'node_modules', ...packageName.split('/'))
   const clientPath = join(pkgRoot, 'lib', 'client.js')
   mkdirSync(pkgRoot, { recursive: true })
@@ -102,10 +102,10 @@ function construct(packageNames: string[]): ClientModuleRegistry {
 }
 
 describe('client bundle activation', () => {
-  it('allows sibling dsh roles', () => {
+  it('allows sibling neo roles', () => {
     const currentName = '@fixture/current-client-field'
     const clientPath = writePackage(currentName, {
-      dsh: {
+      neo: {
         bundle: { patch: './cordis.patch.yml' },
         client: { platform: 'web' },
         profile: { bundles: [] },
@@ -114,6 +114,31 @@ describe('client bundle activation', () => {
     mkdirSync(dirname(clientPath), { recursive: true })
     writeFileSync(clientPath, 'module.exports = {}\n')
     expect(construct([currentName]).graph().entries.map(entry => entry.id)).toEqual([currentName])
+  })
+
+  it('serves a package published with the pre-rename dsh.client section, preferring neo when both exist', () => {
+    const legacyName = '@fixture/legacy-client-field'
+    const legacyPath = writePackage(legacyName, { dsh: { client: { platform: 'web' } } })
+    const shadowedName = '@fixture/shadowed-legacy-field'
+    const shadowedPath = writePackage(shadowedName, {
+      neo: { client: { platform: 'web' } },
+      dsh: { client: { platform: 'tui' } },
+    })
+    for (const clientPath of [legacyPath, shadowedPath]) {
+      mkdirSync(dirname(clientPath), { recursive: true })
+      writeFileSync(clientPath, 'module.exports = {}\n')
+    }
+    expect(construct([legacyName, shadowedName]).graph().entries.map(entry => entry.id))
+      .toEqual([legacyName, shadowedName])
+  })
+
+  it('names the section a malformed client declaration came from', () => {
+    const legacyName = '@fixture/legacy-malformed'
+    writePackage(legacyName, { dsh: { client: { platform: 7 } } })
+    expect(() => construct([legacyName])).toThrow(`${legacyName} dsh.client.platform must be a string`)
+    const currentName = '@fixture/current-malformed'
+    writePackage(currentName, { neo: { client: 'web' } })
+    expect(() => construct([currentName])).toThrow(`${currentName} has a non-object neo.client declaration`)
   })
 
   it('groups missing bundles under one source-build instruction with a package/path list', () => {
