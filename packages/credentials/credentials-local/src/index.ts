@@ -40,7 +40,7 @@ import z from '@neo/schemastery'
 import { watch as chokidarWatch } from 'chokidar'
 import { mkdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { Document, parseDocument, type YAMLError } from 'yaml'
+import { Document, isAlias, isMap, isNode, isScalar, LineCounter, parseDocument, type YAMLError } from 'yaml'
 import { withFileLock, writeFileAtomic } from '@neo/atomic-write'
 import { canonicalizeWatchPath, resolveNeoHome } from '@neo/home-paths'
 import { launchEnvironmentOf } from '@neo/launch-environment'
@@ -140,13 +140,59 @@ function describeYamlError(error: YAMLError): string {
 }
 
 /**
+ * Whether a document key is addressable as a credential reference. The
+ * throwing brand is not used directly on a key because its message quotes
+ * what it rejects.
+ * @param key - the entry's name as the parser read it.
+ * @returns true when the key is a POSIX identifier.
+ */
+function isCredentialRefName(key: string): boolean {
+  try {
+    credentialRef(key)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Locate the entry named `name` for a diagnostic that must not repeat it.
+ * @param document - the parsed document.
+ * @param lineCounter - the line index the parse filled.
+ * @param name - the entry's name as the parser read it.
+ * @returns the position as a message fragment, or the empty string when the
+ *   tree has no scalar key to point at, as with a collection written as a key.
+ */
+function keyPosition(document: Document.Parsed, lineCounter: LineCounter, name: string): string {
+  const keyText = (key: unknown): string | undefined => {
+    const resolved = isAlias(key) ? key.resolve(document) : key
+    if (!isScalar(resolved)) return undefined
+    const text = String(resolved.value)
+    // A null key reads as the empty name, not as the word.
+    return resolved.value === null ? '' : text
+  }
+  const contents: unknown = document.contents
+  const key: unknown = isMap(contents)
+    ? contents.items.find(item => keyText(item.key) === name)?.key
+    : undefined
+  if (!isNode(key)) return ''
+  const range = key.range
+  /* v8 ignore next -- a node the parser produced carries its source range; the guard answers the optional type */
+  if (range === null || range === undefined) return ''
+  const { line, col } = lineCounter.linePos(range[0])
+  return ` at line ${String(line)}, column ${String(col)}`
+}
+
+/**
  * Parse one credentials document into its entries. The document is a strict
  * mapping of {@link CredentialRef} to non-empty string: a non-mapping root, a
  * key that is not a POSIX identifier, a non-string value, and an empty string
  * are all rejected rather than skipped, because this file holds nothing but
  * credentials and a silently ignored entry reads as "the key I stored has no
- * effect". Duplicate keys surface as parser errors. An empty document is an
- * empty store.
+ * effect". Duplicate keys surface as parser errors, and an alias without an
+ * anchor is rejected without its name. An empty document is an empty store.
+ * A diagnostic repeats a key only after it passed the reference grammar: any
+ * other key is described by its line and column.
  * @param text - the document's text.
  * @param filename - absolute path, quoted in errors.
  * @returns the parsed entries, keyed by reference.
@@ -155,25 +201,49 @@ export function parseCredentialsDocument(text: string, filename: string): Map<st
   // `prettyErrors` is on only for `linePos`; `error.message` is never used,
   // because the parser quotes the offending source line and in this document
   // that line is a secret. Only the code and position leave this function, and
-  // the same rule governs every other diagnostic here — a key name is safe to
-  // print, a value is not.
-  const document = parseDocument(text, { prettyErrors: true, uniqueKeys: true })
+  // the same rule governs every other diagnostic here: text from the document
+  // is printed only after it passed the grammar that makes it a reference
+  // name. Anything else is described by its position, because an alias or a
+  // key and a value written the wrong way round put a secret where the name
+  // belongs. The parser's own warnings are off for the same reason: reading a
+  // collection written as a key warns on stderr and quotes it.
+  const lineCounter = new LineCounter()
+  const document = parseDocument(text, { prettyErrors: true, uniqueKeys: true, lineCounter, logLevel: 'error' })
   if (document.errors.length > 0) {
     throw new Error(`credentials-local: invalid document at ${filename}: ${
       document.errors.map(describeYamlError).join('; ')}`)
   }
-  const root: unknown = document.toJS() ?? {}
+  let root: unknown
+  try {
+    root = document.toJS() ?? {}
+  } catch {
+    // The parser accepts an alias whose anchor is missing and fails only when
+    // the tree is read. Its message repeats the alias name, and a value that
+    // starts with `*`, written unquoted, is such an alias: neither the message
+    // nor the error itself leaves this function. Reading the tree can fail for
+    // other reasons too (more aliases than the parser expands, a merge whose
+    // source is not a mapping) that cannot be told apart without that message,
+    // so the report names the likely cause and says that it is one.
+    throw new Error(
+      `credentials-local: ${filename} could not be read, most likely because of a YAML alias`
+      + ' that cannot be resolved; quote any value that starts with "*"',
+    )
+  }
   if (typeof root !== 'object' || root === null || Array.isArray(root)) {
     throw new TypeError(`credentials-local: ${filename} must be a mapping of credential reference to value`)
   }
   const entries = new Map<string, string>()
   for (const [key, value] of Object.entries(root as Record<string, unknown>)) {
-    // credentialRef throws on anything that is not a POSIX identifier, which
-    // is exactly the constraint a stored reference must satisfy to be
-    // addressable through the seam.
-    credentialRef(key)
-    // The key name is quoted, never the value: a wrong-typed entry is still a
-    // secret the user meant to store.
+    // A stored reference must be a POSIX identifier to be addressable through
+    // the seam. A key outside that grammar is located, never repeated.
+    if (!isCredentialRefName(key)) {
+      throw new TypeError(
+        `credentials-local: an entry in ${filename}${keyPosition(document, lineCounter, key)} has a name that is not`
+        + ' a credential reference (letters, digits, and underscores, not starting with a digit)',
+      )
+    }
+    // The admitted key name is quoted, never the value: a wrong-typed entry is
+    // still a secret the user meant to store.
     if (typeof value !== 'string') {
       throw new TypeError(`credentials-local: the value for "${key}" in ${filename} must be a string`)
     }

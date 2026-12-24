@@ -490,8 +490,10 @@ async function summarizeCompaction(
  * Whether a summarizer failure reports that its request exceeded the model
  * context window. The default summarizer rethrows the stream failure as a
  * plain `Error` carrying the failure `code`, so the code is read structurally.
+ * @param error - the value a summarizer or a region transaction threw.
+ * @returns true when the failure carries the canonical context-overflow code.
  */
-function isContextWindowOverflow(error: unknown): boolean {
+export function isContextWindowOverflow(error: unknown): boolean {
   return typeof error === 'object'
     && error !== null
     && 'code' in error

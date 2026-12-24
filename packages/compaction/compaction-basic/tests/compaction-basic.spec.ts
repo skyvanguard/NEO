@@ -308,6 +308,7 @@ describe('compact configuration and defaults', () => {
       maxTokens: 32_768,
       compactionRetries: 1,
       maxOverflowRetries: 1,
+      maxPressureFailures: 3,
       checkpointGuidance: '',
       checkpointWordBudget: 4_000,
       pruneHeadroomRatio: 0.1,
@@ -392,6 +393,17 @@ describe('compact configuration and defaults', () => {
     })
     expect(resolveTargetPolicy(reverse, { provider: 'p', model: 'other' }).checkpointWordBudget).toBe(0)
     expect(resolveTargetPolicy(reverse, { provider: 'p', model: 'm' }).checkpointWordBudget).toBe(3_000)
+  })
+
+  it('carries maxPressureFailures through defaults, exact-model overrides, and the resolved spec', () => {
+    const config = resolveConfig({
+      maxPressureFailures: 5,
+      modelPolicies: [{ provider: 'p', model: 'm', maxPressureFailures: 1 }],
+    })
+    expect(resolveTargetPolicy(config, { provider: 'p', model: 'other' }).maxPressureFailures).toBe(5)
+    const exact = resolveTargetPolicy(config, { provider: 'p', model: 'm' })
+    expect(exact.maxPressureFailures).toBe(1)
+    expect(resolveCompactSpec(exact, 1_000).maxPressureFailures).toBe(1)
   })
 
   it('carries checkpointGuidance through defaults and exact-model overrides', () => {
@@ -553,6 +565,9 @@ describe('compact configuration and defaults', () => {
       [{ maxTokens: 0 }, /maxTokens/],
       [{ compactionRetries: -1 }, /compactionRetries/],
       [{ maxOverflowRetries: -1 }, /maxOverflowRetries/],
+      [{ maxPressureFailures: 0 }, /maxPressureFailures \(0\) must be a positive integer/],
+      [{ maxPressureFailures: 1.5 }, /maxPressureFailures \(1.5\) must be a positive integer/],
+      [{ modelPolicies: [{ provider: MODEL, model: MODEL, maxPressureFailures: -1 }] }, /modelPolicies\[0\]\.maxPressureFailures/],
       [{ auto: 'yes' }, /auto must be a boolean/],
       [{ summarizationProvider: 1 }, /summarizationProvider must be a string/],
       [{ summarizationModel: 1 }, /summarizationModel must be a string/],
@@ -1012,6 +1027,155 @@ describe('pressure measurement and retention', () => {
   })
 })
 
+describe('repeated step-pressure failures', () => {
+  const pausedAfter = (count: number): string =>
+    `step compaction is paused after ${count} consecutive failures until a compaction succeeds or the model changes`
+
+  /** One agent over a conversation above the threshold, with the engine's warnings collected. */
+  function pressured(config: BasicCompactionConfig = {}) {
+    const ctx = createContext()
+    const warnings: string[] = []
+    ctx.logger.warn = ((message: string) => void warnings.push(message)) as typeof ctx.logger.warn
+    const compact = service({ auto: false, thresholdRatio: 0.5, retainTokens: 180, ...config }, ctx)
+    const session = conversation(4)
+    const owner = agent(session, MODEL)
+    const step = (signal = SIGNAL): Promise<CompactionResult | null> =>
+      compact.compactIfNeeded(owner, 'pressure', signal)
+    return { ctx, compact, session, owner, warnings, step }
+  }
+
+  it('stops requesting summaries after maxPressureFailures consecutive failures, until a compaction commits', async () => {
+    const { ctx, compact, session, owner, warnings, step } = pressured({ maxPressureFailures: 2 })
+    compact.error = new Error('summary unavailable')
+
+    await expect(step()).rejects.toThrow('summary unavailable')
+    expect(warnings).toEqual([])
+    await expect(step()).rejects.toThrow('summary unavailable')
+    expect(warnings).toEqual([pausedAfter(2)])
+
+    // Paused: the surface is still above the threshold, and no third request is sent.
+    compact.error = undefined
+    await expect(step()).resolves.toBeNull()
+    await expect(step()).resolves.toBeNull()
+    expect(compact.calls).toHaveLength(2)
+
+    // A step that fails while paused is reported, and the pause is announced once.
+    vi.spyOn(ctx.llm, 'resolveModelInfo').mockRejectedValueOnce(new Error('model lookup failed'))
+    await expect(step()).rejects.toThrow('model lookup failed')
+    expect(warnings).toEqual([pausedAfter(2)])
+
+    // A compaction that commits through another entry point ends the pause.
+    const nodes = session.surface.nodes
+    await compact.compactRegion(nodes[0]!, nodes[1]!, owner, SIGNAL)
+    await expect(step()).resolves.not.toBeNull()
+    expect(compact.calls).toHaveLength(4)
+  })
+
+  it('pauses after one failure when the summary request does not fit the context window', async () => {
+    const { compact, warnings, step } = pressured({ maxPressureFailures: 3 })
+    const overflow = contextOverflow()
+    compact.error = overflow
+
+    await expect(step()).rejects.toBe(overflow)
+    expect(warnings).toEqual([
+      'step compaction is paused because the summary request does not fit the context window '
+      + 'until a compaction succeeds or the model changes',
+    ])
+    // The transaction had already retried over smaller spans before it gave up.
+    const sent = compact.calls.length
+    expect(sent).toBeGreaterThan(1)
+
+    compact.error = undefined
+    await expect(step()).resolves.toBeNull()
+    expect(compact.calls).toHaveLength(sent)
+  })
+
+  it('counts failures per routed model and starts over when the route changes', async () => {
+    const { ctx, compact, session, step } = pressured({ maxPressureFailures: 1 })
+    const route = (provider: string): void => {
+      session.append('request/header', { header: { config: { provider, model: MODEL } }, reason: 'change' })
+    }
+    compact.error = new Error('summary unavailable')
+    await expect(step()).rejects.toThrow('summary unavailable')
+    await expect(step()).resolves.toBeNull()
+    expect(compact.calls).toHaveLength(1)
+
+    route('actual')
+    await expect(step()).rejects.toThrow('summary unavailable')
+    expect(compact.calls).toHaveLength(2)
+
+    // A return to the first route starts over as well, whether the other
+    // route failed in between or needed no summary at all.
+    route(MODEL)
+    await expect(step()).rejects.toThrow('summary unavailable')
+    expect(compact.calls).toHaveLength(3)
+    route('actual')
+    vi.spyOn(ctx.tokenMeter, 'pressureTokens').mockReturnValueOnce(0)
+    await expect(step()).resolves.toBeNull()
+    route(MODEL)
+    await expect(step()).rejects.toThrow('summary unavailable')
+    expect(compact.calls).toHaveLength(4)
+  })
+
+  it('counts only a step whose summary request was spent: not a cancelled one, nor a failure before the request', async () => {
+    const { ctx, compact, warnings, step } = pressured({ maxPressureFailures: 1 })
+    const controller = new AbortController()
+    compact.mutateDuringSummary = () => {
+      controller.abort()
+    }
+    compact.error = new Error('cancelled mid-summary')
+    await expect(step(controller.signal)).rejects.toThrow('cancelled mid-summary')
+
+    const resolveModelInfo = vi.spyOn(ctx.llm, 'resolveModelInfo')
+    resolveModelInfo.mockImplementationOnce((provider, model) => Promise.resolve({ provider, id: model, name: model }))
+    await expect(step()).rejects.toThrow(/no context capacity/)
+    resolveModelInfo.mockRejectedValueOnce(new Error('model lookup failed'))
+    await expect(step()).rejects.toThrow('model lookup failed')
+    expect(warnings).toEqual([])
+
+    compact.mutateDuringSummary = undefined
+    compact.error = undefined
+    await expect(step()).resolves.not.toBeNull()
+    expect(compact.calls).toHaveLength(2)
+  })
+
+  it('keeps the count across a step that needed no summary', async () => {
+    const { ctx, compact, warnings, step } = pressured({ maxPressureFailures: 2 })
+    compact.error = new Error('summary unavailable')
+    await expect(step()).rejects.toThrow('summary unavailable')
+
+    // Pressure is gone for one step: nothing was requested, so nothing shows a summary can be written.
+    vi.spyOn(ctx.tokenMeter, 'pressureTokens').mockReturnValueOnce(0)
+    await expect(step()).resolves.toBeNull()
+    expect(warnings).toEqual([])
+
+    await expect(step()).rejects.toThrow('summary unavailable')
+    expect(warnings).toEqual([pausedAfter(2)])
+    await expect(step()).resolves.toBeNull()
+    expect(compact.calls).toHaveLength(2)
+  })
+
+  it('counts a step whose checkpoint committed and still left pressure at the threshold', async () => {
+    const nonConverging: BasicCompactionConfig = { compactionRetries: 0, thresholdRatio: 0.3 }
+    const largeSummary = (): ContentBlock[] =>
+      Array.from({ length: 7 }, (_, index) => ({ type: 'text', text: `summary ${index}` }))
+
+    const { compact, session, step } = pressured({ ...nonConverging, maxPressureFailures: 1 })
+    compact.summary = largeSummary()
+    await expect(step()).rejects.toThrow(/still above threshold after 1 compaction attempts/)
+    expect(session.events.some(event => event.type === 'compaction/summary')).toBe(true)
+    await expect(step()).resolves.toBeNull()
+    expect(compact.calls).toHaveLength(1)
+
+    // With one more failure allowed, the same second step spends another summary.
+    const control = pressured({ ...nonConverging, maxPressureFailures: 2 })
+    control.compact.summary = largeSummary()
+    await expect(control.step()).rejects.toThrow(/still above threshold after 1 compaction attempts/)
+    await expect(control.step()).rejects.toThrow()
+    expect(control.compact.calls).toHaveLength(2)
+  })
+})
+
 describe('optional model-free tool-result pruning', () => {
   const pruneConfig = { thresholdChars: 100, headChars: 20, tailChars: 10 }
 
@@ -1186,6 +1350,84 @@ describe('optional model-free tool-result pruning', () => {
       await expect(compact.compactIfNeeded(agent(session, MODEL), 'pressure', controller.signal))
         .rejects.toThrow('cancelled mid-summary')
       expect(pruned(session)).toBe(false)
+    })
+
+    it('counts the failed summary even when the pruning pass then throws', async () => {
+      const session = toolConversation()
+      const compact = new TestCompactionEngine(clearable(session).ctx, { ...failing, maxPressureFailures: 1 })
+      const owner = agent(session, MODEL)
+      compact.error = new Error('summary unavailable')
+      const pruneSession = vi.spyOn(ToolResultPruner.prototype, 'pruneSession').mockImplementationOnce(() => {
+        throw new Error('pruner exploded')
+      })
+
+      await expect(compact.compactIfNeeded(owner, 'pressure', SIGNAL)).rejects.toThrow('pruner exploded')
+      // The failure was counted before the pass ran, so this step is paused.
+      await expect(compact.compactIfNeeded(owner, 'pressure', SIGNAL)).resolves.toBeNull()
+      pruneSession.mockRestore()
+      expect(compact.calls).toHaveLength(1)
+    })
+
+    describe('and repeated failures have paused the summary request', () => {
+      const paused: BasicCompactionConfig = { ...failing, maxPressureFailures: 1 }
+
+      /**
+       * An engine paused by one failed summary while no pruner was loaded, so
+       * the surface is still untouched. The optional pruner is installed
+       * afterwards, in a window whose threshold its pass clears by 100 tokens.
+       */
+      async function pausedOnUnprunedSurface(session: Session) {
+        const probe = createContext()
+        const total = probe.tokenMeter.measure(session).totalTokens
+        const relief = new ToolResultPruner(probe, pruneConfig).previewSession(session).tokensRemoved
+        const thresholdTokens = total - relief + 100
+        const ctx = createContext(2 * thresholdTokens)
+        const compact = new TestCompactionEngine(ctx, paused)
+        const owner = agent(session, MODEL)
+        compact.error = new Error('summary unavailable')
+        await expect(compact.compactIfNeeded(owner, 'pressure', SIGNAL)).rejects.toThrow('summary unavailable')
+        compact.error = undefined
+        void new ToolResultPruner(ctx, pruneConfig)
+        return { ctx, thresholdTokens, compact, owner }
+      }
+
+      it('prunes when that alone clears the threshold, without a summary request', async () => {
+        const session = toolConversation()
+        const { ctx, thresholdTokens, compact, owner } = await pausedOnUnprunedSurface(session)
+
+        await expect(compact.compactIfNeeded(owner, 'pressure', SIGNAL)).resolves.toBeNull()
+        expect(compact.calls).toHaveLength(1)
+        expect(pruned(session)).toBe(true)
+        expect(ctx.tokenMeter.measure(session).totalTokens).toBe(thresholdTokens - 100)
+      })
+
+      it('leaves the surface alone when pruning would not clear the threshold', async () => {
+        const ctx = createContext(2_000)
+        void new ToolResultPruner(ctx, pruneConfig)
+        const compact = new TestCompactionEngine(ctx, paused)
+        compact.error = new Error('summary unavailable')
+        const session = toolConversation()
+        const owner = agent(session, MODEL)
+
+        await expect(compact.compactIfNeeded(owner, 'pressure', SIGNAL)).rejects.toThrow('summary unavailable')
+        await expect(compact.compactIfNeeded(owner, 'pressure', SIGNAL)).resolves.toBeNull()
+        expect(compact.calls).toHaveLength(1)
+        expect(pruned(session)).toBe(false)
+      })
+
+      it('leaves the surface alone when the step was cancelled', async () => {
+        const session = toolConversation()
+        const { ctx, thresholdTokens, compact, owner } = await pausedOnUnprunedSurface(session)
+        const controller = new AbortController()
+        vi.spyOn(ctx.llm, 'resolveModelInfo').mockImplementationOnce((provider, model) => {
+          controller.abort()
+          return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: 2 * thresholdTokens } })
+        })
+
+        await expect(compact.compactIfNeeded(owner, 'pressure', controller.signal)).resolves.toBeNull()
+        expect(compact.calls).toHaveLength(1)
+        expect(pruned(session)).toBe(false)
+      })
     })
   })
 
@@ -2310,6 +2552,31 @@ describe('automatic listener and loader composition', () => {
 
     await expect(preStep(ctx, agent(session, MODEL))).resolves.toEqual({ kind: 'enter', messages: [] })
     expect(warnings).toContainEqual(expect.stringContaining('temporary failure'))
+    expect(session.events.some(event => event.type === 'compaction/summary')).toBe(false)
+  })
+
+  it('stops requesting a summary at every step once three steps in a row have failed', async () => {
+    const ctx = createContext()
+    const warnings: string[] = []
+    ctx.logger.warn = ((message: string) => void warnings.push(message)) as typeof ctx.logger.warn
+    const compact = new TestCompactionEngine(ctx, {
+      thresholdRatio: 0.5,
+      retainTokens: 180,
+    })
+    compact.error = new Error('summary unavailable')
+    const session = conversation(4)
+    const owner = agent(session, MODEL)
+
+    for (let step = 0; step < 5; step += 1) {
+      await expect(preStep(ctx, owner)).resolves.toEqual({ kind: 'enter', messages: [] })
+    }
+
+    // Three failed requests, then two steps that continue the turn without one.
+    expect(compact.calls).toHaveLength(3)
+    expect(warnings.filter(message => message.startsWith('step compaction failed'))).toHaveLength(3)
+    expect(warnings.filter(message => message.startsWith('step compaction is paused'))).toEqual([
+      'step compaction is paused after 3 consecutive failures until a compaction succeeds or the model changes',
+    ])
     expect(session.events.some(event => event.type === 'compaction/summary')).toBe(false)
   })
 

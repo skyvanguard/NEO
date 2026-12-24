@@ -2475,7 +2475,18 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
         // those tools, and composing anything else would strand the tool calls
         // it already carries. Now that no model-facing row sits in the host
         // plane, composing nothing would leave the child with no tools at all.
-        const forkComposition = await composeAgent(resolveSessionPreset(source))
+        // A preset the roster no longer declares is refused here, before
+        // anything is stored, and with the same code session creation gives.
+        let forkComposition: Awaited<ReturnType<typeof composeAgent>>
+        try {
+          forkComposition = await composeAgent(resolveSessionPreset(source))
+        } catch (error: unknown) {
+          return presetFailure(request, error) ?? err(request, {
+            code: 'internal',
+            message: `failed to resolve the agent preset of session "${sessionId}": ${String(error)}`,
+            details: {},
+          })
+        }
         try {
           const childHandle = await ctx.agents.create({
             sessionId: childId,
@@ -2493,7 +2504,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
           })
           trackSessionHandle(childHandle)
         } catch (error: unknown) {
-          return err(request, {
+          // A preset that resolves and then fails to mount is a preset refusal too.
+          return presetFailure(request, error) ?? err(request, {
             code: 'internal',
             message: `failed to fork session "${sessionId}": ${String(error)}`,
             details: {},

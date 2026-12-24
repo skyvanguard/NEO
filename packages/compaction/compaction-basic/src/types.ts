@@ -25,6 +25,16 @@ export interface CompactionPolicyConfig {
   /** Maximum retries after canonical context overflow; `0` disables recovery. Defaults to `1`. */
   maxOverflowRetries?: number
   /**
+   * Consecutive steps on one routed model whose summary request failed before
+   * steps stop requesting summaries. One failure because the summary request
+   * does not fit the context window stops them at once. A compaction that
+   * commits through any entry point, or a change of the routed model, resumes
+   * them; a step that needs no summary neither counts nor ends the run.
+   * Context-overflow recovery is a separate entry with its own
+   * `maxOverflowRetries`. Positive integer; defaults to `3`.
+   */
+  maxPressureFailures?: number
+  /**
    * Domain-specific preservation guidance appended to the compaction checkpoint
    * instruction, so a deployment can make the summary retain facts the generic
    * coding template does not prompt for (e.g. a pentest deployment preserving
@@ -95,6 +105,7 @@ interface ResolvedPolicyFields {
   readonly maxTokens: number
   readonly compactionRetries: number
   readonly maxOverflowRetries: number
+  readonly maxPressureFailures: number
   readonly checkpointGuidance: string
   readonly checkpointWordBudget: number
   readonly pruneHeadroomRatio: number
