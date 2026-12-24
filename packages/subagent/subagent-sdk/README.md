@@ -95,3 +95,4 @@ Append-only; newly visible content follows the reusable request prefix and does 
 - **No optional start-time capabilities** — the parent cannot enforce `outputSchema`, depth, tool filters, or persona inside the child process; configure the child's own `cordis.yml` instead.
 - **The child's transcript stays in the child's own session root** — the parent log records only the delegation tool call/result (the seam's child-isolation rule); the streamed `session.event` channel is consumed for output extraction, not bridged into the parent log.
 - **Local child processes only** — the resolved cwd is a local path; a remote runtime would need its own backend.
+- **A default provider name is not handed back at run time** — a row left on the default names does not take a default name back when the row that claimed it is removed or renamed at run time, so such an edit can report `DUPLICATE_PROVIDER` for a name a restart resolves.
