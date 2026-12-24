@@ -111,7 +111,8 @@ describe('ConversationController', () => {
     const sendOne = async (name: string, type: string): Promise<string> => {
       const [attachment] = b.root.createDraftImages([new File([Uint8Array.of(1, 2, 3)], name, { type })])
       await b.root.sendSession(session, '', [attachment!.id], 'queue')
-      const content = b.prompt.mock.lastCall![0] as { type: string; text: string }[]
+      // The mock is declared without parameters; what it was called with is read as the call it records.
+      const [content] = b.prompt.mock.lastCall as unknown as [{ type: string; text: string }[], string]
       expect(content).toHaveLength(1)
       return content[0]!.text
     }
