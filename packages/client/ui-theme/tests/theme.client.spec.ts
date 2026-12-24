@@ -200,6 +200,27 @@ describe('ThemeRuntime', () => {
     expect(inspected).not.toContain('--dsh-scrollbar-thumb')
   })
 
+  it('rewrites the five retired --ds- base tokens and leaves any other --ds- name to its owner', () => {
+    const { theme } = make()
+    const pair = (value: string): { light: string; dark: string } => ({ light: value, dark: value })
+    theme.overrideTokens('legacy', {
+      '--ds-font-family-code': pair('code'),
+      '--ds-ease-in-out': pair('ease'),
+      '--ds-transition-duration': pair('normal'),
+      '--ds-transition-duration-fast': pair('fast'),
+      '--ds-transition-duration-slow': pair('slow'),
+      '--ds-plugin-own': pair('own'),
+    })
+    expect(theme.getTheme().active.tokens).toEqual({
+      '--neo-font-family-code': 'code',
+      '--neo-ease-in-out': 'ease',
+      '--neo-transition-duration': 'normal',
+      '--neo-transition-duration-fast': 'fast',
+      '--neo-transition-duration-slow': 'slow',
+      '--ds-plugin-own': 'own',
+    })
+  })
+
   it('keeps the --neo-* entry when one layer spells a token both ways, in either key order', () => {
     const { theme } = make()
     const current = { light: 'current', dark: 'current' }

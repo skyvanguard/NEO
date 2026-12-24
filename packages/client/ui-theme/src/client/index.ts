@@ -334,6 +334,10 @@ export class ThemeRuntime {
  * Token-name prefixes retired by the `--neo-*` rename, each with its
  * replacement, so an override layer written against the old names keeps
  * applying. The brand-scale entry precedes `--dsw-`, which would claim it.
+ * The `--ds-` family is listed by token name rather than by its bare prefix,
+ * which is generic enough for a plugin to use on variables of its own; those
+ * pass through. Its rows still match as prefixes, which is how the duration
+ * row covers the `-fast` and `-slow` variants.
  * Deliberately absent from the public JSDoc: the inspection catalog the model
  * reads is generated from it and should teach only the current names.
  */
@@ -341,6 +345,9 @@ const LEGACY_TOKEN_PREFIXES: readonly (readonly [legacy: string, current: string
   ['--dsw-static-deepseek-', '--neo-static-brand-'],
   ['--dsw-', '--neo-'],
   ['--dsh-', '--neo-'],
+  ['--ds-font-family-code', '--neo-font-family-code'],
+  ['--ds-ease-in-out', '--neo-ease-in-out'],
+  ['--ds-transition-duration', '--neo-transition-duration'],
 ])
 
 /**
