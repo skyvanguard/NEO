@@ -212,7 +212,7 @@ describe('toPiContext', () => {
     })
     expect(context.messages[0]).toMatchObject({
       role: 'assistant',
-      api: 'dsh-foreign',
+      api: 'neo-foreign',
       provider: 'zai',
       model: 'old-model',
     })
@@ -460,7 +460,7 @@ describe('toPiContext', () => {
       })],
     }).messages[0]).toMatchObject({
       role: 'assistant',
-      api: 'dsh-foreign',
+      api: 'neo-foreign',
       content: [{ type: 'thinking', thinking: 'done' }],
     })
   })
@@ -480,7 +480,7 @@ describe('toPiContext', () => {
       })],
     }).messages[0]).toMatchObject({
       role: 'assistant',
-      api: 'dsh-foreign',
+      api: 'neo-foreign',
       provider: 'zai',
       model: 'glm-5.2',
       content: [{ type: 'text', text: 'done' }],
@@ -514,7 +514,7 @@ describe('toPiContext', () => {
       })],
     }).messages[0]).toMatchObject({
       role: 'assistant',
-      api: 'dsh-foreign',
+      api: 'neo-foreign',
       provider: 'zai',
       model: 'glm-5.2',
       content: [{ type: 'text', text: 'done' }],

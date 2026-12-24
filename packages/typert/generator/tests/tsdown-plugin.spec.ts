@@ -74,7 +74,7 @@ describe('typertPlugin', () => {
 
   it('skips outputs that do not identify a Typert contributor', async () => {
     const plugin = typertPlugin()
-    expect(plugin.name).toBe('dsh-typert-generator')
+    expect(plugin.name).toBe('neo-typert-generator')
     plugin.writeBundle({})
 
     const root = await workspace()
