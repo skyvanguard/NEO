@@ -304,6 +304,15 @@ describe('image draft rail', () => {
     expect(overTotal.view.getByRole('alert').textContent).toContain('图片总大小超过 2MB')
     expect(overTotal.props.addImages).not.toHaveBeenCalled()
     cleanup()
+    // A document on the rail is no image: neither its size nor its presence counts against the image limits.
+    const video = new File([new ArrayBuffer(1024 * 1024 * 3)], 'demo.mp4', { type: 'video/mp4' })
+    const heldVideo = { kind: 'document' as const, id: 'draft-2' as DraftAttachmentId, file: video, previewUrl: 'data:,' }
+    const beside = bench({ addImages: vi.fn(() => null), imageLimits: limits, attachments: [heldVideo] })
+    const pair = [png(16, 'one.png'), png(16, 'two.png')]
+    drop(pair)
+    expect(beside.props.addImages).toHaveBeenCalledWith(pair)
+    expect(beside.view.queryByRole('alert')).toBeNull()
+    cleanup()
     // Within every limit: the batch passes through to addImages.
     const within = bench({ addImages: vi.fn(() => null), imageLimits: limits })
     const fits = png(16, 'fits.png')

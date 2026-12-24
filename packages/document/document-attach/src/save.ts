@@ -28,6 +28,12 @@ export class InvalidAttachmentError extends Error {
 /** Everything outside this safe set becomes an underscore in a saved name. */
 const SAFE_NAME_ALLOWED = /[^a-zA-Z0-9._-]/g
 
+/** Longest saved name, extension included. */
+const SAFE_NAME_MAX_CHARS = 200
+
+/** The extension a name too long keeps: a dot and a few letters or digits at its very end. */
+const KEPT_EXTENSION = /\.[A-Za-z0-9]{1,16}$/
+
 /**
  * Split a safe basename into stem and extension so a uniqueness suffix lands
  * before the extension (`report.pdf` → `report-1.pdf`, not `report.pdf-1`). A
@@ -44,7 +50,8 @@ function splitExtension(name: string): { base: string; ext: string } {
 /**
  * Reduce a supplied file name to a safe basename: strip any directory parts,
  * keep only `[A-Za-z0-9._-]` (so no separators or control characters survive),
- * drop leading dots (no hidden/`..` names), and bound the length.
+ * drop leading dots (no hidden/`..` names), and bound the length. A name too
+ * long is cut ahead of its extension, which the tools that open the file go by.
  * @param fileName - the client-supplied name.
  * @returns a safe basename, never empty.
  */
@@ -55,8 +62,9 @@ export function safeBaseName(fileName: string): string {
   // up to the last separator always yields a string (no undefined branch).
   const stripped = fileName.replace(/^.*[/\\]/, '')
   const base = stripped.replace(SAFE_NAME_ALLOWED, '_').replace(/^\.+/, '')
-  const bounded = base.slice(0, 200)
-  return bounded === '' ? 'attachment' : bounded
+  if (base.length <= SAFE_NAME_MAX_CHARS) return base === '' ? 'attachment' : base
+  const extension = KEPT_EXTENSION.exec(base)?.[0] ?? ''
+  return `${base.slice(0, SAFE_NAME_MAX_CHARS - extension.length)}${extension}`
 }
 
 /**
