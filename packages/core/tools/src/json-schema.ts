@@ -6,7 +6,10 @@
  * type-correct scalar `enum`/`const`, and exact-one `oneOf`.
  *
  * Unsupported or misplaced keywords reject rather than being accepted without
- * enforcement. Consumers that require an object root apply
+ * enforcement. A string `$schema` is accepted on any node and never
+ * interpreted: it names the dialect the schema was written in and constrains
+ * no value, and every supported keyword means the same in JSON Schema draft-06
+ * through 2020-12. Consumers that require an object root apply
  * {@link assertObjectJsonSchema} before accepting input.
  * @module dsh-tools/json-schema
  */
@@ -26,7 +29,9 @@ type JsonSchemaScalarType = Exclude<JsonSchemaType, 'object' | 'array'>
 /**
  * One raw JSON Schema node in the enforced subset. The optional fields express
  * the external wire schema; {@link assertSupportedJsonSchema} rejects invalid
- * combinations before a caller treats the node as trusted.
+ * combinations before a caller treats the node as trusted. An asserted node
+ * may also carry a string `$schema`; no consumer reads it, so the interface
+ * does not declare it.
  */
 export interface JsonSchemaNode {
   /** Omit with no constraints for any JSON value, or use `oneOf`. */
@@ -84,6 +89,8 @@ const CONSTRAINT_KEYWORDS = new Set([
   'const',
 ])
 const ANNOTATION_KEYWORDS = new Set(['description', 'title', 'default', 'examples'])
+/** Dialect declaration: accepted as a string on any node, never interpreted. */
+const DIALECT_KEYWORD = '$schema'
 const SCHEMA_TYPES: readonly JsonSchemaType[] = ['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']
 
 /* jscpd:ignore-start -- this realm boundary mirrors the session-owned lossless-JSON intrinsic test */
@@ -256,6 +263,10 @@ function checkSchemaNode(root: unknown, rootPath: string, violations: string[], 
 
     for (const key of Object.keys(node)) {
       if (CONSTRAINT_KEYWORDS.has(key)) continue
+      if (key === DIALECT_KEYWORD) {
+        if (typeof node[key] !== 'string') violations.push(`${path}.${key} must be a string`)
+        continue
+      }
       if (ANNOTATION_KEYWORDS.has(key)) {
         try {
           if (!isJsonValue(node[key])) violations.push(`${path}.${key} annotation must be lossless JSON data`)
@@ -264,7 +275,7 @@ function checkSchemaNode(root: unknown, rootPath: string, violations: string[], 
         }
         continue
       }
-      violations.push(`${path}.${key} is not a supported keyword (subset: type/oneOf/properties/required/additionalProperties/items/enum/const + annotations)`)
+      violations.push(`${path}.${key} is not a supported keyword (subset: type/oneOf/properties/required/additionalProperties/items/enum/const + annotations + $schema)`)
     }
     if (Object.hasOwn(node, 'description') && typeof node.description !== 'string') {
       violations.push(`${path}.description must be a string`)

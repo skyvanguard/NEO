@@ -82,7 +82,7 @@ Every MCP tool has two names: the raw MCP name (sent on the wire in `tools/call`
 
 #### What the model sees
 
-After initial discovery succeeds, each advertised MCP tool appears as a native tool named `mcp__<serverName>__<rawName>` (or its deterministic normalized form), with the server-provided description and input schema. A successful re-sync — including the one after an automatic reconnect — replaces the generation; plugin disposal or an exhausted reconnect budget removes it.
+After initial discovery succeeds, each advertised MCP tool appears as a native tool named `mcp__<serverName>__<rawName>` (or its deterministic normalized form), with the server-provided description and input schema. Under [Code Mode](../../core/tools/README.md#code-mode) the same tool is a `tools` binding instead: its argument type is generated from the input schema, and the `structuredContent` field of its result type from the advertised output schema, when each lies within the [harness schema subset](../../core/tools/README.md#enforced-raw-json-schema-subset); a `$schema` dialect declaration, which the MCP TypeScript SDK adds to every schema it generates, does not take a schema out of the subset. A successful re-sync — including the one after an automatic reconnect — replaces the generation; plugin disposal or an exhausted reconnect budget removes it.
 
 #### Token effect
 
@@ -115,3 +115,4 @@ Append-only; newly visible content follows the reusable request prefix and does 
 - **Streamable HTTP follows redirects only within the same origin** — the MCP SDK's default. A configured `url` that redirects to another host fails to connect, and the configured `headers` are never sent there; configure the final URL.
 - **Native non-text rendering is lossy** — image, audio, and resource payloads become placeholders in model context even though the execution-local canonical value preserves their JSON blocks. Richer Native multimedia projection is deferred.
 - **Unsupported MCP output schemas are not enforced** — `structuredContent` falls back to `JsonValue` when the advertised schema uses vocabulary outside the harness subset.
+- **An input schema outside the harness subset is untyped in Code Mode** — one keyword the subset does not implement (`minimum`, `maxLength`, `pattern`, `format`, `anyOf`, `$ref`, and the like) makes the whole generated argument type `unknown`, so the model has only the tool description to write the call from. Native presentation is unaffected: the server's schema reaches the model as sent. The bridge validates arguments in neither presentation; the server does.

@@ -21,6 +21,7 @@ import { z } from 'zod'
 import SystemPrompt from '@neo/system-prompt'
 import ToolRuntime from '@neo/tools'
 import { CallId } from '@neo/llm'
+import { CodeRuntime, type CodeRunResult } from '@neo/code-runtime'
 import { apply } from '@neo/mcp-client/src/index.ts'
 import { publicToolName } from '@neo/mcp-client/src/tools.ts'
 import type { Config } from '@neo/mcp-client'
@@ -39,6 +40,25 @@ async function mountRegistry(): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
+  return ctx
+}
+
+/** Stand-in runtime: Code Mode needs one to choose the SDK language, and no test here runs a program. */
+class IdleTypeScriptRuntime extends CodeRuntime {
+  readonly language = 'typescript'
+  readonly isolation = 'none'
+
+  run(): Promise<CodeRunResult> {
+    return Promise.reject(new Error('the MCP e2e suite never runs a program'))
+  }
+}
+
+/** A registry that presents its tools through Code Mode, so an assembly carries the generated SDK. */
+async function mountCodeModeRegistry(): Promise<Context> {
+  const ctx = new Context()
+  await ctx.plugin(SystemPrompt)
+  await ctx.plugin(ToolRuntime, { mode: 'code' })
+  await ctx.plugin(IdleTypeScriptRuntime)
   return ctx
 }
 
@@ -341,6 +361,67 @@ describe('server-everything — official test server', () => {
     expect(result.isError).toBe(false)
     expect(textOf(result.content[0])).toContain('[image: image/png, content discarded]')
   })
+
+  it('returns get-structured-content through its advertised output schema', async () => {
+    const result = await ctx.tools.execute({
+      signal: testToolSignal,
+      callId: nextCallId(), name: 'mcp__everything__get-structured-content', arguments: { location: 'Chicago' },
+    })
+    if (result.isError) throw new Error(`expected a structured result, got ${JSON.stringify(result.content)}`)
+    expect(result.value).toMatchObject({
+      structuredContent: {
+        temperature: expect.any(Number) as unknown,
+        conditions: expect.any(String) as unknown,
+        humidity: expect.any(Number) as unknown,
+      },
+    })
+  })
+
+  it('generates typed Code Mode signatures from schemas that declare their dialect', async () => {
+    const codeCtx = await mountCodeModeRegistry()
+    try {
+      await apply(codeCtx, config)
+      // The reference server builds its schemas with the MCP SDK, which adds
+      // `$schema` to each one. If it stops, this test no longer covers a
+      // declared dialect, and the two `toHaveProperty` assertions say so.
+      const wire = codeCtx.tools.schemas().find(schema => schema.name === 'mcp__everything__echo')
+      expect(wire?.parameters).toHaveProperty('$schema')
+
+      const assembly = await codeCtx.systemPrompt.assemble()
+      const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+      // Property descriptions are the server's prose: drop the doc comments
+      // they produce and assert the types.
+      const types = sdk.replace(/^ *\/\*\* .* \*\/\n/gm, '')
+      expect(types).toContain([
+        '  mcp__everything__echo: {',
+        '    message: string;',
+        '  } & Record<string, JsonValue>;',
+      ].join('\n'))
+      expect(types).toContain([
+        '  "mcp__everything__get-sum": {',
+        '    a: number;',
+        '    b: number;',
+        '  } & Record<string, JsonValue>;',
+      ].join('\n'))
+      // The advertised output schema declares its dialect too: the result type
+      // names its fields in place of an unconstrained JsonValue.
+      const structured = codeCtx.tools.get('mcp__everything__get-structured-content')?.output.schema.properties?.structuredContent
+      expect(structured).toHaveProperty('$schema')
+      expect(types).toContain([
+        '  "mcp__everything__get-structured-content": {',
+        '    content: JsonValue[];',
+        '    structuredContent: {',
+        '      temperature: number;',
+        '      conditions: string;',
+        '      humidity: number;',
+        '    };',
+        '  };',
+      ].join('\n'))
+    } finally {
+      await codeCtx.fiber.dispose()
+      await sleep(500)
+    }
+  }, 60_000)
 })
 
 // ---- @modelcontextprotocol/server-filesystem ----

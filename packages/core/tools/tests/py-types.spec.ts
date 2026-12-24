@@ -206,6 +206,38 @@ describe('renderToolsSdkPy', () => {
     expect(text).toContain('from typing import NotRequired, Protocol, TypedDict')
   })
 
+  it('types a tool whose schemas declare a dialect exactly as the same tool without the declaration', () => {
+    const parameters = {
+      type: 'object',
+      properties: { message: { type: 'string', description: 'Message to echo' }, times: { type: 'integer' } },
+      required: ['message'],
+    }
+    const output = {
+      type: 'object' as const,
+      properties: { echoed: { type: 'string' as const } },
+      required: ['echoed'],
+      additionalProperties: false,
+    }
+    const bare: ToolSdkSchema = { name: 'echo', description: 'Echo a message.', parameters, output }
+    const declared = {
+      ...bare,
+      parameters: { ...parameters, $schema: 'http://json-schema.org/draft-07/schema#' },
+      output: { ...output, $schema: 'https://json-schema.org/draft/2020-12/schema' },
+    }
+
+    const text = renderToolsSdkPy([declared])
+
+    expect(text).toBe(renderToolsSdkPy([bare]))
+    expect(text).toContain('class EchoArgs(TypedDict):')
+    expect(text).toContain('    message: str')
+    expect(text).toContain('    times: NotRequired[int]')
+    expect(text).toContain('async def echo(self, args: EchoArgs) -> EchoOutput:')
+    // A keyword the subset does not implement still costs the whole signature.
+    const ranged = { ...declared, parameters: { ...declared.parameters, properties: { message: { type: 'string', minLength: 1 } } } }
+    expect(renderToolsSdkPy([ranged])).toContain('async def echo(self, args: Any) -> EchoOutput:')
+    expect(jsonSchemaToPy({ $schema: 'http://json-schema.org/draft-07/schema#', type: 'integer' })).toBe('int')
+  })
+
   it('prefixes Tool when a name CamelCases to a non-letter head, and degrades a malformed schema to Any', () => {
     const tool: ToolSdkSchema = {
       name: '1st-tool', // subscript path; CamelCases to "1stTool" → prefixed "Tool1stTool"

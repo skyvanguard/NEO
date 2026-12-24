@@ -177,4 +177,40 @@ describe('renderToolsSdk', () => {
     expect(text).toContain('interface ToolArgsMap {}')
     expect(text).toContain('interface ToolOutputMap {}')
   })
+
+  it('types a tool whose schemas declare a dialect exactly as the same tool without the declaration', () => {
+    const parameters = {
+      type: 'object',
+      properties: { message: { type: 'string', description: 'Message to echo' }, times: { type: 'integer' } },
+      required: ['message'],
+    }
+    const output = {
+      type: 'object' as const,
+      properties: { echoed: { type: 'string' as const } },
+      required: ['echoed'],
+      additionalProperties: false,
+    }
+    const bare: ToolSdkSchema = { name: 'echo', description: 'Echo a message.', parameters, output }
+    const declared = {
+      ...bare,
+      parameters: { ...parameters, $schema: 'http://json-schema.org/draft-07/schema#' },
+      output: { ...output, $schema: 'https://json-schema.org/draft/2020-12/schema' },
+    }
+
+    const text = renderToolsSdk([declared])
+
+    expect(text).toBe(renderToolsSdk([bare]))
+    expect(text).toContain([
+      '  /** Echo a message. */',
+      '  echo: {',
+      '    /** Message to echo */',
+      '    message: string;',
+      '    times?: number;',
+      '  } & Record<string, JsonValue>;',
+    ].join('\n'))
+    expect(text).toContain(['  echo: {', '    echoed: string;', '  };'].join('\n'))
+    // A keyword the subset does not implement still costs the whole signature.
+    const ranged = { ...declared, parameters: { ...declared.parameters, properties: { message: { type: 'string', minLength: 1 } } } }
+    expect(renderToolsSdk([ranged])).toContain('  echo: unknown;')
+  })
 })
