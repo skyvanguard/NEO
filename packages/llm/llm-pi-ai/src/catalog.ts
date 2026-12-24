@@ -170,7 +170,7 @@ function catalogProviderTakesApiKey(provider: string): boolean {
  * pi-ai's own provider union, so an upgrade that drops one of these ids fails
  * compilation here instead of leaving a stale exclusion behind.
  *
- * - `deepseek`: NEO carries no DeepSeek integration.
+ * - `deepseek`: NEO carries no integration for that vendor.
  */
 const UNOFFERED_CATALOG_PROVIDERS: ReadonlySet<string> = new Set<BuiltinProvider>(['deepseek'])
 

@@ -46,8 +46,8 @@ export const MAX_WRITE_BATCH_DELAY_MS = MAX_TIMER_DELAY_MS
 const RETIRED_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   // `/feedback` command remark (`@neo/command-feedback`, removed with session telemetry).
   'feedback/record',
-  // DeepSeek-backed `web_search` request record (`@neo/web-search-deepseek`,
-  // removed with the DeepSeek search provider).
+  // Request record of the vendor search provider's `web_search`, removed
+  // with that provider.
   'web/deepseek-search-llm-request',
 ])
 

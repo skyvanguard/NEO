@@ -54,8 +54,6 @@ export const RETIRED_NAME_ALLOWLIST: RetiredNameAllowlist = {
   paths: [
     { path: 'LICENSE', reason: 'copyright line of the upstream licence, which must be preserved verbatim' },
     { path: 'THIRD_PARTY_NOTICES.md', reason: 'generated notices: upstream repository URLs of the vendored packages' },
-    { path: 'vendor/', reason: 'vendored upstream source and its provenance manifest; edits follow the vendoring procedure' },
-    { path: 'patches/', reason: 'dependency patches: a patched module still reads the pre-rename environment variable' },
     { path: 'pnpm-lock.yaml', reason: 'integrity hashes are random base64 and can spell any three letters' },
     { path: '.agents/notes/archived/', reason: 'hash-sealed archive of frozen Agent Notes; its content and file names never change' },
     { path: 'scripts/verify-retired-names.ts', reason: 'the gate: its patterns are the retired spellings' },
@@ -67,6 +65,8 @@ export const RETIRED_NAME_ALLOWLIST: RetiredNameAllowlist = {
     { file: 'README.md', count: 3, reason: FORK_PROVENANCE },
     { file: 'packages/context/progress-updates/README.md', count: 1, reason: 'port provenance: names the upstream project and commit' },
     { file: 'packages/context/progress-updates/src/index.ts', count: 1, reason: 'port provenance: names the upstream project and commit' },
+    { file: 'vendor/README.md', count: 7, reason: 'provenance manifest: source repository URLs of the vendored packages' },
+    { file: 'vendor/hmr/src/index.ts', count: 1, reason: 'modification marker in vendored source, signed with the upstream project name' },
 
     { file: 'apps/cli/reference/README.md', count: 1, reason: MANIFEST_SECTION },
     { file: 'apps/cli/src/plugin.ts', count: 1, reason: MANIFEST_SECTION },
@@ -85,15 +85,14 @@ export const RETIRED_NAME_ALLOWLIST: RetiredNameAllowlist = {
     { file: 'packages/client/runtime/tests/store.client.spec.ts', count: 15, reason: `test: ${STORAGE_KEYS}` },
     { file: 'packages/client/runtime/tests/sessions-service.client.spec.ts', count: 2, reason: `test: ${STORAGE_KEYS}` },
     { file: 'apps/web/tests/storage-key-migration.e2e.ts', count: 10, reason: `test: ${STORAGE_KEYS}` },
-    { file: 'apps/web/tests/settings-chrome.e2e.ts', count: 3, reason: `test: ${STORAGE_KEYS}` },
 
     { file: 'packages/client/ui-theme/src/client/index.ts', count: 11, reason: THEME_PREFIXES },
     { file: 'packages/client/ui-theme/tests/theme.client.spec.ts', count: 16, reason: `test: ${THEME_PREFIXES}` },
 
-    { file: 'packages/llm/llm-pi-ai/src/catalog.ts', count: 4, reason: PROVIDER_ID },
+    { file: 'packages/llm/llm-pi-ai/src/catalog.ts', count: 3, reason: PROVIDER_ID },
     { file: 'packages/llm/llm-pi-ai/tests/catalog.spec.ts', count: 7, reason: `test: ${PROVIDER_ID}` },
-    { file: 'packages/session/session-persistence/src/coordinator.ts', count: 4, reason: EVENT_TYPE },
-    { file: 'packages/session/session-persistence/tests/coordinator-contract.ts', count: 4, reason: `test: ${EVENT_TYPE}` },
+    { file: 'packages/session/session-persistence/src/coordinator.ts', count: 1, reason: EVENT_TYPE },
+    { file: 'packages/session/session-persistence/tests/coordinator-contract.ts', count: 2, reason: `test: ${EVENT_TYPE}` },
 
     { file: 'packages/subagent/subagent-sdk/README.md', count: 4, reason: REGISTRY_NAME },
     { file: 'packages/subagent/subagent-sdk/src/index.ts', count: 4, reason: REGISTRY_NAME },
@@ -117,7 +116,8 @@ export const RETIRED_NAME_ALLOWLIST: RetiredNameAllowlist = {
 
     { file: 'scripts/install-lefthook.mjs', count: 4, reason: HOOK_INSTALL },
     { file: 'scripts/install-lefthook.spec.ts', count: 10, reason: `test: ${HOOK_INSTALL}` },
-    { file: 'scripts/wine-windows-gates.sh', count: 4, reason: 'pre-rename environment variables, read when the current ones are unset' },
+    { file: 'scripts/wine-windows-gates.sh', count: 4, reason: 'pre-rename environment variables, read when the current ones are unset; the script has no test' },
+    { file: 'patches/node-pty@1.1.0.patch', count: 4, reason: 'dependency patch: reads the pre-rename environment variable when the current one is unset; no test covers the fallback' },
 
     { file: '.agents/notes/implemented/architecture/2026-07-29-neo-source-launch-tsx-esm.md', count: 2, reason: ARCHIVE_LINK },
     { file: '.agents/notes/implemented/architecture/2026-08-09-headless-direct-core-entry-point.md', count: 1, reason: ARCHIVE_LINK },
