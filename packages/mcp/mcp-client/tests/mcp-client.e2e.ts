@@ -76,6 +76,16 @@ function textOf(block: unknown): string {
   throw new Error(`expected a text content block, got ${JSON.stringify(block)}`)
 }
 
+/**
+ * The generated Code Mode SDK text with the server's prose removed: every doc
+ * comment goes except the `Bounds:` lines, which the harness writes itself.
+ */
+async function sdkTypes(ctx: Context): Promise<string> {
+  const assembly = await ctx.systemPrompt.assemble()
+  const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+  return sdk.replace(/^ *\/\*\* (?!Bounds: ).* \*\/\n/gm, '')
+}
+
 let callSeq = 0
 function nextCallId(): CallId {
   return CallId(`e2e-${++callSeq}`)
@@ -387,11 +397,9 @@ describe('server-everything — official test server', () => {
       const wire = codeCtx.tools.schemas().find(schema => schema.name === 'mcp__everything__echo')
       expect(wire?.parameters).toHaveProperty('$schema')
 
-      const assembly = await codeCtx.systemPrompt.assemble()
-      const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
-      // Property descriptions are the server's prose: drop the doc comments
-      // they produce and assert the types.
-      const types = sdk.replace(/^ *\/\*\* .* \*\/\n/gm, '')
+      // Property descriptions are the server's prose: the doc comments they
+      // produce are dropped and the types asserted.
+      const types = await sdkTypes(codeCtx)
       expect(types).toContain([
         '  mcp__everything__echo: {',
         '    message: string;',
@@ -422,6 +430,51 @@ describe('server-everything — official test server', () => {
       await sleep(500)
     }
   }, 60_000)
+
+  it('types the tool whose schema bounds a number, and keeps the one that needs format untyped', async () => {
+    const codeCtx = await mountCodeModeRegistry()
+    try {
+      await apply(codeCtx, config)
+      const types = await sdkTypes(codeCtx)
+      expect(types).toContain([
+        '  "mcp__everything__get-resource-links": {',
+        '    /** Bounds: minimum 1, maximum 10 */',
+        '    count?: number;',
+        '  } & Record<string, JsonValue>;',
+      ].join('\n'))
+      // `format` is outside the subset, so the one tool that uses it stays
+      // untyped. If this fails because the tool became typed, a keyword was
+      // added to the subset: the assertion makes that change deliberate.
+      const formatted = codeCtx.tools.schemas().find(schema => schema.name === 'mcp__everything__gzip-file-as-resource')
+      expect(JSON.stringify(formatted?.parameters)).toContain('"format":')
+      expect(types).toContain('  "mcp__everything__gzip-file-as-resource": unknown;')
+    } finally {
+      await codeCtx.fiber.dispose()
+      await sleep(500)
+    }
+  }, 60_000)
+
+  it('leaves a bounded argument to the server: a count on a bound succeeds, one past it returns the server\'s refusal', async () => {
+    for (const count of [1, 10]) {
+      const inside = await ctx.tools.execute({
+        signal: testToolSignal,
+        callId: nextCallId(), name: 'mcp__everything__get-resource-links', arguments: { count },
+      })
+      expect(inside.isError, `count ${count}`).toBe(false)
+    }
+    // The bridge validates no argument itself: the call reaches the server,
+    // and the server's own validation names the argument and the bound.
+    const outside = await ctx.tools.execute({
+      signal: testToolSignal,
+      callId: nextCallId(), name: 'mcp__everything__get-resource-links', arguments: { count: 11 },
+    })
+    expect(outside.isError).toBe(true)
+    const refusal = textOf(outside.content[0])
+    expect(refusal).toContain('Input validation error')
+    expect(refusal).toContain('count')
+    // The limit itself, as a number of its own: the error code's digits do not satisfy this.
+    expect(refusal).toMatch(/\b10\b/)
+  })
 })
 
 // ---- @modelcontextprotocol/server-filesystem ----
@@ -429,12 +482,13 @@ describe('server-everything — official test server', () => {
 describe('server-filesystem — real filesystem operations', () => {
   let ctx: Context
   let tempDir: string
+  let config: Config
 
   beforeAll(async () => {
     tempDir = await mkdtemp(join(tmpdir(), 'mcp-fs-e2e-'))
 
     ctx = await mountRegistry()
-    const config: Config = {
+    config = {
       transport: 'stdio',
       serverName: 'filesystem',
       command: join(localBin, 'mcp-server-filesystem'),
@@ -493,6 +547,41 @@ describe('server-filesystem — real filesystem operations', () => {
     expect(result.isError).toBe(false)
     expect(textOf(result.content[0])).toContain('listed.txt')
   })
+
+  it('types the tool whose schema bounds an array, and the server refuses a list below the bound', async () => {
+    const codeCtx = await mountCodeModeRegistry()
+    try {
+      await apply(codeCtx, config)
+      expect(await sdkTypes(codeCtx)).toContain([
+        '  mcp__filesystem__read_multiple_files: {',
+        '    /** Bounds: minItems 1 */',
+        '    paths: string[];',
+        '  } & Record<string, JsonValue>;',
+      ].join('\n'))
+    } finally {
+      await codeCtx.fiber.dispose()
+      await sleep(500)
+    }
+
+    const filePath = join(tempDir, 'bounded.txt')
+    await writeFile(filePath, 'one bounded file')
+    const inside = await ctx.tools.execute({
+      signal: testToolSignal,
+      callId: nextCallId(), name: 'mcp__filesystem__read_multiple_files', arguments: { paths: [filePath] },
+    })
+    expect(inside.isError).toBe(false)
+    expect(textOf(inside.content[0])).toContain('one bounded file')
+
+    const outside = await ctx.tools.execute({
+      signal: testToolSignal,
+      callId: nextCallId(), name: 'mcp__filesystem__read_multiple_files', arguments: { paths: [] },
+    })
+    expect(outside.isError).toBe(true)
+    const refusal = textOf(outside.content[0])
+    expect(refusal).toContain('Input validation error')
+    expect(refusal).toContain('paths')
+    expect(refusal).toMatch(/\b1\b/)
+  }, 60_000)
 })
 
 // ---- Streamable HTTP transport ----
