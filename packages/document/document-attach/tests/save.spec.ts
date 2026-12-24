@@ -33,6 +33,17 @@ describe('safeBaseName', () => {
     expect(safeBaseName('weird name!@#.pdf')).toBe('weird_name___.pdf')
   })
 
+  it('cuts a name too long ahead of its extension', () => {
+    const long = safeBaseName(`${'a'.repeat(300)}.mp4`)
+    expect(long).toHaveLength(200)
+    expect(long.endsWith('a.mp4')).toBe(true)
+    // Exactly at the bound nothing is cut; without an extension the head is kept.
+    expect(safeBaseName(`${'b'.repeat(196)}.mkv`)).toBe(`${'b'.repeat(196)}.mkv`)
+    expect(safeBaseName('c'.repeat(300))).toBe('c'.repeat(200))
+    // What follows the last dot is an extension only when it is short and plain.
+    expect(safeBaseName(`${'d'.repeat(250)}.not_an_extension_at_all`)).toBe('d'.repeat(200))
+  })
+
   it('never returns empty', () => {
     expect(safeBaseName('')).toBe('attachment')
     expect(safeBaseName('///')).toBe('attachment')

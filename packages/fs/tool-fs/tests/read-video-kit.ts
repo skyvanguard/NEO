@@ -1,7 +1,8 @@
 /**
- * What the `read_video` specs share: a scripted subprocess service standing in
- * for ffprobe and ffmpeg, the real local filesystem and attachment store around
- * it, and the helpers that call the tool.
+ * What the `read_video` specs share, and the `read_audio` specs build on: a
+ * scripted subprocess service standing in for the host's programs, the real
+ * local filesystem and attachment store around it, and the helpers that call a
+ * tool.
  */
 
 import { afterEach, beforeEach } from 'vitest'
@@ -213,7 +214,7 @@ export class FakeSubprocess extends SubprocessRuntime {
 }
 
 /** The program a spec runs, whether or not an address-space cap is put ahead of it. */
-function programOf(spec: SubprocessSpawnSpec): string | undefined {
+export function programOf(spec: SubprocessSpawnSpec): string | undefined {
   return spec.argv[0] === CONFINED[0] ? spec.argv[CONFINED.length] : spec.argv[0]
 }
 
@@ -287,6 +288,8 @@ interface SetupOptions {
   llm?: boolean
   storeConfig?: { maxImageBytes?: number; maxImagePixels?: number; maxImagesPerMessage?: number; maxMessageImageBytes?: number }
   toolMode?: ToolConfig['mode']
+  /** The config of the tool suite itself; without one it takes its defaults. */
+  toolFs?: ToolFs.Config
 }
 
 export async function setup(options: SetupOptions = {}) {
@@ -305,7 +308,7 @@ export async function setup(options: SetupOptions = {}) {
       { provider: 'visual', id: 'text-model', name: 'Text', inputModalities: ['text'] },
     ]))
   }
-  await ctx.plugin(ToolFs)
+  await ctx.plugin(ToolFs, options.toolFs ?? {})
   const subprocess = (options.subprocess === false ? undefined : ctx.subprocess) as FakeSubprocess
   return { ctx, subprocess }
 }

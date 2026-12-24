@@ -19,7 +19,8 @@ import type { QueueAction, QueueItemId } from './contract/queue.ts'
 import type { ComposerBlocks } from './input/blocks.ts'
 import type { DraftAttachmentId, SessionInputResolver } from './input/contract.ts'
 import type { InputSubmitMode } from './contract/composer-submission.ts'
-import { documentKind, fileExtension, UnsupportedDocumentTypeError } from './document-classify.ts'
+import { documentKind, fileExtension, mediaKind, UnsupportedDocumentTypeError } from './document-classify.ts'
+import type { MediaKind } from './document-classify.ts'
 
 /**
  * The outward conversation face (`ctx.conversation`): the scope-addressed
@@ -57,6 +58,19 @@ export interface IConversation {
    * @returns completion of the page pull.
    */
   loadOlder(): Promise<void>
+}
+
+/**
+ * What the note about a saved attachment tells the model to do with it. The
+ * browser does not know which tools the agent has, so a tool is named as one
+ * the model may have, next to a program that works without it.
+ */
+const ATTACHMENT_GUIDANCE: Readonly<Record<MediaKind | 'file', string>> = {
+  file: 'read or process it with the appropriate tool as needed '
+    + '(e.g. `pdftotext`, `tshark -r` for a capture, `openssl` for a cert, `grep`, `unzip`).',
+  video: 'watch it with `read_video` (frames) and hear it with `read_audio` (transcript) if you have those tools, '
+    + 'or process it with `ffmpeg` and `ffprobe`.',
+  audio: 'hear it with `read_audio` (transcript) if you have that tool, or process it with `ffmpeg` and `ffprobe`.',
 }
 
 /**
@@ -455,10 +469,9 @@ export class ConversationController extends Service implements IConversation {
     const dataBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()))
     const saved = await this.saveDocument(file.name, dataBase64, workspaceRoot)
     const kb = Math.max(1, Math.round(saved.bytes / 1024))
-    const path = saved.relativePath
-    const text = `[Attached file "${file.name}" (${kb} KB) saved in the workspace at \`${path}\`. `
-      + 'It is NOT loaded into context — read or process it with the appropriate tool as needed '
-      + '(e.g. `pdftotext`, `tshark -r` for a capture, `openssl` for a cert, `grep`, `unzip`).]'
+    const media = mediaKind(file.name)
+    const text = `[Attached ${media ?? 'file'} "${file.name}" (${kb} KB) saved in the workspace at \`${saved.relativePath}\`. `
+      + `It is NOT loaded into context — ${ATTACHMENT_GUIDANCE[media ?? 'file']}]`
     return { type: 'text', text }
   }
 }

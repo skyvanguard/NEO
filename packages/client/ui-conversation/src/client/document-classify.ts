@@ -27,6 +27,20 @@ const OFFICE_EXTENSIONS: Record<string, DocumentKind> = {
   pdf: 'pdf', docx: 'docx', xlsx: 'xlsx', xlsm: 'xlsx', pptx: 'pptx',
 }
 
+/** What a recording holds: pictures, possibly with sound, or sound alone. */
+export type MediaKind = 'video' | 'audio'
+
+/**
+ * Video extensions `read_video` and `read_audio` take, the ones whose note
+ * names those tools. The list goes with the tools' own, in `@neo/tool-fs`
+ * (`read-video.ts`, `read-audio.ts`): a tool named for a file it refuses
+ * costs the model a turn.
+ */
+const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'mov', 'mkv', 'webm', 'avi'])
+
+/** Audio extensions `read_audio` takes. */
+const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'flac', 'ogg', 'oga', 'opus', 'm4a', 'aac'])
+
 /**
  * Binary / data extensions saved to the workspace for the agent to process with
  * its own tools (e.g. tshark/tcpdump for captures, openssl for certs, unzip/tar
@@ -47,11 +61,14 @@ const DATA_EXTENSIONS = new Set([
   'zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'zst', '7z', 'rar',
   // web / mail
   'har', 'eml', 'mbox', 'msg', 'warc',
-  // video & audio (saved to workspace; the agent samples frames / reads metadata
-  // with ffmpeg/ffprobe and transcribes audio with its own tools — the model does
-  // not see raw media bytes). '.ts' is intentionally absent: it is TypeScript here.
-  'mp4', 'mkv', 'mov', 'webm', 'avi', 'wmv', 'flv', 'm4v', 'mpg', 'mpeg', '3gp', 'ogv',
-  'mp3', 'wav', 'flac', 'aac', 'ogg', 'oga', 'm4a', 'opus', 'wma', 'aiff',
+  // video & audio: saved to the workspace like the rest, and never sent to the
+  // model as raw bytes. The note the model gets for one names the tools that
+  // show it frames and give it a transcript (see `mediaKind`).
+  ...VIDEO_EXTENSIONS,
+  ...AUDIO_EXTENSIONS,
+  // Recordings none of those tools takes: the agent has ffmpeg for them.
+  // '.ts' is intentionally absent: it is TypeScript here.
+  'wmv', 'flv', 'mpg', 'mpeg', '3gp', 'ogv', 'wma', 'aiff',
 ])
 
 /** Thrown when an attached file is neither an image nor a supported document. */
@@ -73,6 +90,18 @@ export function fileExtension(name: string): string {
   if (base.startsWith('.') && !base.slice(1).includes('.')) return base.slice(1).toLowerCase()
   const dot = base.lastIndexOf('.')
   return dot <= 0 ? '' : base.slice(dot + 1).toLowerCase()
+}
+
+/**
+ * Tell a recording the agent's own tools can open from the other data files,
+ * by the extension of its name.
+ * @param fileName - the file name.
+ * @returns whether it is a video or an audio file those tools take, or `null` when it is neither.
+ */
+export function mediaKind(fileName: string): MediaKind | null {
+  const ext = fileExtension(fileName)
+  if (VIDEO_EXTENSIONS.has(ext)) return 'video'
+  return AUDIO_EXTENSIONS.has(ext) ? 'audio' : null
 }
 
 /**

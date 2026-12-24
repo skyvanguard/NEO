@@ -323,8 +323,9 @@ const TOOL_PACKAGES: ToolPackage[] = [
     source: 'packages/fs/tool-fs/src/index.ts',
     requires: [
       'ctx.tools', 'ctx.fs', 'ctx.systemPrompt', 'ctx.attachments (read_image and read_video registration)',
-      'ctx.subprocess (read_video registration)', 'ctx.llm + an image-capable route (read_image and read_video execution)',
-      'ffmpeg and ffprobe on the host (read_video execution)',
+      'ctx.subprocess (read_video and read_audio registration)', 'ctx.llm + an image-capable route (read_image and read_video execution)',
+      'ffmpeg and ffprobe on the host (read_video and read_audio execution)',
+      'the speechModel and speechVadModel config (read_audio registration) and that speech recognizer on the host (read_audio execution)',
     ],
     writes: [
       'tool/call', 'fs/write-intent or fs/edit-intent for mutations', 'fs/observed after read presence/absence or successful file operation',
@@ -335,14 +336,17 @@ const TOOL_PACKAGES: ToolPackage[] = [
       // changes behavior, not schema shape. The catalog seam marker opts into
       // the attachments-conditional read_image schema without attachment I/O,
       // and the subprocess provider into read_video, which spawns nothing
-      // until a call runs.
+      // until a call runs. The two speech paths opt into read_audio the same
+      // way: nothing is opened at either until a call transcribes. They are
+      // resolved because the plugin takes whole paths only, which on Windows
+      // name a drive.
       await ctx.plugin(LocalFileSystem)
       await ctx.plugin(CatalogAttachmentStore)
       await ctx.plugin(LocalSubprocessRuntime)
-      await ctx.plugin(ToolFs)
+      await ctx.plugin(ToolFs, { speechModel: resolve('/catalog/speech-model'), speechVadModel: resolve('/catalog/silero_vad.onnx') })
     },
     note:
-      'The read-before-write/edit policy is added by `@neo/fs-observation-policy` (an `fs/*` event-gate plugin, no schema change); a deployment that loads these tools is expected to also load it. `read_image` is not registered without `ctx.attachments`; its schema is route-independent, and execution refuses unless the exact routed model declares image input. `read_video` additionally needs `ctx.subprocess` to register and the host\'s ffmpeg to run; it returns sampled frames as images, so it has the same route requirement.',
+      'The read-before-write/edit policy is added by `@neo/fs-observation-policy` (an `fs/*` event-gate plugin, no schema change); a deployment that loads these tools is expected to also load it. `read_image` is not registered without `ctx.attachments`; its schema is route-independent, and execution refuses unless the exact routed model declares image input. `read_video` additionally needs `ctx.subprocess` to register and the host\'s ffmpeg to run; it returns sampled frames as images, so it has the same route requirement. `read_audio` is registered only for a deployment that configures a speech recognizer (`speechModel` and `speechVadModel`) and mounts `ctx.subprocess`; it returns a transcript as text, so it has no route requirement, and with it registered `read_video` says that `read_audio` transcribes the sound.',
   },
   {
     pkg: '@neo/tool-fs-search',

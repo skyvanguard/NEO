@@ -105,6 +105,35 @@ describe('ConversationController', () => {
     await b.runtime.dispose()
   })
 
+  it('tells the model where an attached file was saved and what opens it, by its kind', async () => {
+    const b = await bench()
+    const session = b.runtime.sessions.binding('s1')!.session
+    const sendOne = async (name: string, type: string): Promise<string> => {
+      const [attachment] = b.root.createDraftImages([new File([Uint8Array.of(1, 2, 3)], name, { type })])
+      await b.root.sendSession(session, '', [attachment!.id], 'queue')
+      // The mock is declared without parameters; what it was called with is read as the call it records.
+      const [content] = b.prompt.mock.lastCall as unknown as [{ type: string; text: string }[], string]
+      expect(content).toHaveLength(1)
+      return content[0]!.text
+    }
+    const opening = (kind: string, name: string): string => (
+      `[Attached ${kind} "${name}" (1 KB) saved in the workspace at \`.neo-attachments/x\`. It is NOT loaded into context — `
+    )
+    expect(await sendOne('capture.pcapng', '')).toBe(
+      `${opening('file', 'capture.pcapng')}read or process it with the appropriate tool as needed `
+      + '(e.g. `pdftotext`, `tshark -r` for a capture, `openssl` for a cert, `grep`, `unzip`).]',
+    )
+    expect(await sendOne('demo.mp4', 'video/mp4')).toBe(
+      `${opening('video', 'demo.mp4')}watch it with \`read_video\` (frames) and hear it with \`read_audio\` (transcript) `
+      + 'if you have those tools, or process it with `ffmpeg` and `ffprobe`.]',
+    )
+    expect(await sendOne('call.opus', 'audio/ogg')).toBe(
+      `${opening('audio', 'call.opus')}hear it with \`read_audio\` (transcript) if you have that tool, `
+      + 'or process it with `ffmpeg` and `ffprobe`.]',
+    )
+    await b.runtime.dispose()
+  })
+
   it('validates every attachment before allocating previews', async () => {
     const b = await bench()
     const created = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
