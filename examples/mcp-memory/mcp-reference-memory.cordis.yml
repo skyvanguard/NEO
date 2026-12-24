@@ -9,5 +9,11 @@
         command: mcp-server-memory
         cwd: !!js process.cwd()
         env:
+          # The graph lived at ~/.dsh-mcp-reference-memory.jsonl before the NEO
+          # rename; that file keeps serving until the new one exists.
           MEMORY_FILE_PATH: !!js >-
-            process.env.MEMORY_FILE_PATH?.trim() || process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:os').homedir(), '.dsh-mcp-reference-memory.jsonl')
+            process.env.MEMORY_FILE_PATH?.trim()
+            || ['.neo-mcp-reference-memory.jsonl', '.dsh-mcp-reference-memory.jsonl']
+              .map(name => process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:os').homedir(), name))
+              .find(path => process.getBuiltinModule('node:fs').existsSync(path))
+            || process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:os').homedir(), '.neo-mcp-reference-memory.jsonl')
