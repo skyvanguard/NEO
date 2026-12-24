@@ -233,8 +233,8 @@ describe('renderToolsSdkPy', () => {
     expect(text).toContain('    times: NotRequired[int]')
     expect(text).toContain('async def echo(self, args: EchoArgs) -> EchoOutput:')
     // A keyword the subset does not implement still costs the whole signature.
-    const ranged = { ...declared, parameters: { ...declared.parameters, properties: { message: { type: 'string', minLength: 1 } } } }
-    expect(renderToolsSdkPy([ranged])).toContain('async def echo(self, args: Any) -> EchoOutput:')
+    const patterned = { ...declared, parameters: { ...declared.parameters, properties: { message: { type: 'string', pattern: '^a' } } } }
+    expect(renderToolsSdkPy([patterned])).toContain('async def echo(self, args: Any) -> EchoOutput:')
     expect(jsonSchemaToPy({ $schema: 'http://json-schema.org/draft-07/schema#', type: 'integer' })).toBe('int')
   })
 

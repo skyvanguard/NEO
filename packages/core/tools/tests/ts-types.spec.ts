@@ -210,7 +210,7 @@ describe('renderToolsSdk', () => {
     ].join('\n'))
     expect(text).toContain(['  echo: {', '    echoed: string;', '  };'].join('\n'))
     // A keyword the subset does not implement still costs the whole signature.
-    const ranged = { ...declared, parameters: { ...declared.parameters, properties: { message: { type: 'string', minLength: 1 } } } }
-    expect(renderToolsSdk([ranged])).toContain('  echo: unknown;')
+    const patterned = { ...declared, parameters: { ...declared.parameters, properties: { message: { type: 'string', pattern: '^a' } } } }
+    expect(renderToolsSdk([patterned])).toContain('  echo: unknown;')
   })
 })

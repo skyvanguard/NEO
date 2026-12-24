@@ -22,6 +22,17 @@ describe('dynamic tool declaration boundary', () => {
       output: { schema: { type: 'json' }, render: () => [], presentationMeta: true },
       execute: async (): Promise<null> => null,
     }, 'output.presentationMeta must be a function'],
+    // The dynamic DSL declares no value bounds: one is refused by name, never dropped.
+    [{
+      parameters: { limit: { type: 'integer', minimum: 1 } },
+      output: { schema: { type: 'json' }, render: () => [] },
+      execute: async (): Promise<null> => null,
+    }, 'harness.defineTool parameters.limit.minimum is not supported by the unified schema DSL'],
+    [{
+      parameters: {},
+      output: { schema: { type: 'string', maxLength: 8 }, render: () => [] },
+      execute: async (): Promise<null> => null,
+    }, 'schema.maxLength is not supported by the value schema DSL'],
   ])('rejects an invalid dynamic tool declaration before registration: %j', (definition, message) => {
     expect(() => sandboxDefineTool(definition)).toThrow(message)
   })
