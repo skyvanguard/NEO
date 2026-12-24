@@ -151,7 +151,7 @@ If a listener rewrites assembled assistant content, the loop drops replay state 
 
 ## App attribution
 
-Every request carries the shared attribution header from dsh-llm's `attributionHeaders()`, merged through pi-ai's `headers` stream option. Provider-specific app-attribution headers are not synthesized. See [dsh-llm § App attribution](../llm/README.md#app-attribution-attributionts).
+Every request carries the shared attribution header from @neo/llm's `attributionHeaders()`, merged through pi-ai's `headers` stream option. Provider-specific app-attribution headers are not synthesized. See [@neo/llm § App attribution](../llm/README.md#app-attribution-attributionts).
 
 ## Dependency weight
 
@@ -202,4 +202,4 @@ Recorded response content appends to the next request and does not invalidate it
 - **In-history `system` messages use pi-ai's common context conversion** — provider-specific placement follows pi-ai rather than a harness-owned wire override.
 - **Provider HTTP status is unavailable** — pi-ai error events do not expose a stable HTTP status across providers; failures expose only stable harness error codes.
 - **Invalid tool arguments are detected from streamed text only** — the installed pi-ai does not report the completed argument text or a parse failure, so the adapter judges the concatenated `toolcall_delta` text. Arguments pi-ai takes from outside the stream are forwarded as pi-ai parsed them: a Responses server that completes a call without streaming its arguments, or whose final arguments differ from the streamed text, is not checked, and an incomplete streamed prefix whose truncating parse equals valid final arguments fails the attempt. Text the truncating parse would read without losing a field, such as a trailing comma or content after the closing brace, also fails the attempt, because the check cannot tell it from a dropped second object. Replacing this check with the per-call `argumentsError` of pi-ai 1.3 is deferred with that upgrade.
-- **Retry policy is provider-owned, not an SDK retry** — each provider profile may configure nested `retryPolicy`, which `dsh-llm-retry` executes at the agent failed-step extension point; pi-ai SDK retries stay disabled so durable agent steps and `llm/retry` events own every visible attempt, and direct `ctx.llm.stream()` calls remain single-attempt.
+- **Retry policy is provider-owned, not an SDK retry** — each provider profile may configure nested `retryPolicy`, which `@neo/llm-retry` executes at the agent failed-step extension point; pi-ai SDK retries stay disabled so durable agent steps and `llm/retry` events own every visible attempt, and direct `ctx.llm.stream()` calls remain single-attempt.

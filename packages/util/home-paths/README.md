@@ -1,4 +1,4 @@
-# dsh-home-paths
+# @neo/home-paths
 
 English | [中文](README.zh.md)
 
