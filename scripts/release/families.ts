@@ -1,7 +1,7 @@
 /**
  * The three independent publish sequences this repository releases from
  * (`packages/` + `apps/`, `vendor/`, and `native/`) and the two this module
- * owns: `dsh` and `vendor`. Each family carries its own version baseline, tag
+ * owns: `neo` and `vendor`. Each family carries its own version baseline, tag
  * naming, and publish set, so releasing one never republishes another
  * ([rationale](../../.agents/notes/implemented/process/2026-08-10-npm-release-sequences.md)).
  *
@@ -163,12 +163,22 @@ export abstract class ReleaseFamily {
   abstract verifyVersions(members: readonly ReleaseMember[]): void
 
   /**
-   * The tag prefix a member's versions are tagged under. Every tag for that
-   * member starts with it, which is how the last published version is found.
+   * The tag prefix a member's new versions are tagged under.
    * @param member - the member being published.
    * @returns The prefix, ending in `-v`.
    */
   abstract tagPrefixFor(member: ReleaseMember): string
+
+  /**
+   * Every prefix a member's versions have been tagged under, the current one
+   * first. Every tag for that member starts with one of them, which is how the
+   * last published version is found.
+   * @param member - the member whose tags are read.
+   * @returns The prefixes, each ending in `-v`.
+   */
+  tagPrefixesFor(member: ReleaseMember): readonly string[] {
+    return [this.tagPrefixFor(member)]
+  }
 
   /**
    * The tag a member publishes from.
@@ -193,11 +203,18 @@ export abstract class ReleaseFamily {
   abstract readonly installedEntry: InstalledEntry | undefined
 }
 
+/**
+ * The prefix this family tagged under while its identifier was `dsh`. Those
+ * tags stay in place, so they are read as the family's earlier versions and
+ * never written.
+ */
+const PRE_RENAME_TAG_PREFIX = 'dsh-v'
+
 /** `packages/*` and `apps/*`: one shared version across the whole family. */
 class NeoFamily extends ReleaseFamily {
-  readonly id = 'dsh'
+  readonly id = 'neo'
   readonly patterns = ['packages/*/*/package.json', 'apps/*/package.json'] as const
-  readonly tagPrefix = 'dsh-v'
+  readonly tagPrefix = 'neo-v'
 
   /**
    * Require one version across the family, the way a single tag can name it.
@@ -207,16 +224,24 @@ class NeoFamily extends ReleaseFamily {
     const versions = new Set(members.map(member => member.version))
     if (versions.size !== 1) {
       const detail = members.map(member => `${member.directory}: ${member.version}`).join('\n')
-      throw new Error(`dsh release members must share one version:\n${detail}`)
+      throw new Error(`neo release members must share one version:\n${detail}`)
     }
   }
 
   /**
    * The single family prefix: every member shares one version, so one tag names it.
-   * @returns `dsh-v`.
+   * @returns `neo-v`.
    */
   tagPrefixFor(): string {
     return this.tagPrefix
+  }
+
+  /**
+   * The current prefix, then the one this family's tags carried before its rename.
+   * @returns `neo-v` and `dsh-v`.
+   */
+  override tagPrefixesFor(): readonly string[] {
+    return [this.tagPrefix, PRE_RENAME_TAG_PREFIX]
   }
 
   /**

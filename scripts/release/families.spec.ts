@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { releaseFamily, type ReleaseMember } from './families.ts'
-import { compareVersions, nextVendorVersion, reachesPayload } from './bump.ts'
+import { compareVersions, newestTaggedVersion, nextVendorVersion, reachesPayload } from './bump.ts'
 
 /**
  * A release member standing in for a manifest on disk.
@@ -16,13 +16,13 @@ function member(directory: string, name: string, manifest: Record<string, unknow
 }
 
 describe('release families', () => {
-  it('names one tag for the whole dsh family and one per vendored package', () => {
-    const dsh = releaseFamily('dsh')
+  it('names one tag for the whole neo family and one per vendored package', () => {
+    const neo = releaseFamily('neo')
     const vendor = releaseFamily('vendor')
     const cli = member('apps/cli', '@neo/cli')
     const cordis = { ...member('vendor/cordis', '@neo/cordis'), version: '4.0.1' }
 
-    expect(dsh.tagFor(cli)).toBe('dsh-v0.0.1')
+    expect(neo.tagFor(cli)).toBe('neo-v0.0.1')
     expect(vendor.tagFor(cordis)).toBe('vendor-cordis-v4.0.1')
     // The prefix is constructed, not recovered from a tag: a version with a
     // hyphen would defeat any suffix-stripping.
@@ -30,12 +30,30 @@ describe('release families', () => {
     expect(vendor.tagFor({ ...cordis, version: '4.0.0-rc.7' })).toBe('vendor-cordis-v4.0.0-rc.7')
   })
 
+  it('reads the tags the neo family wrote as dsh-v and writes none under that prefix', () => {
+    const neo = releaseFamily('neo')
+    const vendor = releaseFamily('vendor')
+    const cli = member('apps/cli', '@neo/cli')
+    const cordis = member('vendor/cordis', '@neo/cordis')
+
+    expect(neo.tagPrefixFor(cli)).toBe('neo-v')
+    expect(neo.tagPrefixesFor(cli)).toEqual(['neo-v', 'dsh-v'])
+    expect(vendor.tagPrefixesFor(cordis)).toEqual(['vendor-cordis-v'])
+    // Tags written as dsh-v are never rewritten: with only those present, the
+    // family's last tagged version is still the newest of them.
+    expect(newestTaggedVersion(['dsh-v0.3.0-rc.3', 'dsh-v0.3.0-rc.4'], neo.tagPrefixesFor(cli))).toBe('0.3.0-rc.4')
+    expect(newestTaggedVersion(['dsh-v0.3.0-rc.4', 'neo-v0.3.0'], neo.tagPrefixesFor(cli))).toBe('0.3.0')
+    expect(newestTaggedVersion(['neo-v0.3.1', 'dsh-v0.4.0-rc.1'], neo.tagPrefixesFor(cli))).toBe('0.4.0-rc.1')
+    expect(newestTaggedVersion(['vendor-cordis-v4.0.1'], neo.tagPrefixesFor(cli))).toBeUndefined()
+    expect(newestTaggedVersion(['dsh-v0.3.0', 'vendor-cordis-v4.0.1'], vendor.tagPrefixesFor(cordis))).toBe('4.0.1')
+  })
+
   it('rejects a family whose members disagree on the shared version', () => {
-    const dsh = releaseFamily('dsh')
+    const neo = releaseFamily('neo')
     const members = [member('apps/cli', '@neo/cli'), { ...member('apps/web', '@neo/web-frontend'), version: '0.0.2' }]
 
-    expect(() => { dsh.verifyVersions(members) }).toThrow(/must share one version/)
-    expect(() => { dsh.verifyVersions([members[0]!]) }).not.toThrow()
+    expect(() => { neo.verifyVersions(members) }).toThrow(/must share one version/)
+    expect(() => { neo.verifyVersions([members[0]!]) }).not.toThrow()
   })
 
   it('accepts independent vendored versions and rejects an unpublishable one', () => {
@@ -50,14 +68,14 @@ describe('release families', () => {
   })
 
   it('publishes a dependency before its consumer, and orders ties by name', () => {
-    const dsh = releaseFamily('dsh')
+    const neo = releaseFamily('neo')
     const members = [
       member('packages/a/consumer', '@neo/consumer', { dependencies: { '@neo/library': 'workspace:^' } }),
       member('packages/a/library', '@neo/library'),
       member('packages/a/zebra', '@neo/zebra'),
     ]
 
-    expect(dsh.publishOrder(members).map(entry => entry.name)).toEqual([
+    expect(neo.publishOrder(members).map(entry => entry.name)).toEqual([
       '@neo/library',
       '@neo/consumer',
       '@neo/zebra',
@@ -65,29 +83,29 @@ describe('release families', () => {
   })
 
   it('reports a runtime dependency cycle instead of emitting an arbitrary order', () => {
-    const dsh = releaseFamily('dsh')
+    const neo = releaseFamily('neo')
     const members = [
       member('packages/a/left', '@neo/left', { dependencies: { '@neo/right': 'workspace:^' } }),
       member('packages/a/right', '@neo/right', { dependencies: { '@neo/left': 'workspace:^' } }),
     ]
 
-    expect(() => { dsh.publishOrder(members) }).toThrow(/dependency cycle/)
+    expect(() => { neo.publishOrder(members) }).toThrow(/dependency cycle/)
   })
 
-  it('applies the harness payload policy to dsh and keeps upstream payloads for vendored packages', () => {
-    const dsh = releaseFamily('dsh')
+  it('applies the harness payload policy to neo and keeps upstream payloads for vendored packages', () => {
+    const neo = releaseFamily('neo')
     const vendor = releaseFamily('vendor')
     const harness = member('packages/a/library', '@neo/library')
     const vendored = member('vendor/cordis', '@neo/cordis')
 
-    expect(() => { dsh.validatePayload(harness, ['package/lib/index.js', 'package/src/index.ts']) })
+    expect(() => { neo.validatePayload(harness, ['package/lib/index.js', 'package/src/index.ts']) })
       .toThrow(/publishes source file/)
     expect(() => { vendor.validatePayload(vendored, ['package/lib/index.js', 'package/src/index.ts']) }).not.toThrow()
     expect(() => { vendor.validatePayload(vendored, []) }).toThrow(/empty tarball/)
   })
 
   it('drives the installed entry only for the family that publishes one', () => {
-    expect(releaseFamily('dsh').installedEntry).toEqual({ packageName: '@neo/cli', binPath: 'lib/bin.js' })
+    expect(releaseFamily('neo').installedEntry).toEqual({ packageName: '@neo/cli', binPath: 'lib/bin.js' })
     expect(releaseFamily('vendor').installedEntry).toBeUndefined()
   })
 
