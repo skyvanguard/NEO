@@ -12,8 +12,8 @@ Two architectural guarantees currently live only in prose: (1) nothing depends o
 
 **dependency-cruiser** with rules:
 
-- `packages/*` (except agent-loop's own tests and examples/) must not import `@deepseek-ai/dsh-agent-loop`.
-- No cross-package deep imports (`@deepseek-ai/dsh-*/src/...` paths) — public entry points only.
+- `packages/*` (except agent-loop's own tests and examples/) must not import `@neo/agent-loop`.
+- No cross-package deep imports (`@neo/*/src/...` paths) — public entry points only.
 - No import cycles anywhere in packages/.
 - `vendor/*` must not import from `packages/*`.
 - Layering: dsh-llm imports nothing from other dsh packages; dsh-session only dsh-llm; etc. (the dependency table in packages/README.md, enforced).
@@ -31,6 +31,6 @@ dependency-cruiser config + CI step first (an hour of work, permanent guarantee)
 
 ## Risks
 
-Dep-cruiser rule maintenance as packages are added — keep rules pattern-based (`dsh-*`) rather than enumerated.
+Dep-cruiser rule maintenance as packages are added — keep rules pattern-based (`@neo/*`) rather than enumerated.
 
 <!-- agent-note-format: alternatives-not-recorded (pre-format Agent Note) -->
