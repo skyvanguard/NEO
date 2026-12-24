@@ -1,6 +1,6 @@
 {
   "name": "@neo/cli",
-  "description": "dsh CLI: profile boot, plugin management, and the browser UI alias",
+  "description": "NEO CLI: profile boot, plugin management, and the browser UI alias",
   "version": "0.1.0-rc.5",
   "publishConfig": {
     "access": "public"
