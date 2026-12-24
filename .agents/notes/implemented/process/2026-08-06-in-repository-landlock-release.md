@@ -10,7 +10,7 @@ The `@neo/node-addon-landlock-run` source already lives beside its NEO consumers
 
 The mirror also duplicated release coordination: export the source, update another lockfile, run another release workflow, publish the native family, then return to this repository to bump registry dependencies. That split made it harder to match each binary to its source commit, roll back releases, and coordinate security fixes without changing what npm users actually needed.
 
-The existing unscoped npm names are owned by the standalone publisher account rather than the `@deepseek-ai` organization. Moving only the workflow would therefore leave publication dependent on a personal credential outside the repository's release ownership.
+The existing unscoped npm names are owned by the standalone publisher account rather than the scope's organization. Moving only the workflow would therefore leave publication dependent on a personal credential outside the repository's release ownership.
 
 The consolidation must preserve platform selection. The public distribution is deliberately one JavaScript entry package plus separate Linux x64 and arm64 binary packages; merging repository ownership does not imply putting every binary into one tarball or publishing every NEO package at the launcher version.
 

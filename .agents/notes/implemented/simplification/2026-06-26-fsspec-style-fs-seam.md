@@ -22,10 +22,10 @@ The old Agent Note already deferred a separate `@neo/fs-observation-policy` pack
 Split the stack into four layers:
 
 ```text
-tool          dsh-tool-fs       model-facing schemas + read windowing + text rendering; the EXECUTOR (reads/writes/edits via ctx.fs, dispatches the fs/* events)
+tool          @neo/tool-fs      model-facing schemas + read windowing + text rendering; the EXECUTOR (reads/writes/edits via ctx.fs, dispatches the fs/* events)
 policy        @neo/fs-observation-policy  observed-state + read-before-edit + write/edit freshness, contributed through the fs/* event gate (no service)
-provider contract dsh-fs            ctx.fs: text IO + atomic mutation primitives (optional version guard)
-provider      dsh-fs-local      local implementation of ctx.fs
+provider contract @neo/fs           ctx.fs: text IO + atomic mutation primitives (optional version guard)
+provider      @neo/fs-local     local implementation of ctx.fs
 ```
 
 `@neo/tool-fs` keeps the same model-facing `read`/`write`/`edit` schemas. It is the executor: it injects `fs` (not a policy service) and reaches `ctx.fs` directly, owns read windowing, and dispatches the `fs/*` events so `@neo/fs-observation-policy` can gate and record.
