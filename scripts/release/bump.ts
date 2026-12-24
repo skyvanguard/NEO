@@ -18,7 +18,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join, matchesGlob } from 'node:path'
 import { parseArgs } from 'node:util'
 import { releaseFamily, type ReleaseFamily, type ReleaseMember } from './families.ts'
-import { capture, isEntry } from './process.ts'
+import { capture, isEntry, type RunOptions } from './process.ts'
 
 /** Files npm publishes whether or not `files` lists them. */
 const ALWAYS_PUBLISHED = ['package.json', 'README*', 'LICENSE*', 'LICENCE*'] as const
@@ -213,11 +213,16 @@ export function newestTaggedVersion(tags: readonly string[], prefixes: readonly 
  * The newest version a member tagged.
  * @param family - the member's family.
  * @param member - the member.
+ * @param options - where git runs; the current directory by default.
  * @returns The version, or undefined when the member has no release tag.
  */
-function lastTaggedVersion(family: ReleaseFamily, member: ReleaseMember): string | undefined {
+export function lastTaggedVersion(
+  family: ReleaseFamily,
+  member: ReleaseMember,
+  options: RunOptions = {},
+): string | undefined {
   const prefixes = family.tagPrefixesFor(member)
-  const tags = capture('git', ['tag', '--list', ...prefixes.map(prefix => `${prefix}*`)])
+  const tags = capture('git', ['tag', '--list', ...prefixes.map(prefix => `${prefix}*`)], options)
     .split('\n').filter(line => line !== '')
   return newestTaggedVersion(tags, prefixes)
 }

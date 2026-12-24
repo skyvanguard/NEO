@@ -1,8 +1,12 @@
 /** Release family discovery, publish order, tag naming, and the bump judgements. */
 
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
 import { releaseFamily, type ReleaseMember } from './families.ts'
-import { compareVersions, newestTaggedVersion, nextVendorVersion, reachesPayload } from './bump.ts'
+import { compareVersions, lastTaggedVersion, newestTaggedVersion, nextVendorVersion, reachesPayload } from './bump.ts'
+import { capture } from './process.ts'
 
 /**
  * A release member standing in for a manifest on disk.
@@ -111,6 +115,61 @@ describe('release families', () => {
 
   it('rejects an unknown family identifier', () => {
     expect(() => { releaseFamily('native') }).toThrow(/unknown release family/)
+  })
+})
+
+describe('last tagged version', () => {
+  const roots: string[] = []
+
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  })
+
+  /**
+   * A repository whose single commit carries the given tags.
+   * @param tags - tag names to create.
+   * @returns The repository root.
+   */
+  function taggedRepository(tags: readonly string[]): string {
+    const root = mkdtempSync(join(tmpdir(), 'neo-release-tags-'))
+    roots.push(root)
+    const git = (...args: string[]): string => capture('git', [
+      '-c', 'user.name=Release Tests',
+      '-c', 'user.email=release-tests@example.com',
+      '-c', 'commit.gpgsign=false',
+      '-c', 'tag.gpgsign=false',
+      '-c', `core.hooksPath=${join(root, 'no-hooks')}`,
+      ...args,
+    ], { cwd: root })
+    git('init', '--initial-branch=master')
+    git('commit', '--allow-empty', '-m', 'initial')
+    for (const tag of tags) git('tag', tag)
+    return root
+  }
+
+  it('finds the neo family version among tags written as dsh-v', () => {
+    const neo = releaseFamily('neo')
+    const vendor = releaseFamily('vendor')
+    const cli = member('apps/cli', '@neo/cli')
+    const cordis = member('vendor/cordis', '@neo/cordis')
+    const cwd = taggedRepository(['dsh-v0.3.0-rc.3', 'dsh-v0.3.0-rc.4', 'vendor-cordis-v4.0.1'])
+
+    expect(lastTaggedVersion(neo, cli, { cwd })).toBe('0.3.0-rc.4')
+    expect(lastTaggedVersion(vendor, cordis, { cwd })).toBe('4.0.1')
+  })
+
+  it('ranks a neo-v tag against the dsh-v ones by version', () => {
+    const neo = releaseFamily('neo')
+    const cli = member('apps/cli', '@neo/cli')
+
+    expect(lastTaggedVersion(neo, cli, { cwd: taggedRepository(['dsh-v0.3.0-rc.4', 'neo-v0.3.0']) })).toBe('0.3.0')
+    expect(lastTaggedVersion(neo, cli, { cwd: taggedRepository(['dsh-v0.4.0', 'neo-v0.3.0']) })).toBe('0.4.0')
+  })
+
+  it('reports no version for a member without a release tag', () => {
+    const cwd = taggedRepository(['vendor-cordis-v4.0.1'])
+
+    expect(lastTaggedVersion(releaseFamily('neo'), member('apps/cli', '@neo/cli'), { cwd })).toBeUndefined()
   })
 })
 
