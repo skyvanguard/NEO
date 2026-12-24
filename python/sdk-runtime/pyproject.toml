@@ -20,7 +20,7 @@ Source = "https://github.com/skyvanguard/NEO"
 # Include the injected executable and default config; exclude the dev-only node
 # closure from wheels and sdists.
 [tool.hatch.build]
-artifacts = ["src/neo_runtime/runtime/dsh-jsonrpc-agent-*"]
+artifacts = ["src/neo_runtime/runtime/neo-jsonrpc-agent-*"]
 exclude = ["src/neo_runtime/runtime/node"]
 
 [tool.hatch.build.targets.wheel]
