@@ -841,9 +841,9 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
       expect(code).toBe(0)
       expect(stderr).toBe('')
       expect(stdout).toContain("name: '@neo/headless'")
-      expect(stdout).not.toMatch(/name: '@neo\/dsh-host-/)
+      expect(stdout).not.toMatch(/name: '@neo\/host-/)
       expect(stdout).not.toContain("name: '@neo/web-app'")
-      expect(stdout).not.toMatch(/name: '@neo\/dsh-client-/)
+      expect(stdout).not.toMatch(/name: '@neo\/client-/)
     }, 30_000)
 
     it('composes the profile user layer and a --patch overlay in order', async () => {
