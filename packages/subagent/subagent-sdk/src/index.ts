@@ -25,9 +25,22 @@ import {
 export const name = 'subagent-sdk'
 export const inject = ['subagents']
 
+/** The registry name a row takes when it states none. */
+const DEFAULT_PROVIDER_NAME = 'neo-sdk'
+
+/**
+ * The default registry name before the NEO rename. A row left on the default
+ * also answers to it, so a consumer row written against `dsh-sdk` keeps its
+ * provider.
+ */
+const LEGACY_DEFAULT_PROVIDER_NAME = 'dsh-sdk'
+
 /** Config: how to spawn and drive the child SDK runtime process. */
 export interface Config {
-  /** Provider name on `ctx.subagents` (default `dsh-sdk`). */
+  /**
+   * Provider name on `ctx.subagents` (default `neo-sdk`). The default also
+   * registers the pre-rename `dsh-sdk`; any other name registers alone.
+   */
   providerName: string
   /** The executable to spawn for each run (the child runtime bin or packaged exe). */
   command: string
@@ -69,7 +82,7 @@ export interface Config {
 }
 
 export const Config: z<Config> = z.object({
-  providerName: z.string().default('dsh-sdk'),
+  providerName: z.string().default(DEFAULT_PROVIDER_NAME),
   command: z.string().required(),
   args: z.array(z.string()).default([]),
   cwd: z.string(),
@@ -135,4 +148,7 @@ export function apply(ctx: Context, config: Config): void {
     ? resolved
     : { ...resolved, cwd: configuredCwd }
   ctx.subagents.registerProvider(new SdkSubagentProvider(validated.providerName, ctx, validated))
+  if (validated.providerName === DEFAULT_PROVIDER_NAME) {
+    ctx.subagents.registerProvider(new SdkSubagentProvider(LEGACY_DEFAULT_PROVIDER_NAME, ctx, validated))
+  }
 }

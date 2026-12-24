@@ -41,7 +41,7 @@ async function setup(fakeEnv: Record<string, string> = {}, config: Partial<sdk.C
   // name is stated here; the Loader-composition fixture omits providerName and
   // exercises the schemastery default end to end.
   await ctx.plugin(sdk, {
-    providerName: 'dsh-sdk',
+    providerName: 'neo-sdk',
     command: process.execPath,
     args: [fakeRuntime],
     provider: 'fake-provider',
@@ -88,7 +88,7 @@ describe('sdkStopReason', () => {
 describe('subagent-sdk provider', () => {
   it('runs a child turn end to end with a parent-unique run id', async () => {
     const ctx = await setup({ FAKE_TEXT: 'hello from sdk child' })
-    const run = await ctx.subagents.start('dsh-sdk', request('do X'))
+    const run = await ctx.subagents.start('neo-sdk', request('do X'))
     expect(run.localAgent).toBeUndefined()
     const result = await run.result
     expect(result.stopReason).toBe('completed')
@@ -98,7 +98,7 @@ describe('subagent-sdk provider', () => {
     expect(run.dispose()).toBe(disposal)
     await disposal
 
-    const nextRun = await ctx.subagents.start('dsh-sdk', request('again'))
+    const nextRun = await ctx.subagents.start('neo-sdk', request('again'))
     expect(nextRun.id).not.toBe(run.id)
     await nextRun.result
     await nextRun.dispose()
@@ -110,7 +110,7 @@ describe('subagent-sdk provider', () => {
     const recordFile = join(tmp, 'init.jsonl')
     try {
       const ctx = await setup({ FAKE_RECORD_INIT: recordFile }, { maxTokens: 4096 })
-      const run = await ctx.subagents.start('dsh-sdk', request())
+      const run = await ctx.subagents.start('neo-sdk', request())
       await run.result
       await run.dispose()
       const { readFileSync } = await import('node:fs')
@@ -135,7 +135,7 @@ describe('subagent-sdk provider', () => {
         LLM_API_KEY: 'explicit-child-key',
         FAKE_TEXT: 'done',
       })
-      const run = await ctx.subagents.start('dsh-sdk', request())
+      const run = await ctx.subagents.start('neo-sdk', request())
       const result = await run.result
       const answer = text(result.output)
       expect(answer).toContain('NEO_TEST_AMBIENT_SECRET_KEY=\n')
@@ -149,7 +149,7 @@ describe('subagent-sdk provider', () => {
 
   it('maps a max-tokens child turn end', async () => {
     const ctx = await setup({ FAKE_REASON_KIND: 'max-tokens', FAKE_STATUS: 'error' })
-    const run = await ctx.subagents.start('dsh-sdk', request())
+    const run = await ctx.subagents.start('neo-sdk', request())
     expect((await run.result).stopReason).toBe('max-tokens')
     await run.dispose()
     await ctx.fiber.dispose()
@@ -157,7 +157,7 @@ describe('subagent-sdk provider', () => {
 
   it('flattens a child turn error into stopReason error and keeps partial text', async () => {
     const ctx = await setup({ FAKE_REASON_KIND: 'error', FAKE_STATUS: 'error', FAKE_TEXT: 'partial answer' })
-    const run = await ctx.subagents.start('dsh-sdk', request())
+    const run = await ctx.subagents.start('neo-sdk', request())
     const result = await run.result
     expect(result.stopReason).toBe('error')
     expect(text(result.output)).toBe('partial answer')
@@ -167,7 +167,7 @@ describe('subagent-sdk provider', () => {
 
   it('keeps streamed text when a malformed final message prevents completion', async () => {
     const ctx = await setup({ FAKE_MALFORMED_MESSAGE: '1', FAKE_TEXT: 'stream-only answer' })
-    const run = await ctx.subagents.start('dsh-sdk', request())
+    const run = await ctx.subagents.start('neo-sdk', request())
     const result = await run.result
 
     expect(result.stopReason).toBe('error')
@@ -182,7 +182,7 @@ describe('subagent-sdk provider', () => {
     // max-tokens step that assembled no text blocks). The empty message is
     // not assistant output and must not erase the streamed answer.
     const ctx = await setup({ FAKE_EMPTY_MESSAGE: '1', FAKE_REASON_KIND: 'max-tokens' })
-    const run = await ctx.subagents.start('dsh-sdk', request())
+    const run = await ctx.subagents.start('neo-sdk', request())
     const result = await run.result
     expect(result.stopReason).toBe('max-tokens')
     expect(text(result.output)).toBe('hello from fake runtime')
@@ -192,7 +192,7 @@ describe('subagent-sdk provider', () => {
 
   it('reports a settled-without-turn child as an error', async () => {
     const ctx = await setup({ FAKE_REASON_KIND: 'none', FAKE_STATUS: 'error' })
-    const run = await ctx.subagents.start('dsh-sdk', request())
+    const run = await ctx.subagents.start('neo-sdk', request())
     expect((await run.result).stopReason).toBe('error')
     await run.dispose()
     await ctx.fiber.dispose()
@@ -201,7 +201,7 @@ describe('subagent-sdk provider', () => {
   it('aborting the required signal settles a hung child as aborted', async () => {
     const ctx = await setup({ FAKE_HANG_PROMPT: '1' }, { disposeEofGraceMs: 200, disposeGraceMs: 200 })
     const controller = new AbortController()
-    const run = await ctx.subagents.start('dsh-sdk', request('p', controller.signal))
+    const run = await ctx.subagents.start('neo-sdk', request('p', controller.signal))
     controller.abort('test')
     const result = await run.result
     expect(result.stopReason).toBe('aborted')
@@ -248,7 +248,7 @@ describe('subagent-sdk provider', () => {
     // needed to establish this run's durable inbox receipt. The text therefore
     // lies outside an owned activity interval and cannot become its output.
     const ctx = await setup({ FAKE_STREAM_THEN_MALFORMED: '1' }, { shutdownTimeoutMs: 100, disposeEofGraceMs: 200, disposeGraceMs: 200 })
-    const run = await ctx.subagents.start('dsh-sdk', request())
+    const run = await ctx.subagents.start('neo-sdk', request())
     const result = await run.result
     expect(result.stopReason).toBe('error')
     expect(result.output).toEqual([])
@@ -258,7 +258,7 @@ describe('subagent-sdk provider', () => {
 
   it('dispose cancels a hung child locally and reaps it', async () => {
     const ctx = await setup({ FAKE_HANG_PROMPT: '1' }, { shutdownTimeoutMs: 100, disposeEofGraceMs: 200, disposeGraceMs: 200 })
-    const run = await ctx.subagents.start('dsh-sdk', request())
+    const run = await ctx.subagents.start('neo-sdk', request())
     await run.dispose()
     expect((await run.result).stopReason).toBe('aborted')
     await ctx.fiber.dispose()
@@ -293,7 +293,7 @@ describe('subagent-sdk provider', () => {
 
   it('rejects after reaping when the child dies before the handshake', async () => {
     const ctx = await setup({ FAKE_EXIT_BEFORE_INIT: '1', FAKE_STDERR: 'scripted boot failure' })
-    const failure = await ctx.subagents.start('dsh-sdk', request()).then(
+    const failure = await ctx.subagents.start('neo-sdk', request()).then(
       () => { throw new Error('start unexpectedly succeeded') },
       (error: unknown) => error,
     )
@@ -351,10 +351,10 @@ describe('subagent-sdk provider', () => {
     const ctx = await setup({ FAKE_MALFORMED_PROMPT: '1' })
     const warnings: string[] = []
     ctx.logger.warn = ((message: unknown) => { warnings.push(String(message)) }) as typeof ctx.logger.warn
-    const run = await ctx.subagents.start('dsh-sdk', request())
+    const run = await ctx.subagents.start('neo-sdk', request())
     expect((await run.result).stopReason).toBe('error')
     expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toContain('subagent-sdk "dsh-sdk": child run failed (error)')
+    expect(warnings[0]).toContain('subagent-sdk "neo-sdk": child run failed (error)')
     await run.dispose()
     await ctx.fiber.dispose()
   })
@@ -378,8 +378,21 @@ describe('subagent-sdk provider', () => {
       toolFilter: false,
       persona: false,
     })
+    // A row with its own name does not take the pre-rename default as well.
+    expect(ctx.subagents.list()).toEqual(['sdk-hmr'])
     await fiber.dispose()
     expect(ctx.subagents.getProvider('sdk-hmr')).toBeUndefined()
+    await ctx.fiber.dispose()
+  })
+
+  it('answers to the pre-rename default name dsh-sdk while the row keeps the default', async () => {
+    const ctx = await setup({ FAKE_TEXT: 'reached through the old name' })
+    expect(ctx.subagents.list()).toEqual(['neo-sdk', 'dsh-sdk'])
+    const run = await ctx.subagents.start('dsh-sdk', request())
+    const result = await run.result
+    expect(result.stopReason).toBe('completed')
+    expect(text(result.output)).toBe('reached through the old name')
+    await run.dispose()
     await ctx.fiber.dispose()
   })
 
@@ -451,7 +464,7 @@ describe('subagent-sdk provider', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'subagent-sdk-cwd-'))
     try {
       const ctx = await setup({ FAKE_ECHO_CWD: '1', FAKE_TEXT: 'done' }, { cwd: tmp })
-      const run = await ctx.subagents.start('dsh-sdk', request())
+      const run = await ctx.subagents.start('neo-sdk', request())
       const result = await run.result
       const { realpathSync } = await import('node:fs')
       expect(text(result.output)).toContain(`cwd=${realpathSync(tmp)}`)
@@ -465,7 +478,7 @@ describe('subagent-sdk provider', () => {
   it('fails loud when neither config cwd nor parent session cwd exists', async () => {
     const ctx = await setup()
     const parent = { id: 'parent', session: { header: {} } } as unknown as Agent
-    await expect(ctx.subagents.start('dsh-sdk', {
+    await expect(ctx.subagents.start('neo-sdk', {
       label: 'p', prompt: [{ type: 'text' as const, text: 'p' }], parent, signal: new AbortController().signal,
     }))
       .rejects.toThrow('no working directory for the child')

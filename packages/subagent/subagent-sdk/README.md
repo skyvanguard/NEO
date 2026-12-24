@@ -26,7 +26,7 @@ The provider advertises no start-time capabilities (`outputSchema`/`depthLimit`/
 
 | Key | Default | Meaning |
 |---|---|---|
-| `providerName` | `dsh-sdk` | Registry name on `ctx.subagents`. |
+| `providerName` | `neo-sdk` | Registry name on `ctx.subagents`. Builds before the NEO rename defaulted to `dsh-sdk`: a row left on the default registers that name too, so consumer rows that still say `provider: dsh-sdk` keep their provider, and a row given any other name registers only that name. Runs are one-shot, so no stored session resolves either name later. |
 | `command` | required | Executable spawned per run (the child runtime bin or packaged exe). |
 | `args` | `[]` | Command arguments (typically the child's `cordis.yml` path). |
 | `cwd` | parent session cwd | Working-directory override; same validation as [`subagent-acp`](../subagent-acp/README.md). |
@@ -42,7 +42,7 @@ The provider advertises no start-time capabilities (`outputSchema`/`depthLimit`/
 - id: subagent-sdk
   name: '@neo/subagent-sdk'
   config:
-    providerName: dsh-sdk
+    providerName: neo-sdk
     command: node
     args: ['./packages/examples/jsonrpc-demo/lib/bin.js', './examples/jsonrpc-agent/cordis.yml']
     maxTokens: 49152
@@ -50,7 +50,7 @@ The provider advertises no start-time capabilities (`outputSchema`/`depthLimit`/
       LLM_API_KEY: !!js process.env.LLM_API_KEY
 - id: tool-subagent
   name: '@neo/tool-subagent'
-  config: { provider: dsh-sdk, toolName: subagent, maxDepth: 'provider-managed' }
+  config: { provider: neo-sdk, toolName: subagent, maxDepth: 'provider-managed' }
 ```
 
 ## Process boundary
