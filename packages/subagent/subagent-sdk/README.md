@@ -26,7 +26,7 @@ The provider advertises no start-time capabilities (`outputSchema`/`depthLimit`/
 
 | Key | Default | Meaning |
 |---|---|---|
-| `providerName` | `neo-sdk` | Registry name on `ctx.subagents`. Builds before the NEO rename defaulted to `dsh-sdk`: a row left on the default registers that name too, so consumer rows that still say `provider: dsh-sdk` keep their provider, and a row given any other name registers only that name. Runs are one-shot, so no stored session resolves either name later. |
+| `providerName` | `neo-sdk` and `dsh-sdk` | Registry name on `ctx.subagents`. A row that states a name registers under exactly that name. A row that states none registers under `neo-sdk` and under `dsh-sdk`, the default before the NEO rename, so consumer rows that still say `provider: dsh-sdk` keep their provider. Each default name is taken only while no other provider holds it, and a row that states `neo-sdk` or `dsh-sdk` takes that name over from a row that holds it by default, whichever loads first; the defaulted row keeps the other one, and does not take the name back when the stating row is removed, until it is itself reloaded. Two rows left on the default, or a stated name that would leave a defaulted row with none, fail with `DUPLICATE_PROVIDER`. Runs are one-shot, so no stored session resolves either name later. |
 | `command` | required | Executable spawned per run (the child runtime bin or packaged exe). |
 | `args` | `[]` | Command arguments (typically the child's `cordis.yml` path). |
 | `cwd` | parent session cwd | Working-directory override; same validation as [`subagent-acp`](../subagent-acp/README.md). |
