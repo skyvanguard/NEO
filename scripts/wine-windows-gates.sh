@@ -12,15 +12,16 @@
 # pnpm store. The Wine prefix and the checksum-verified Windows Node zip
 # persist in .cache/wine-windows/ so reruns skip provisioning.
 #
-# Environment: DSH_WINE_NODE_MAJOR (default $PRIMARY_NODE_VERSION, then 24)
-# picks the Windows Node line; DSH_WINE_GATE_CACHE_DIR relocates the cache;
-# DSH_WINE_GATE_KEEP=1 preserves the scratch tree for inspection.
+# Environment: NEO_WINE_NODE_MAJOR (default $PRIMARY_NODE_VERSION, then 24)
+# picks the Windows Node line; NEO_WINE_GATE_CACHE_DIR relocates the cache;
+# NEO_WINE_GATE_KEEP=1 preserves the scratch tree for inspection. Each is
+# also read under its pre-rename DSH_ name when the NEO_ one is unset.
 
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
-node_major="${DSH_WINE_NODE_MAJOR:-${PRIMARY_NODE_VERSION:-24}}"
-cache_dir="${DSH_WINE_GATE_CACHE_DIR:-$repo_root/.cache/wine-windows}"
+node_major="${NEO_WINE_NODE_MAJOR:-${DSH_WINE_NODE_MAJOR:-${PRIMARY_NODE_VERSION:-24}}}"
+cache_dir="${NEO_WINE_GATE_CACHE_DIR:-${DSH_WINE_GATE_CACHE_DIR:-$repo_root/.cache/wine-windows}}"
 
 export WINEDEBUG='-all'
 export WINEARCH=win64
@@ -61,10 +62,10 @@ verify_sha256() {
   esac
 }
 
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/dsh-wine-gates.XXXXXX")"
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/neo-wine-gates.XXXXXX")"
 cleanup() {
   wineserver -k > /dev/null 2>&1 || true
-  if [ "${DSH_WINE_GATE_KEEP:-0}" = '1' ]; then
+  if [ "${NEO_WINE_GATE_KEEP:-${DSH_WINE_GATE_KEEP:-0}}" = '1' ]; then
     echo "wine-windows-gates: scratch tree kept at $scratch"
   else
     rm -rf "$scratch"
