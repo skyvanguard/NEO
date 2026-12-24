@@ -27,7 +27,9 @@ import {
 } from '@neo/e2b'
 import type { EntryInfo, Sandbox } from '@neo/e2b'
 
-const VERSION_METADATA_KEY = 'dsh-version'
+const VERSION_METADATA_KEY = 'neo-version'
+/** The key pre-rename builds wrote; a file they committed keeps the same version under it. */
+const LEGACY_VERSION_METADATA_KEY = 'dsh-version'
 const BINARY_SAMPLE_BYTES = 8192
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
 
@@ -121,7 +123,7 @@ function entryType(entry: EntryInfo): FsInfo['type'] {
 
 function entryVersion(entry: EntryInfo): ReturnType<typeof FsVersion> {
   const facts = JSON.stringify([
-    entry.metadata?.[VERSION_METADATA_KEY],
+    entry.metadata?.[VERSION_METADATA_KEY] ?? entry.metadata?.[LEGACY_VERSION_METADATA_KEY],
     entry.path,
     entry.type,
     entry.size,
@@ -542,7 +544,7 @@ export class E2BFileSystem extends FileSystem {
     const sandbox = await this.ctx.e2b.getSandbox()
     const targetPath = String(target.targetKey)
     const versionId = randomUUID()
-    const stagingDirectory = posix.join(posix.dirname(targetPath), `.dsh-${randomUUID()}.tmp`)
+    const stagingDirectory = posix.join(posix.dirname(targetPath), `.neo-${randomUUID()}.tmp`)
     const temporary = posix.join(stagingDirectory, 'content')
     let stagingDirectoryCreated = false
     try {

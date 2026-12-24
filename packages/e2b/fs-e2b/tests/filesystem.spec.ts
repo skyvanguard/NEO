@@ -307,7 +307,7 @@ async function setup(remote = new FakeRemote()): Promise<{ ctx: Context; fs: E2B
   const ctx = new Context()
   const runtime = {
     cwd: '/workspace',
-    runtimeRoot: '/workspace/.dsh-e2b',
+    runtimeRoot: '/workspace/.neo-e2b',
     getSandbox: async () => remote.sandbox,
   } as unknown as E2BRuntime
   ctx.provide('e2b', runtime)
@@ -540,13 +540,22 @@ describe('E2BFileSystem atomic writes and edits', () => {
     const outcome = await fs.writeText(target, 'one\r\ntwo\rthree', { kind: 'createIfAbsent' })
     expect(outcome).toMatchObject({ operation: 'create', before: null, after: 'one\ntwo\rthree' })
     expect(remote.nodes.get('/workspace/new.txt')?.mode).toBe(0o600)
-    expect(remote.nodes.get('/workspace/new.txt')?.metadata?.['dsh-version']).toBeDefined()
+    expect(remote.nodes.get('/workspace/new.txt')?.metadata?.['neo-version']).toBeDefined()
     expect(remote.writeParentModes).toEqual([0o700])
     expect(remote.links).toHaveLength(1)
     const stagingDirectory = posix.dirname(remote.writes[0]!.path)
     expect(posix.dirname(stagingDirectory)).toBe('/workspace')
     expect(remote.removals).toContain(stagingDirectory)
     await expect(fs.stat(target)).resolves.toMatchObject({ version: outcome.version, size: 14 })
+  })
+
+  it('keeps the version of a file a pre-rename build committed under dsh-version', async () => {
+    const { fs, remote } = await setup()
+    const target = await fs.resolve('legacy.txt')
+    const outcome = await fs.writeText(target, 'kept', { kind: 'createIfAbsent' })
+    const node = remote.nodes.get('/workspace/legacy.txt')!
+    node.metadata = { 'dsh-version': node.metadata!['neo-version']! }
+    await expect(fs.stat(target)).resolves.toMatchObject({ version: outcome.version })
   })
 
   it('preserves replacement mode, normalizes only CRLF for diffs, and changes version on external writes', async () => {
