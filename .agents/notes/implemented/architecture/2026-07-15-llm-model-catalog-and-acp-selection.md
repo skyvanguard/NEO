@@ -10,7 +10,7 @@ English | [中文](2026-07-15-llm-model-catalog-and-acp-selection.zh.md)
 
 Provider-routed adapters let every request choose `provider + model`, but `LlmRuntime` exposed only routing and streaming. A UI could not discover which providers were registered or which models an adapter was prepared to recommend. ACP clients therefore received no `model` session config option, so Zed, JetBrains, and VS Code integrations had no model list even though the LLM service already supported runtime switching.
 
-Model discovery cannot become request validation. A hand-written adapter may deliberately forward arbitrary model ids to a public or private endpoint, while pi-ai has a finite installed catalog that is authoritative for its own request resolution. Treating one shared catalog as a whitelist would remove the private-endpoint behavior that provider routing was designed to preserve.
+Model discovery cannot become request validation. An adapter may deliberately forward arbitrary model ids to a public or private endpoint, as the first-party provider adapter (since removed) did, while pi-ai has a finite installed catalog that is authoritative for its own request resolution. Treating one shared catalog as a whitelist would remove the private-endpoint behavior that provider routing was designed to preserve.
 
 ACP selection must also preserve the provider dimension. The same model id may appear under multiple routes, and switching a global adapter or agent template would leak one editor session's choice into every other session. Prompt variables and request routing must change together; a selection that lands during asynchronous prompt assembly cannot make `{{model}}` name one model while the request reaches another.
 
@@ -42,7 +42,7 @@ The request header remains the durable source of truth. When a selection is actu
 
 **Return model strings only.** A model-only value loses the provider route and becomes ambiguous as soon as two providers expose the same id.
 
-**Make catalogs mandatory whitelists.** This conflicts with the hand-written adapter's arbitrary model pass-through and private deployments. The selected adapter already owns authoritative request validation.
+**Make catalogs mandatory whitelists.** This conflicted with the first-party provider adapter's arbitrary model pass-through and with private deployments. The selected adapter already owns authoritative request validation.
 
 **Store selection in `AgentOptions` or `LlmRuntime`.** Those are creation-wide or deployment-wide objects. Mutating them would couple concurrent sessions and bypass the logged `agent/request` replacement path.
 
