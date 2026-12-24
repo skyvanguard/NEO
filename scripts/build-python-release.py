@@ -150,6 +150,8 @@ def copy_package(source: Path, destination: Path) -> None:
             "dist",
             "node_modules",
             "neo-jsonrpc-agent-pkg-*",
+            # A build from before the rename may have left its executable in the checkout.
+            "dsh-jsonrpc-agent-pkg-*",
         ),
     )
 

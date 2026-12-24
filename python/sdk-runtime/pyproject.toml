@@ -21,7 +21,8 @@ Source = "https://github.com/skyvanguard/NEO"
 # closure from wheels and sdists.
 [tool.hatch.build]
 artifacts = ["src/neo_runtime/runtime/neo-jsonrpc-agent-*"]
-exclude = ["src/neo_runtime/runtime/node"]
+# A build from before the rename may have left its executable in the checkout.
+exclude = ["src/neo_runtime/runtime/node", "src/neo_runtime/runtime/dsh-jsonrpc-agent-*"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/neo_runtime"]

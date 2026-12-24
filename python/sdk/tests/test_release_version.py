@@ -84,6 +84,20 @@ def test_stage_sdk_keeps_distribution_module_and_runtime_pin_distinct(tmp_path: 
     assert (destination / "src" / "neo_sdk" / "__init__.py").is_file()
 
 
+def test_copy_package_leaves_executables_synced_into_the_checkout_behind(tmp_path: Path) -> None:
+    runtime_dir = tmp_path / "source" / "src" / "neo_runtime" / "runtime"
+    runtime_dir.mkdir(parents=True)
+    (runtime_dir / "cordis.yml").write_text("")
+    (runtime_dir / "neo-jsonrpc-agent-pkg-linux-x64").write_bytes(b"current build")
+    # A checkout built before the rename still holds the executable under its old name.
+    (runtime_dir / "dsh-jsonrpc-agent-pkg-linux-x64").write_bytes(b"pre-rename build")
+
+    build_python_release.copy_package(tmp_path / "source", tmp_path / "staging")
+
+    staged = tmp_path / "staging" / "src" / "neo_runtime" / "runtime"
+    assert [path.name for path in staged.iterdir()] == ["cordis.yml"]
+
+
 @pytest.mark.parametrize(("target", "with_helper"), [("linux-x64", False), ("macos-arm64", True)])
 def test_stage_runtime_copies_platform_payload(
     tmp_path: Path, target: str, with_helper: bool
