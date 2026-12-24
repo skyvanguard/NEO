@@ -16,7 +16,7 @@ Each concrete adapter accepts an optional `retryPolicy` inside its provider conf
 
 ```yaml
 providers:
-  - provider: deepseek
+  - provider: neo-default-route
     retryPolicy:
       mode: normal
       maxRetries: 2
