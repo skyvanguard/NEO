@@ -130,7 +130,7 @@ function workspaceManifests(): WorkspaceManifest[] {
 }
 
 const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
-  // Profile bundles publish their dsh.bundle.patch layer beside the lib.
+  // Profile bundles publish their neo.bundle.patch layer beside the lib.
   '@neo/base': ['cordis.patch.yml'],
   '@neo/web-app': ['cordis.patch.yml'],
   '@neo/headless': ['cordis.patch.yml'],

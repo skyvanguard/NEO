@@ -82,7 +82,7 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
  * byte-identical and the body slices back out with the model's own
  * line/column positions intact.
  */
-const STRIP_WRAP = { prefix: 'async function __dsh_program__() {\n', suffix: '\n}' } as const
+const STRIP_WRAP = { prefix: 'async function __neo_program__() {\n', suffix: '\n}' } as const
 
 /** Pending binding calls a wall-clock expiry names before summarizing the rest as a count. */
 const PENDING_CALLS_NAMED = 3

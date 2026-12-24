@@ -12,6 +12,33 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+/**
+ * A localStorage double that refuses a write taking the stored characters
+ * (keys plus values) past `quota`, the way a browser refuses one past its
+ * origin quota. Overwriting an entry is charged only for the difference.
+ */
+function quotaStorage(quota: number, entries: [string, string][]): {
+  backing: Map<string, string>
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+} {
+  const backing = new Map(entries)
+  const sizeOf = (key: string, value: string | undefined): number => value === undefined ? 0 : key.length + value.length
+  const used = (): number => [...backing].reduce((sum, [key, value]) => sum + sizeOf(key, value), 0)
+  return {
+    backing,
+    storage: {
+      getItem: key => backing.get(key) ?? null,
+      setItem: (key, value) => {
+        if (used() - sizeOf(key, backing.get(key)) + sizeOf(key, value) > quota) {
+          throw new DOMException('quota', 'QuotaExceededError')
+        }
+        backing.set(key, value)
+      },
+      removeItem: (key) => { backing.delete(key) },
+    },
+  }
+}
+
 describe('createSnapshotStore', () => {
   it('applies update through a draft and preserves untouched branch references', () => {
     const store = createSnapshotStore(init())
@@ -122,6 +149,121 @@ describe('createSnapshotStore', () => {
     const revived = createSnapshotStore(init(), { persist: { name: 'spec-store' } })
     expect(revived.getSnapshot().a.n).toBe(42)
   })
+
+  it('adopts a neo.* key\'s pre-rename dsh.* value once, moving it under the new key', () => {
+    const backing = new Map<string, string>([['dsh.spec.view', JSON.stringify('flat')]])
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => { backing.set(k, v) },
+      removeItem: (k: string) => { backing.delete(k) },
+    })
+    const store = createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } })
+    expect(store.getSnapshot()).toBe('flat')
+    expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify('flat')]])
+    // A key with no value under either spelling starts from init.
+    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.other' } }).getSnapshot()).toBe('tree')
+  })
+
+  it('keeps the neo.* value when both spellings exist', () => {
+    const backing = new Map<string, string>([
+      ['neo.spec.view', JSON.stringify('current')],
+      ['dsh.spec.view', JSON.stringify('stale')],
+    ])
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => { backing.set(k, v) },
+      removeItem: (k: string) => { backing.delete(k) },
+    })
+    expect(createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('current')
+    expect(backing.get('dsh.spec.view')).toBe(JSON.stringify('stale'))
+  })
+
+  it('adopts the pre-rename value when the move cannot be written, and moves it on a later load', () => {
+    const backing = new Map<string, string>([['dsh.spec.view', JSON.stringify('flat')]])
+    let writable = false
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (!writable) throw new DOMException('quota', 'QuotaExceededError')
+        backing.set(k, v)
+      },
+      removeItem: (k: string) => { backing.delete(k) },
+    })
+    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('flat')
+    expect([...backing.entries()]).toEqual([['dsh.spec.view', JSON.stringify('flat')]])
+    writable = true
+    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('flat')
+    expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify('flat')]])
+  })
+
+  it('never removes the pre-rename entry when the storage has no room for the copy', () => {
+    const saved = 'a saved view that nearly fills the storage'
+    const stored: [string, string] = ['dsh.spec.view', JSON.stringify(saved)]
+    const { backing, storage } = quotaStorage(stored[0].length + stored[1].length + 8, [stored])
+    const removed: string[] = []
+    vi.stubGlobal('localStorage', {
+      ...storage,
+      removeItem: (key: string) => {
+        removed.push(key)
+        storage.removeItem(key)
+      },
+    })
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const store = createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } })
+    expect(store.getSnapshot()).toBe(saved)
+    expect(consoleError).not.toHaveBeenCalled()
+    // The value is where it was and nowhere else: at no point was it absent
+    // from both keys.
+    expect([...backing.entries()]).toEqual([stored])
+    expect(removed).toEqual([])
+    // The price: while the storage stays this full a change is not persisted,
+    // and the next load starts from the old entry.
+    store.set(`${saved}!`)
+    expect(consoleError.mock.calls.map((call): unknown => call[0])).toEqual(['snapshot store \'neo.spec.view\' persistence failed:'])
+    consoleError.mockRestore()
+    expect([...backing.entries()]).toEqual([stored])
+    expect(createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe(saved)
+  })
+
+  it('moves a pre-rename value whose copy was refused on a later load that has room', () => {
+    const saved = 'a saved view that nearly fills the storage'
+    const stored: [string, string] = ['dsh.spec.view', JSON.stringify(saved)]
+    // Larger than the copy, so removing it leaves room for one.
+    const filler: [string, string] = ['other.entry', 'x'.repeat(100)]
+    const quota = stored[0].length + stored[1].length + 8 + filler[0].length + filler[1].length
+    const { backing, storage } = quotaStorage(quota, [stored, filler])
+    vi.stubGlobal('localStorage', storage)
+    expect(createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe(saved)
+    expect([...backing.entries()]).toEqual([stored, filler])
+    // Room is freed; the next load finds the old entry and moves it.
+    backing.delete(filler[0])
+    expect(createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe(saved)
+    expect([...backing.entries()]).toEqual([['neo.spec.view', stored[1]]])
+  })
+
+  it('hydrates from the pre-rename value when the storage refuses to remove the old entry', () => {
+    const backing = new Map<string, string>([['dsh.spec.view', JSON.stringify('flat')]])
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => { backing.set(k, v) },
+      removeItem: () => { throw new DOMException('refused', 'SecurityError') },
+    })
+    const rehydrationError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const store = createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } })
+    expect(store.getSnapshot()).toBe('flat')
+    expect(rehydrationError).not.toHaveBeenCalled()
+    rehydrationError.mockRestore()
+    // The copy was written before the removal was tried.
+    expect([...backing.entries()]).toEqual([
+      ['dsh.spec.view', JSON.stringify('flat')],
+      ['neo.spec.view', JSON.stringify('flat')],
+    ])
+    // The new key is the one written and read from then on; the leftover old
+    // entry does not come back.
+    store.set('list')
+    expect(backing.get('dsh.spec.view')).toBe(JSON.stringify('flat'))
+    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('list')
+  })
 })
 
 describe('defineStore', () => {
@@ -186,6 +328,43 @@ describe('defineStore', () => {
     expect(backing.has('spec.chat.s1')).toBe(false)
     expect(backing.has('spec.chat.s2')).toBe(true)
     expect(backing.has('spec.chat')).toBe(true)
+  })
+
+  it('adopts the pre-rename value of a scope-suffixed neo.* key', () => {
+    const backing = new Map<string, string>([['dsh.spec.chat.s1', JSON.stringify({ draft: 'kept' })]])
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => { backing.set(k, v) },
+      removeItem: (k: string) => { backing.delete(k) },
+    })
+    const handle = defineStore({
+      init: () => ({ draft: '' }),
+      persist: 'neo.spec.chat',
+      actions: { setDraft: (d, text: string) => { d.draft = text } },
+    })
+    expect(handle.create('s1').store.getSnapshot().draft).toBe('kept')
+    expect(backing.has('dsh.spec.chat.s1')).toBe(false)
+    expect(JSON.parse(backing.get('neo.spec.chat.s1')!)).toEqual({ draft: 'kept' })
+  })
+
+  it('clearPersisted also removes a pre-rename entry whose move was refused, so it cannot come back', () => {
+    const backing = new Map<string, string>([['dsh.spec.chat.s1', JSON.stringify({ draft: 'old' })]])
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: () => { throw new DOMException('quota', 'QuotaExceededError') },
+      removeItem: (k: string) => { backing.delete(k) },
+    })
+    const handle = defineStore({
+      init: () => ({ draft: '' }),
+      persist: 'neo.spec.chat',
+      actions: { setDraft: (d, text: string) => { d.draft = text } },
+    })
+    const adopted = handle.create('s1')
+    expect(adopted.store.getSnapshot().draft).toBe('old')
+    expect([...backing.keys()]).toEqual(['dsh.spec.chat.s1'])
+    adopted.clearPersisted()
+    expect(backing.size).toBe(0)
+    expect(handle.create('s1').store.getSnapshot().draft).toBe('')
   })
 
   it('clearPersisted is a no-op without a persist declaration or without storage', () => {

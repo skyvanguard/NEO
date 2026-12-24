@@ -26,7 +26,7 @@ The provider advertises no start-time capabilities (`outputSchema`/`depthLimit`/
 
 | Key | Default | Meaning |
 |---|---|---|
-| `providerName` | `dsh-sdk` | Registry name on `ctx.subagents`. |
+| `providerName` | `neo-sdk` and `dsh-sdk` | Registry name on `ctx.subagents`. A row that states a name registers under exactly that name. A row that states none registers under `neo-sdk` and under `dsh-sdk`, the default before the NEO rename, so consumer rows that still say `provider: dsh-sdk` keep their provider. Each default name is taken only while no other provider holds it, and a row that states `neo-sdk` or `dsh-sdk` takes that name over from a row that holds it by default, whichever loads first; the defaulted row keeps the other one, and does not take the name back when the stating row is removed, until it is itself reloaded. Two rows left on the default, or a stated name that would leave a defaulted row with none, fail with `DUPLICATE_PROVIDER`. Runs are one-shot, so no stored session resolves either name later. |
 | `command` | required | Executable spawned per run (the child runtime bin or packaged exe). |
 | `args` | `[]` | Command arguments (typically the child's `cordis.yml` path). |
 | `cwd` | parent session cwd | Working-directory override; same validation as [`subagent-acp`](../subagent-acp/README.md). |
@@ -42,7 +42,7 @@ The provider advertises no start-time capabilities (`outputSchema`/`depthLimit`/
 - id: subagent-sdk
   name: '@neo/subagent-sdk'
   config:
-    providerName: dsh-sdk
+    providerName: neo-sdk
     command: node
     args: ['./packages/examples/jsonrpc-demo/lib/bin.js', './examples/jsonrpc-agent/cordis.yml']
     maxTokens: 49152
@@ -50,7 +50,7 @@ The provider advertises no start-time capabilities (`outputSchema`/`depthLimit`/
       LLM_API_KEY: !!js process.env.LLM_API_KEY
 - id: tool-subagent
   name: '@neo/tool-subagent'
-  config: { provider: dsh-sdk, toolName: subagent, maxDepth: 'provider-managed' }
+  config: { provider: neo-sdk, toolName: subagent, maxDepth: 'provider-managed' }
 ```
 
 ## Process boundary
@@ -95,3 +95,4 @@ Append-only; newly visible content follows the reusable request prefix and does 
 - **No optional start-time capabilities** — the parent cannot enforce `outputSchema`, depth, tool filters, or persona inside the child process; configure the child's own `cordis.yml` instead.
 - **The child's transcript stays in the child's own session root** — the parent log records only the delegation tool call/result (the seam's child-isolation rule); the streamed `session.event` channel is consumed for output extraction, not bridged into the parent log.
 - **Local child processes only** — the resolved cwd is a local path; a remote runtime would need its own backend.
+- **A default provider name is not handed back at run time** — a row left on the default names does not take a default name back when the row that claimed it is removed or renamed at run time, so such an edit can report `DUPLICATE_PROVIDER` for a name a restart resolves.

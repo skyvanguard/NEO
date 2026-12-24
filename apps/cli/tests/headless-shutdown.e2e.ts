@@ -70,10 +70,10 @@ async function runHeadlessPtySmoke(): Promise<string> {
     const profileDir = join(home, 'profiles', 'headless')
     await mkdir(profileDir, { recursive: true })
     await writeFile(join(profileDir, 'package.json'), JSON.stringify({
-      name: 'dsh-profile-headless',
+      name: 'neo-profile-headless',
       private: true,
       dependencies: {},
-      dsh: { profile: { bundles: ['@neo/base', '@neo/headless'] } },
+      neo: { profile: { bundles: ['@neo/base', '@neo/headless'] } },
     }, undefined, 2))
     await writeFile(join(profileDir, 'cordis.patch.yml'), [
       '- insert:',

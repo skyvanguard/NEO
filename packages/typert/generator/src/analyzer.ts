@@ -2627,13 +2627,26 @@ function hasPackageSurface(model: PackageModel): boolean {
 }
 
 function isDualFacePackage(manifest: Record<string, unknown>): boolean {
-  const dsh = manifest.dsh
-  const client = dsh !== null && typeof dsh === 'object'
-    ? (dsh as Record<string, unknown>).client
-    : undefined
-  return client !== null
-    && typeof client === 'object'
+  return typeof clientDeclaration(manifest) === 'object'
     && clientExportSubpaths(manifest).length > 0
+}
+
+/**
+ * The manifest's `client` declaration: `neo.client`, else the `dsh.client` a
+ * package published before the NEO rename still carries. The role resolves on
+ * its own (`neo.client ?? dsh.client`), as it does for the web roster and the
+ * profile launcher, so a `neo` section that is null, empty or declares only
+ * other roles does not hide it. This generator loads before any workspace
+ * package is built, so the rule is restated here instead of imported.
+ */
+function clientDeclaration(manifest: Record<string, unknown>): unknown {
+  for (const key of ['neo', 'dsh']) {
+    const section = manifest[key]
+    if (section === null || typeof section !== 'object') continue
+    const client = (section as Record<string, unknown>).client
+    if (client !== undefined && client !== null) return client
+  }
+  return undefined
 }
 
 function hostExportSubpaths(manifest: Record<string, unknown>): string[] {

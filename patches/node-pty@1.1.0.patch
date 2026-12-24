@@ -10,8 +10,8 @@ index 1ec12f796a822c78fba9ad7f6448c3987e325c23..5cd6b7d635f4752be5a6c5ff9cf9edf9
 -helperPath = path.resolve(__dirname, helperPath);
 -helperPath = helperPath.replace('app.asar', 'app.asar.unpacked');
 -helperPath = helperPath.replace('node_modules.asar', 'node_modules.asar.unpacked');
-+// A current external embedded-runtime consumer supplies a non-sibling helper.
-+var helperPath = process.env.DSH_NODE_PTY_SPAWN_HELPER;
++// An embedded-runtime consumer supplies a non-sibling helper (DSH_ is the pre-rename name).
++var helperPath = process.env.NEO_NODE_PTY_SPAWN_HELPER || process.env.DSH_NODE_PTY_SPAWN_HELPER;
 +if (helperPath) {
 +    helperPath = path.resolve(helperPath);
 +}
@@ -42,8 +42,8 @@ index 98733dc0cd752b554bd94e45904ca341ad141bba..fa234291206617ae5a6d8605abf97712
 -helperPath = path.resolve(__dirname, helperPath);
 -helperPath = helperPath.replace('app.asar', 'app.asar.unpacked');
 -helperPath = helperPath.replace('node_modules.asar', 'node_modules.asar.unpacked');
-+// A current external embedded-runtime consumer supplies a non-sibling helper.
-+let helperPath = process.env.DSH_NODE_PTY_SPAWN_HELPER;
++// An embedded-runtime consumer supplies a non-sibling helper (DSH_ is the pre-rename name).
++let helperPath = process.env.NEO_NODE_PTY_SPAWN_HELPER || process.env.DSH_NODE_PTY_SPAWN_HELPER;
 +if (helperPath) {
 +  helperPath = path.resolve(helperPath);
 +} else {

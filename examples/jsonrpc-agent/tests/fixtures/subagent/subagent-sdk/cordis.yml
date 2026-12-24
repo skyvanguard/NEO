@@ -13,7 +13,7 @@
   name: '@neo/subagent'
 
 # providerName is omitted: the composition exercises the shipped default
-# (`dsh-sdk`) through the real Loader.
+# (`neo-sdk`) through the real Loader.
 - id: subagent-sdk
   name: '@neo/subagent-sdk'
   config:
@@ -26,7 +26,7 @@
 - id: tool-subagent
   name: '@neo/tool-subagent'
   config:
-    provider: dsh-sdk
+    provider: neo-sdk
     toolName: subagent
     # The SDK backend advertises no depthLimit: the child harness owns its own
     # recursion budget, so the local numeric default cannot apply here.

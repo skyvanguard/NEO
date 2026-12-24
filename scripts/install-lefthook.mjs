@@ -17,10 +17,24 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import lefthookPackage from 'lefthook/package.json' with { type: 'json' }
 
 const MINIMUM_GIT = [2, 26, 0]
-const HOOKS_DIRECTORY = 'dsh-hooks'
-const OWNERSHIP_MARKER = '.dsh-lefthook-owned'
+// One reserved hooks directory per worktree, identified by its ownership marker.
+const HOOKS_LAYOUT = {
+  directory: 'neo-hooks',
+  marker: '.neo-lefthook-owned',
+  owner: 'neo worktree-local lefthook hooks',
+}
+// The layout installs wrote before the NEO rename. A worktree whose hook path
+// still names it is owned and switches to HOOKS_LAYOUT; the old directory
+// stays, because another worktree's seeded config may still name it.
+const LEGACY_HOOKS_LAYOUT = {
+  directory: 'dsh-hooks',
+  marker: '.dsh-lefthook-owned',
+  owner: 'deepseek-harness worktree-local lefthook hooks',
+}
 const OWNERSHIP_MARKER_VERSION = 1
-const OWNERSHIP_MARKER_OWNER = 'deepseek-harness worktree-local lefthook hooks'
+// The lock keeps its pre-rename name on purpose: worktrees of one repository
+// can sit on commits from either side of the NEO rename, and their installers
+// serialize on the shared configuration only while they agree on this file.
 const INSTALL_LOCK = 'dsh-lefthook-install.lock'
 const INSTALL_LOCK_TIMEOUT_MS = 30_000
 const INSTALL_LOCK_INITIALIZATION_TIMEOUT_MS = 1_000
@@ -446,12 +460,12 @@ async function acquireInstallLock(commonDirectory) {
 function ownershipMarkerContent(hooksPath) {
   return `${JSON.stringify({
     version: OWNERSHIP_MARKER_VERSION,
-    owner: OWNERSHIP_MARKER_OWNER,
+    owner: HOOKS_LAYOUT.owner,
     hooksPath,
   })}\n`
 }
 
-function parseOwnershipMarker(content) {
+function parseOwnershipMarker(content, layout) {
   let parsed
   try {
     parsed = JSON.parse(content)
@@ -462,7 +476,7 @@ function parseOwnershipMarker(content) {
     typeof parsed !== 'object'
     || parsed === null
     || parsed.version !== OWNERSHIP_MARKER_VERSION
-    || parsed.owner !== OWNERSHIP_MARKER_OWNER
+    || parsed.owner !== layout.owner
     || typeof parsed.hooksPath !== 'string'
     || !isAbsolute(parsed.hooksPath)
   ) {
@@ -471,8 +485,8 @@ function parseOwnershipMarker(content) {
   return { hooksPath: parsed.hooksPath }
 }
 
-function inspectOwnedHooksDirectory(hooksPath) {
-  const markerPath = join(hooksPath, OWNERSHIP_MARKER)
+function inspectOwnedHooksDirectory(hooksPath, layout = HOOKS_LAYOUT) {
+  const markerPath = join(hooksPath, layout.marker)
   if (!existsSync(hooksPath)) return undefined
   const hooksStat = lstatSync(hooksPath)
   if (!hooksStat.isDirectory() || hooksStat.isSymbolicLink()) {
@@ -483,13 +497,13 @@ function inspectOwnedHooksDirectory(hooksPath) {
   }
   const markerStat = lstatSync(markerPath)
   const marker = markerStat.isFile() && !markerStat.isSymbolicLink() && markerStat.nlink === 1
-    ? parseOwnershipMarker(readFileSync(markerPath, 'utf8'))
+    ? parseOwnershipMarker(readFileSync(markerPath, 'utf8'), layout)
     : undefined
   if (marker === undefined) {
     throw new Error(`refusing to overwrite hooks directory with an invalid ownership marker: ${hooksPath}`)
   }
   for (const name of readdirSync(hooksPath)) {
-    if (name === OWNERSHIP_MARKER) continue
+    if (name === layout.marker) continue
     const entryPath = join(hooksPath, name)
     const entryStat = lstatSync(entryPath)
     if (!entryStat.isFile() || entryStat.isSymbolicLink() || entryStat.nlink !== 1) {
@@ -503,18 +517,20 @@ function inspectOwnedHooksDirectory(hooksPath) {
 
 function isRegisteredOwnedHooksPath(commonDirectory, hooksPath) {
   const normalizedHooksPath = normalizedPath(hooksPath)
-  const isRegistered = registeredWorktreeConfigPaths(commonDirectory).some(
-    configPath => normalizedPath(join(dirname(configPath), HOOKS_DIRECTORY)) === normalizedHooksPath,
-  )
-  if (!isRegistered) return false
-  return inspectOwnedHooksDirectory(hooksPath)?.hooksPath === hooksPath
+  const configPaths = registeredWorktreeConfigPaths(commonDirectory)
+  return [HOOKS_LAYOUT, LEGACY_HOOKS_LAYOUT].some((layout) => {
+    const isRegistered = configPaths.some(
+      configPath => normalizedPath(join(dirname(configPath), layout.directory)) === normalizedHooksPath,
+    )
+    return isRegistered && inspectOwnedHooksDirectory(hooksPath, layout)?.hooksPath === hooksPath
+  })
 }
 
 function ensureOwnedHooksDirectory(hooksPath) {
   const inspected = inspectOwnedHooksDirectory(hooksPath)
   if (inspected !== undefined) return inspected
   mkdirSync(hooksPath, { mode: 0o700 })
-  const markerPath = join(hooksPath, OWNERSHIP_MARKER)
+  const markerPath = join(hooksPath, HOOKS_LAYOUT.marker)
   writeFileSync(markerPath, ownershipMarkerContent(hooksPath), { flag: 'wx', mode: 0o600 })
   return { markerPath, hooksPath }
 }
@@ -611,7 +627,8 @@ async function main() {
   const commonDirectory = isAbsolute(commonOutput) ? commonOutput : resolve(root, commonOutput)
   const commonConfigPath = join(commonDirectory, 'config')
   const worktreeConfigPath = join(gitDirectory, 'config.worktree')
-  const hooksPath = join(gitDirectory, HOOKS_DIRECTORY)
+  const hooksPath = join(gitDirectory, HOOKS_LAYOUT.directory)
+  const legacyHooksPath = join(gitDirectory, LEGACY_HOOKS_LAYOUT.directory)
   const releaseLock = await acquireInstallLock(commonDirectory)
   let installationError
 
@@ -635,13 +652,19 @@ async function main() {
       'worktree core.hooksPath',
     )
     let ownedHooksDirectory
+    let legacyWorktreePathIsOwned = false
     let copiedWorktreePathIsOwned = false
     if (worktreePath !== undefined && worktreePath !== hooksPath) {
       ownedHooksDirectory = inspectOwnedHooksDirectory(hooksPath)
       const worktreePathIsRelocated = ownedHooksDirectory?.hooksPath === worktreePath
+      // The legacy marker records the path that install published, so it also
+      // vouches for the stale value a pre-rename checkout kept after moving.
+      legacyWorktreePathIsOwned = !worktreePathIsRelocated
+        && inspectOwnedHooksDirectory(legacyHooksPath, LEGACY_HOOKS_LAYOUT)?.hooksPath === worktreePath
       copiedWorktreePathIsOwned = !worktreePathIsRelocated
+        && !legacyWorktreePathIsOwned
         && isRegisteredOwnedHooksPath(commonDirectory, worktreePath)
-      if (!worktreePathIsRelocated && !copiedWorktreePathIsOwned) {
+      if (!worktreePathIsRelocated && !legacyWorktreePathIsOwned && !copiedWorktreePathIsOwned) {
         refuseScopedHooksPath({ origin: `file:${worktreeConfigPath}`, scope: 'worktree', value: worktreePath })
       }
     }
@@ -649,6 +672,7 @@ async function main() {
       && (
         worktreePath === hooksPath
         || ownedHooksDirectory?.hooksPath === worktreePath
+        || legacyWorktreePathIsOwned
         || copiedWorktreePathIsOwned
       )
     const effectiveEntry = effectiveConfigEntry(root, 'core.hooksPath')
@@ -675,6 +699,7 @@ async function main() {
       worktreePath !== undefined
       && worktreePath !== hooksPath
       && ownedHooksDirectory.hooksPath !== worktreePath
+      && !legacyWorktreePathIsOwned
       && !copiedWorktreePathIsOwned
     ) {
       throw new Error(`hooks directory ownership changed while relocating ${JSON.stringify(worktreePath)}`)

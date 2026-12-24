@@ -1,6 +1,6 @@
 # `@neo/browser`
 
-The Playwright browser-control surface as a profile bundle: [`cordis.patch.yml`](cordis.patch.yml) inserts a single [`@neo/mcp-client`](../../mcp/mcp-client/README.md) row that spawns the [Playwright MCP](https://github.com/microsoft/playwright-mcp) server over stdio, registering its browser-control tools on `ctx.tools` under the `mcp__browser__*` namespace. The model gains `navigate`, `click`, `type`, `snapshot`, and the rest of the Playwright tool set, driven through the page accessibility tree (no vision model, no extra LLM key). The package has no runtime API; the profile composer resolves the patch through the `dsh.bundle.patch` manifest field, never through code.
+The Playwright browser-control surface as a profile bundle: [`cordis.patch.yml`](cordis.patch.yml) inserts a single [`@neo/mcp-client`](../../mcp/mcp-client/README.md) row that spawns the [Playwright MCP](https://github.com/microsoft/playwright-mcp) server over stdio, registering its browser-control tools on `ctx.tools` under the `mcp__browser__*` namespace. The model gains `navigate`, `click`, `type`, `snapshot`, and the rest of the Playwright tool set, driven through the page accessibility tree (no vision model, no extra LLM key). The package has no runtime API; the profile composer resolves the patch through the `neo.bundle.patch` manifest field, never through code.
 
 This bundle is an **additive layer**, not a standalone profile — it carries no model surface of its own, so it is applied on top of an existing profile (`web` or `headless`) rather than used alone:
 

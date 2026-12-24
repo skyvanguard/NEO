@@ -33,7 +33,7 @@
     "lib/types/**/*.d.ts"
   ],
   "license": "MIT",
-  "dsh": {
+  "neo": {
     "bundle": {
       "patch": "./cordis.patch.yml"
     }

@@ -25,10 +25,39 @@ import {
 export const name = 'subagent-sdk'
 export const inject = ['subagents']
 
+/**
+ * The registry names of a row that states none: `neo-sdk`, and `dsh-sdk`, the
+ * default before the NEO rename, so a consumer row written against `dsh-sdk`
+ * keeps its provider.
+ */
+const DEFAULT_PROVIDER_NAMES = ['neo-sdk', 'dsh-sdk'] as const
+
+/**
+ * Key of the function that withdraws a provider from a default name. It is a
+ * registered symbol so a row loaded from another copy of this module (a
+ * reload) still finds it.
+ */
+const kWithdraw: unique symbol = Symbol.for('@neo/subagent-sdk.withdraw')
+
+/** A provider that may hold its name only as its row's default; see {@link kWithdraw}. */
+interface WithdrawableProvider extends SubagentProvider {
+  /**
+   * Set while the provider holds a default name, one its row did not state.
+   * A row that states the name calls it to take the name over; it does
+   * nothing when the name is the last one its row holds.
+   */
+  [kWithdraw]?: () => void
+}
+
 /** Config: how to spawn and drive the child SDK runtime process. */
 export interface Config {
-  /** Provider name on `ctx.subagents` (default `dsh-sdk`). */
-  providerName: string
+  /**
+   * Provider name on `ctx.subagents`. A row that states one registers under
+   * exactly that name. A row that states none registers under `neo-sdk` and
+   * under the pre-rename default `dsh-sdk`, each only while no other provider
+   * holds it, and gives one of the two up to a row that states it.
+   */
+  providerName?: string
   /** The executable to spawn for each run (the child runtime bin or packaged exe). */
   command: string
   /** Arguments passed to {@link command} (typically the child's `cordis.yml` path). */
@@ -69,7 +98,8 @@ export interface Config {
 }
 
 export const Config: z<Config> = z.object({
-  providerName: z.string().default('dsh-sdk'),
+  // No schema default: whether the row stated a name decides how it registers.
+  providerName: z.string(),
   command: z.string().required(),
   args: z.array(z.string()).default([]),
   cwd: z.string(),
@@ -82,15 +112,18 @@ export const Config: z<Config> = z.object({
   disposeGraceMs: z.number().default(DEFAULT_DISPOSE_GRACE_MS),
 })
 
-/** The shape after schemastery applied the defaults (`cwd` and `maxTokens` have none). */
-type ResolvedConfig = Required<Omit<Config, 'cwd' | 'maxTokens'>> & Pick<Config, 'cwd' | 'maxTokens'>
+/** The shape after schemastery applied the defaults (`providerName`, `cwd` and `maxTokens` have none). */
+type ResolvedConfig = Required<Omit<Config, 'providerName' | 'cwd' | 'maxTokens'>>
+  & Pick<Config, 'providerName' | 'cwd' | 'maxTokens'>
 
 /**
  * The SDK provider. Advertises NO start-time capabilities: an out-of-process
  * child cannot honor `outputSchema`/`maxDepth`/`toolFilter`/`persona` (the
  * service rejects a request needing any of them before `start` runs).
  */
-class SdkSubagentProvider implements SubagentProvider {
+class SdkSubagentProvider implements WithdrawableProvider {
+  // Declared first: a computed member after a semicolon-less initializer parses as an index.
+  [kWithdraw]?: () => void
   readonly capabilities: SubagentCapabilities = NO_START_CAPABILITIES
   // Context contract: an out-of-process SDK child starts fresh — no parent conversation crosses the process boundary.
   readonly inheritsParentContext = false
@@ -134,5 +167,35 @@ export function apply(ctx: Context, config: Config): void {
   const validated: ResolvedConfig = configuredCwd === undefined
     ? resolved
     : { ...resolved, cwd: configuredCwd }
-  ctx.subagents.registerProvider(new SdkSubagentProvider(validated.providerName, ctx, validated))
+  if (validated.providerName === undefined) registerUnderDefaultNames(ctx, validated)
+  else registerUnderStatedName(ctx, validated.providerName, validated)
+}
+
+/**
+ * Register a row under the name it states. The row that states a name owns
+ * it: a provider that holds it only as another row's default is withdrawn
+ * first. Any other holder stays, and the registry reports the duplicate.
+ */
+function registerUnderStatedName(ctx: Context, providerName: string, config: ResolvedConfig): void {
+  const holder: WithdrawableProvider | undefined = ctx.subagents.getProvider(providerName)
+  holder?.[kWithdraw]?.()
+  ctx.subagents.registerProvider(new SdkSubagentProvider(providerName, ctx, config))
+}
+
+/**
+ * Register a row that states no name under each default name still free. The
+ * row keeps at least one: with none free it claims the first, for the
+ * registry's own duplicate error, and its last name is never withdrawn.
+ */
+function registerUnderDefaultNames(ctx: Context, config: ResolvedConfig): void {
+  const free = DEFAULT_PROVIDER_NAMES.filter(candidate => ctx.subagents.getProvider(candidate) === undefined)
+  const held = new Set<string>()
+  for (const providerName of free.length === 0 ? [DEFAULT_PROVIDER_NAMES[0]] : free) {
+    const provider = new SdkSubagentProvider(providerName, ctx, config)
+    const unregister = ctx.subagents.registerProvider(provider)
+    held.add(providerName)
+    provider[kWithdraw] = () => {
+      if (held.size > 1 && held.delete(providerName)) unregister()
+    }
+  }
 }

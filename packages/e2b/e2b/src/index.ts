@@ -99,7 +99,7 @@ export class E2BRuntime extends Service {
     }
     this.validate()
     this.cwd = this.config.cwd
-    this.runtimeRoot = posix.join(this.cwd, '.dsh-e2b')
+    this.runtimeRoot = posix.join(this.cwd, '.neo-e2b')
     this.ready = this.open()
     // A deployment may load the owner before any adapter uses it. Keep a
     // failed eager connection observed; getSandbox() still returns the error.

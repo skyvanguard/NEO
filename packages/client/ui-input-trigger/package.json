@@ -29,7 +29,7 @@
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
-  "dsh": {
+  "neo": {
     "client": {
       "inject": [
         "@neo/client-runtime",
