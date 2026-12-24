@@ -285,6 +285,72 @@ describe('document validation', () => {
     expect(inspect(failure, { depth: 6 })).not.toContain(secret)
   })
 
+  it.each([
+    // A key and a value written the wrong way round.
+    ['a swapped key and value', (secret: string) => `${secret}: NEO_CRED_TEST\n`, / at line 1, column 1 /],
+    ['a later entry', (secret: string) => `NEO_CRED_OTHER: fine\n${secret}: NEO_CRED_TEST\n`, / at line 2, column 1 /],
+    // An alias written as a key resolves to the stored value it points at.
+    ['an alias as the name', (secret: string) => `NEO_CRED_OTHER: &stored ${secret}\n*stored : x\n`, / at line 2, column 1 /],
+    // A null key reads as the empty name.
+    ['a null name', (secret: string) => `NEO_CRED_OTHER: fine\n~: ${secret}\n`, / at line 2, column 1 /],
+  ])('locates an entry whose name is not a reference instead of repeating it: %s', async (_case, text, position) => {
+    const dir = await tempDir()
+    const path = join(dir, '.credentials.yaml')
+    const secret = 'sk-live-DO-NOT-LOG-abcdef123456'
+    await writeCredentials(path, text(secret))
+    let failure: unknown
+    try {
+      await new Context().plugin(LocalCredentialProvider, { path, watch: false })
+    } catch (error) {
+      failure = error
+    }
+    expect(String(failure)).toMatch(/an entry in .* has a name that is not a credential reference/)
+    expect(String(failure)).toMatch(position)
+    expect(inspect(failure, { depth: 6 })).not.toContain(secret)
+  })
+
+  it('keeps a collection written as the name out of the process warnings', async () => {
+    const dir = await tempDir()
+    const path = join(dir, '.credentials.yaml')
+    const secret = 'sk-live-DO-NOT-LOG-abcdef123456'
+    // Reading a collection key makes the parser warn through the process, and
+    // the warning quotes the key: here the value, written where the name goes.
+    const emitWarning = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined)
+    cleanups.push(() => {
+      emitWarning.mockRestore()
+      return Promise.resolve()
+    })
+    await writeCredentials(path, `[${secret}]: NEO_CRED_TEST\n`)
+    let failure: unknown
+    try {
+      await new Context().plugin(LocalCredentialProvider, { path, watch: false })
+    } catch (error) {
+      failure = error
+    }
+    expect(String(failure)).toMatch(/has a name that is not a credential reference/)
+    expect(inspect(failure, { depth: 6 })).not.toContain(secret)
+    expect(inspect(emitWarning.mock.calls, { depth: 6 })).not.toContain('sk-live-DO-NOT-LOG')
+  })
+
+  it.each([
+    ['a collection written as the name', '? [NEO_CRED_TEST, NEO_CRED_OTHER]\n: value\n'],
+    // Under a YAML 1.1 directive a binary scalar reads as bytes, whose
+    // indices are the entries the check sees.
+    ['a root that is not a mapping node', '%YAML 1.1\n--- !!binary aGVsbG8=\n'],
+  ])('rejects a name it cannot locate without a position: %s', async (_case, text) => {
+    const dir = await tempDir()
+    const path = join(dir, '.credentials.yaml')
+    await writeCredentials(path, text)
+    let failure: unknown
+    try {
+      await new Context().plugin(LocalCredentialProvider, { path, watch: false })
+    } catch (error) {
+      failure = error
+    }
+    expect(String(failure)).toMatch(/an entry in \S+ has a name that is not a credential reference/)
+    expect(String(failure)).not.toMatch(/ at line /)
+  })
+
   it('reads an empty document as an empty store', async () => {
     const dir = await tempDir()
     const path = join(dir, '.credentials.yaml')
