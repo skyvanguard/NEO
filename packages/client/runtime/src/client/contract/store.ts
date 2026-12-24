@@ -159,10 +159,12 @@ function tryStore(key: string, value: string): boolean {
  * is returned in every one of these cases, so the store hydrates.
  *
  * The limit this implies: while the storage stays too full for the copy, a
- * later change of the store, written under `name` beside the old entry, is
- * refused for the same lack of room. Until room is freed the store's changes
- * are not persisted, and each load starts from the old entry. Keys outside
- * the namespace have no legacy spelling.
+ * later change of the store is written under `name` beside the old entry and
+ * is refused as well, unless the changed state is small enough for the room
+ * left. Until a write under `name` succeeds, the store's changes are not
+ * persisted and each load starts from the old entry; once one does, `name` is
+ * the entry read and the old one stays behind. Keys outside the namespace
+ * have no legacy spelling.
  * @param name - the store's persist key.
  * @returns the raw stored JSON, or null when neither spelling holds one.
  */
