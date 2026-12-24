@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -15,7 +16,9 @@ from neo_runtime import (
     resolve_bundled_launch_args,
 )
 
-_BUILD_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "build-exe-for-python-sdk.ts"
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_BUILD_SCRIPT = _REPO_ROOT / "scripts" / "build-exe-for-python-sdk.ts"
+_PLATFORM_MANIFEST = _REPO_ROOT / "python" / "sdk-runtime" / "platforms.json"
 
 
 def _build_script_constant(name: str) -> str:
@@ -82,3 +85,21 @@ def test_node_mode_launches_the_entry_the_build_script_deploys(
     monkeypatch.setattr(runtime.shutil, "which", lambda _name: "/usr/bin/node")
 
     assert resolve_bundled_launch_args("node") == ("/usr/bin/node", str(entry))
+
+
+def test_resolver_opens_the_executable_the_build_and_the_wheel_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    basename = _build_script_constant("OUTPUT_BASENAME")
+    runtime_dir = tmp_path / "runtime"
+    runtime_dir.mkdir()
+    monkeypatch.setattr(runtime, "bundled_package_dir", lambda: tmp_path)
+
+    for platform_key, entry in json.loads(_PLATFORM_MANIFEST.read_text()).items():
+        # The build writes <basename>-<platform>-<arch>; the wheel ships it under the manifest name.
+        assert entry["executable"] == f"{basename}-{platform_key}"
+        shipped = runtime_dir / entry["executable"]
+        shipped.touch()
+        Path(f"{shipped}-spawn-helper").touch()
+        monkeypatch.setattr(runtime, "_current_platform_tag", lambda key=platform_key: key)
+        assert runtime.bundled_runtime_path() == shipped
