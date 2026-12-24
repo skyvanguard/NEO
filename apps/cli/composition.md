@@ -3,163 +3,163 @@
 
 # NEO Base Composition
 
-The dsh-base bundle patch every profile applies first; mode bundles (dsh-web-app, dsh-headless) and the user's profile layer patch over it.
+The @neo/base bundle patch every profile applies first; mode bundles (@neo/web-app, @neo/headless) and the user's profile layer patch over it.
 
 ```mermaid
 flowchart LR
   cfg["packages/bundle/base/cordis.patch.yml<br/>cordis.yml"]
-  plugin_dsh_base_timer["timer<br/>@neo/cordis-plugin-timer"]
-  cfg --> plugin_dsh_base_timer
-  plugin_dsh_base_hmr["hmr<br/>@neo/cordis-plugin-hmr"]
-  cfg --> plugin_dsh_base_hmr
-  plugin_dsh_base_llm["llm<br/>@neo/llm"]
-  cfg --> plugin_dsh_base_llm
-  plugin_dsh_base_session["session<br/>@neo/session"]
-  cfg --> plugin_dsh_base_session
-  plugin_dsh_base_typert["typert<br/>@neo/typert-registry"]
-  cfg --> plugin_dsh_base_typert
-  plugin_dsh_base_typert_loader["typert-loader<br/>@neo/typert-loader"]
-  cfg --> plugin_dsh_base_typert_loader
-  plugin_dsh_base_typert_gateway["typert-gateway<br/>@neo/api-gateway"]
-  cfg --> plugin_dsh_base_typert_gateway
-  plugin_dsh_base_session_title["session-title<br/>@neo/session-title"]
-  cfg --> plugin_dsh_base_session_title
-  plugin_dsh_base_session_title_llm["session-title-llm<br/>@neo/session-title-first-prompt-llm"]
-  cfg --> plugin_dsh_base_session_title_llm
-  plugin_dsh_base_user_questions["user-questions<br/>@neo/user-questions"]
-  cfg --> plugin_dsh_base_user_questions
-  plugin_dsh_base_agent["agent<br/>@neo/agent"]
-  cfg --> plugin_dsh_base_agent
-  plugin_dsh_base_agent_default_model["agent-default-model<br/>@neo/agent-default-model"]
-  cfg --> plugin_dsh_base_agent_default_model
-  plugin_dsh_base_jobs["jobs<br/>@neo/jobs-local"]
-  cfg --> plugin_dsh_base_jobs
-  plugin_dsh_base_llm_retry["llm-retry<br/>@neo/llm-retry"]
-  cfg --> plugin_dsh_base_llm_retry
-  plugin_dsh_base_settings["settings<br/>@neo/settings-file"]
-  cfg --> plugin_dsh_base_settings
-  plugin_dsh_base_credentials["credentials<br/>@neo/credentials-local"]
-  cfg --> plugin_dsh_base_credentials
-  plugin_dsh_base_llm_pi_ai["llm-pi-ai<br/>@neo/llm-pi-ai"]
-  cfg --> plugin_dsh_base_llm_pi_ai
-  plugin_dsh_base_session_persistence_jsonl["session-persistence-jsonl<br/>@neo/session-persistence-jsonl"]
-  cfg --> plugin_dsh_base_session_persistence_jsonl
-  plugin_dsh_base_attachment_local["attachment-local<br/>@neo/attachment-local"]
-  cfg --> plugin_dsh_base_attachment_local
-  plugin_dsh_base_session_query_sqlite["session-query-sqlite<br/>@neo/session-query-sqlite"]
-  cfg --> plugin_dsh_base_session_query_sqlite
-  plugin_dsh_base_session_projection["session-projection<br/>@neo/session-projection"]
-  cfg --> plugin_dsh_base_session_projection
-  plugin_dsh_base_subprocess["subprocess<br/>@neo/subprocess-local"]
-  cfg --> plugin_dsh_base_subprocess
-  plugin_dsh_base_sandbox["sandbox<br/>@neo/sandbox-local"]
-  cfg --> plugin_dsh_base_sandbox
-  plugin_dsh_base_sandbox_policy["sandbox-policy<br/>@neo/sandbox-policy"]
-  cfg --> plugin_dsh_base_sandbox_policy
-  plugin_dsh_base_bash_sandbox["bash-sandbox<br/>@neo/bash-sandbox"]
-  cfg --> plugin_dsh_base_bash_sandbox
-  plugin_dsh_base_pwsh_sandbox["pwsh-sandbox<br/>@neo/pwsh-sandbox"]
-  cfg --> plugin_dsh_base_pwsh_sandbox
-  plugin_dsh_base_approval["approval<br/>@neo/user-approval"]
-  cfg --> plugin_dsh_base_approval
-  plugin_dsh_base_permission["permission<br/>@neo/permission-presets"]
-  cfg --> plugin_dsh_base_permission
-  plugin_dsh_base_shell_env["shell-env<br/>@neo/shell-env"]
-  cfg --> plugin_dsh_base_shell_env
-  plugin_dsh_base_tool_bash["tool-bash<br/>@neo/tool-bash"]
-  cfg --> plugin_dsh_base_tool_bash
-  plugin_dsh_base_tool_pwsh["tool-pwsh<br/>@neo/tool-pwsh"]
-  cfg --> plugin_dsh_base_tool_pwsh
-  plugin_dsh_base_tool_jobs["tool-jobs<br/>@neo/tool-jobs"]
-  cfg --> plugin_dsh_base_tool_jobs
-  plugin_dsh_base_fs_observation_policy["fs-observation-policy<br/>@neo/fs-observation-policy"]
-  cfg --> plugin_dsh_base_fs_observation_policy
-  plugin_dsh_base_tool_fs["tool-fs<br/>@neo/tool-fs"]
-  cfg --> plugin_dsh_base_tool_fs
-  plugin_dsh_base_tool_fs_search["tool-fs-search<br/>@neo/tool-fs-search"]
-  cfg --> plugin_dsh_base_tool_fs_search
-  plugin_dsh_base_agent_instructions["agent-instructions<br/>@neo/agent-instructions"]
-  cfg --> plugin_dsh_base_agent_instructions
-  plugin_dsh_base_progress_updates["progress-updates<br/>@neo/progress-updates"]
-  cfg --> plugin_dsh_base_progress_updates
-  plugin_dsh_base_skill["skill<br/>@neo/skill"]
-  cfg --> plugin_dsh_base_skill
-  plugin_dsh_base_skill_filesystem["skill-filesystem<br/>@neo/skill-filesystem"]
-  cfg --> plugin_dsh_base_skill_filesystem
-  plugin_dsh_base_tool_skill["tool-skill<br/>@neo/tool-skill"]
-  cfg --> plugin_dsh_base_tool_skill
-  plugin_dsh_base_commands["commands<br/>@neo/commands"]
-  cfg --> plugin_dsh_base_commands
-  plugin_dsh_base_goal["goal<br/>@neo/goal"]
-  cfg --> plugin_dsh_base_goal
-  plugin_dsh_base_goal_round_driver["goal-round-driver<br/>@neo/goal-round-driver"]
-  cfg --> plugin_dsh_base_goal_round_driver
-  plugin_dsh_base_command_goal["command-goal<br/>@neo/command-goal"]
-  cfg --> plugin_dsh_base_command_goal
-  plugin_dsh_base_plan_mode["plan-mode<br/>@neo/plan-mode"]
-  cfg --> plugin_dsh_base_plan_mode
-  plugin_dsh_base_token_meter["token-meter<br/>@neo/token-meter"]
-  cfg --> plugin_dsh_base_token_meter
-  plugin_dsh_base_compaction_basic["compaction-basic<br/>@neo/compaction-basic"]
-  cfg --> plugin_dsh_base_compaction_basic
-  plugin_dsh_base_command_compact["command-compact<br/>@neo/command-compact"]
-  cfg --> plugin_dsh_base_command_compact
-  plugin_dsh_base_subagent["subagent<br/>@neo/subagent"]
-  cfg --> plugin_dsh_base_subagent
-  plugin_dsh_base_subagent_spawn_in_process["subagent-spawn-in-process<br/>@neo/subagent-spawn-in-process"]
-  cfg --> plugin_dsh_base_subagent_spawn_in_process
-  plugin_dsh_base_subagent_fork_in_process["subagent-fork-in-process<br/>@neo/subagent-fork-in-process"]
-  cfg --> plugin_dsh_base_subagent_fork_in_process
-  plugin_dsh_base_tool_subagent_control["tool-subagent-control<br/>@neo/tool-subagent-control"]
-  cfg --> plugin_dsh_base_tool_subagent_control
-  plugin_dsh_base_tool_subagent_list_agents["tool-subagent-list-agents<br/>@neo/tool-subagent-control/list-agents"]
-  cfg --> plugin_dsh_base_tool_subagent_list_agents
-  plugin_dsh_base_tool_subagent["tool-subagent<br/>@neo/tool-subagent"]
-  cfg --> plugin_dsh_base_tool_subagent
-  plugin_dsh_base_tool_subagent_fork["tool-subagent-fork<br/>@neo/tool-subagent"]
-  cfg --> plugin_dsh_base_tool_subagent_fork
-  plugin_dsh_base_tool_subagent_report["tool-subagent-report<br/>@neo/tool-subagent-report"]
-  cfg --> plugin_dsh_base_tool_subagent_report
-  plugin_dsh_base_workflow_worker_thread["workflow-worker-thread<br/>@neo/workflow-worker-thread"]
-  cfg --> plugin_dsh_base_workflow_worker_thread
-  plugin_dsh_base_tool_workflow["tool-workflow<br/>@neo/tool-workflow"]
-  cfg --> plugin_dsh_base_tool_workflow
-  plugin_dsh_base_timeout_policy["timeout-policy<br/>@neo/tool-call-timeout-policy"]
-  cfg --> plugin_dsh_base_timeout_policy
-  plugin_dsh_base_spill_local["spill-local<br/>@neo/spill-local"]
-  cfg --> plugin_dsh_base_spill_local
-  plugin_dsh_base_spill_policy["spill-policy<br/>@neo/spill-policy"]
-  cfg --> plugin_dsh_base_spill_policy
-  plugin_dsh_base_session_checkpoint_policy["session-checkpoint-policy<br/>@neo/session-checkpoint-policy"]
-  cfg --> plugin_dsh_base_session_checkpoint_policy
-  plugin_dsh_base_tool_result_pruner["tool-result-pruner<br/>@neo/compaction-tool-result-pruner"]
-  cfg --> plugin_dsh_base_tool_result_pruner
-  plugin_dsh_base_tool_todo["tool-todo<br/>@neo/tool-todo"]
-  cfg --> plugin_dsh_base_tool_todo
-  plugin_dsh_base_tool_goal["tool-goal<br/>@neo/tool-goal"]
-  cfg --> plugin_dsh_base_tool_goal
-  plugin_dsh_base_tool_ralph["tool-ralph<br/>@neo/tool-ralph"]
-  cfg --> plugin_dsh_base_tool_ralph
-  plugin_dsh_base_tool_str_replace_editor["tool-str-replace-editor<br/>@neo/tool-str-replace-editor"]
-  cfg --> plugin_dsh_base_tool_str_replace_editor
-  plugin_dsh_base_repeat_tool_reminder["repeat-tool-reminder<br/>@neo/repeat-tool-reminder"]
-  cfg --> plugin_dsh_base_repeat_tool_reminder
-  plugin_dsh_base_web["web<br/>@neo/web"]
-  cfg --> plugin_dsh_base_web
-  plugin_dsh_base_web_search_searxng["web-search-searxng<br/>@neo/web-search-searxng"]
-  cfg --> plugin_dsh_base_web_search_searxng
-  plugin_dsh_base_web_fetch_http["web-fetch-http<br/>@neo/web-fetch-http"]
-  cfg --> plugin_dsh_base_web_fetch_http
-  plugin_dsh_base_tool_web["tool-web<br/>@neo/tool-web"]
-  cfg --> plugin_dsh_base_tool_web
-  plugin_dsh_base_tools["tools<br/>@neo/tools"]
-  cfg --> plugin_dsh_base_tools
-  plugin_dsh_base_system_prompt["system-prompt<br/>@neo/system-prompt"]
-  cfg --> plugin_dsh_base_system_prompt
-  plugin_dsh_base_agent_loop["agent-loop<br/>@neo/agent-loop"]
-  cfg --> plugin_dsh_base_agent_loop
-  plugin_dsh_base_fs_sandbox["fs-sandbox<br/>@neo/fs-sandbox"]
-  cfg --> plugin_dsh_base_fs_sandbox
+  plugin_neo_base_timer["timer<br/>@neo/cordis-plugin-timer"]
+  cfg --> plugin_neo_base_timer
+  plugin_neo_base_hmr["hmr<br/>@neo/cordis-plugin-hmr"]
+  cfg --> plugin_neo_base_hmr
+  plugin_neo_base_llm["llm<br/>@neo/llm"]
+  cfg --> plugin_neo_base_llm
+  plugin_neo_base_session["session<br/>@neo/session"]
+  cfg --> plugin_neo_base_session
+  plugin_neo_base_typert["typert<br/>@neo/typert-registry"]
+  cfg --> plugin_neo_base_typert
+  plugin_neo_base_typert_loader["typert-loader<br/>@neo/typert-loader"]
+  cfg --> plugin_neo_base_typert_loader
+  plugin_neo_base_typert_gateway["typert-gateway<br/>@neo/api-gateway"]
+  cfg --> plugin_neo_base_typert_gateway
+  plugin_neo_base_session_title["session-title<br/>@neo/session-title"]
+  cfg --> plugin_neo_base_session_title
+  plugin_neo_base_session_title_llm["session-title-llm<br/>@neo/session-title-first-prompt-llm"]
+  cfg --> plugin_neo_base_session_title_llm
+  plugin_neo_base_user_questions["user-questions<br/>@neo/user-questions"]
+  cfg --> plugin_neo_base_user_questions
+  plugin_neo_base_agent["agent<br/>@neo/agent"]
+  cfg --> plugin_neo_base_agent
+  plugin_neo_base_agent_default_model["agent-default-model<br/>@neo/agent-default-model"]
+  cfg --> plugin_neo_base_agent_default_model
+  plugin_neo_base_jobs["jobs<br/>@neo/jobs-local"]
+  cfg --> plugin_neo_base_jobs
+  plugin_neo_base_llm_retry["llm-retry<br/>@neo/llm-retry"]
+  cfg --> plugin_neo_base_llm_retry
+  plugin_neo_base_settings["settings<br/>@neo/settings-file"]
+  cfg --> plugin_neo_base_settings
+  plugin_neo_base_credentials["credentials<br/>@neo/credentials-local"]
+  cfg --> plugin_neo_base_credentials
+  plugin_neo_base_llm_pi_ai["llm-pi-ai<br/>@neo/llm-pi-ai"]
+  cfg --> plugin_neo_base_llm_pi_ai
+  plugin_neo_base_session_persistence_jsonl["session-persistence-jsonl<br/>@neo/session-persistence-jsonl"]
+  cfg --> plugin_neo_base_session_persistence_jsonl
+  plugin_neo_base_attachment_local["attachment-local<br/>@neo/attachment-local"]
+  cfg --> plugin_neo_base_attachment_local
+  plugin_neo_base_session_query_sqlite["session-query-sqlite<br/>@neo/session-query-sqlite"]
+  cfg --> plugin_neo_base_session_query_sqlite
+  plugin_neo_base_session_projection["session-projection<br/>@neo/session-projection"]
+  cfg --> plugin_neo_base_session_projection
+  plugin_neo_base_subprocess["subprocess<br/>@neo/subprocess-local"]
+  cfg --> plugin_neo_base_subprocess
+  plugin_neo_base_sandbox["sandbox<br/>@neo/sandbox-local"]
+  cfg --> plugin_neo_base_sandbox
+  plugin_neo_base_sandbox_policy["sandbox-policy<br/>@neo/sandbox-policy"]
+  cfg --> plugin_neo_base_sandbox_policy
+  plugin_neo_base_bash_sandbox["bash-sandbox<br/>@neo/bash-sandbox"]
+  cfg --> plugin_neo_base_bash_sandbox
+  plugin_neo_base_pwsh_sandbox["pwsh-sandbox<br/>@neo/pwsh-sandbox"]
+  cfg --> plugin_neo_base_pwsh_sandbox
+  plugin_neo_base_approval["approval<br/>@neo/user-approval"]
+  cfg --> plugin_neo_base_approval
+  plugin_neo_base_permission["permission<br/>@neo/permission-presets"]
+  cfg --> plugin_neo_base_permission
+  plugin_neo_base_shell_env["shell-env<br/>@neo/shell-env"]
+  cfg --> plugin_neo_base_shell_env
+  plugin_neo_base_tool_bash["tool-bash<br/>@neo/tool-bash"]
+  cfg --> plugin_neo_base_tool_bash
+  plugin_neo_base_tool_pwsh["tool-pwsh<br/>@neo/tool-pwsh"]
+  cfg --> plugin_neo_base_tool_pwsh
+  plugin_neo_base_tool_jobs["tool-jobs<br/>@neo/tool-jobs"]
+  cfg --> plugin_neo_base_tool_jobs
+  plugin_neo_base_fs_observation_policy["fs-observation-policy<br/>@neo/fs-observation-policy"]
+  cfg --> plugin_neo_base_fs_observation_policy
+  plugin_neo_base_tool_fs["tool-fs<br/>@neo/tool-fs"]
+  cfg --> plugin_neo_base_tool_fs
+  plugin_neo_base_tool_fs_search["tool-fs-search<br/>@neo/tool-fs-search"]
+  cfg --> plugin_neo_base_tool_fs_search
+  plugin_neo_base_agent_instructions["agent-instructions<br/>@neo/agent-instructions"]
+  cfg --> plugin_neo_base_agent_instructions
+  plugin_neo_base_progress_updates["progress-updates<br/>@neo/progress-updates"]
+  cfg --> plugin_neo_base_progress_updates
+  plugin_neo_base_skill["skill<br/>@neo/skill"]
+  cfg --> plugin_neo_base_skill
+  plugin_neo_base_skill_filesystem["skill-filesystem<br/>@neo/skill-filesystem"]
+  cfg --> plugin_neo_base_skill_filesystem
+  plugin_neo_base_tool_skill["tool-skill<br/>@neo/tool-skill"]
+  cfg --> plugin_neo_base_tool_skill
+  plugin_neo_base_commands["commands<br/>@neo/commands"]
+  cfg --> plugin_neo_base_commands
+  plugin_neo_base_goal["goal<br/>@neo/goal"]
+  cfg --> plugin_neo_base_goal
+  plugin_neo_base_goal_round_driver["goal-round-driver<br/>@neo/goal-round-driver"]
+  cfg --> plugin_neo_base_goal_round_driver
+  plugin_neo_base_command_goal["command-goal<br/>@neo/command-goal"]
+  cfg --> plugin_neo_base_command_goal
+  plugin_neo_base_plan_mode["plan-mode<br/>@neo/plan-mode"]
+  cfg --> plugin_neo_base_plan_mode
+  plugin_neo_base_token_meter["token-meter<br/>@neo/token-meter"]
+  cfg --> plugin_neo_base_token_meter
+  plugin_neo_base_compaction_basic["compaction-basic<br/>@neo/compaction-basic"]
+  cfg --> plugin_neo_base_compaction_basic
+  plugin_neo_base_command_compact["command-compact<br/>@neo/command-compact"]
+  cfg --> plugin_neo_base_command_compact
+  plugin_neo_base_subagent["subagent<br/>@neo/subagent"]
+  cfg --> plugin_neo_base_subagent
+  plugin_neo_base_subagent_spawn_in_process["subagent-spawn-in-process<br/>@neo/subagent-spawn-in-process"]
+  cfg --> plugin_neo_base_subagent_spawn_in_process
+  plugin_neo_base_subagent_fork_in_process["subagent-fork-in-process<br/>@neo/subagent-fork-in-process"]
+  cfg --> plugin_neo_base_subagent_fork_in_process
+  plugin_neo_base_tool_subagent_control["tool-subagent-control<br/>@neo/tool-subagent-control"]
+  cfg --> plugin_neo_base_tool_subagent_control
+  plugin_neo_base_tool_subagent_list_agents["tool-subagent-list-agents<br/>@neo/tool-subagent-control/list-agents"]
+  cfg --> plugin_neo_base_tool_subagent_list_agents
+  plugin_neo_base_tool_subagent["tool-subagent<br/>@neo/tool-subagent"]
+  cfg --> plugin_neo_base_tool_subagent
+  plugin_neo_base_tool_subagent_fork["tool-subagent-fork<br/>@neo/tool-subagent"]
+  cfg --> plugin_neo_base_tool_subagent_fork
+  plugin_neo_base_tool_subagent_report["tool-subagent-report<br/>@neo/tool-subagent-report"]
+  cfg --> plugin_neo_base_tool_subagent_report
+  plugin_neo_base_workflow_worker_thread["workflow-worker-thread<br/>@neo/workflow-worker-thread"]
+  cfg --> plugin_neo_base_workflow_worker_thread
+  plugin_neo_base_tool_workflow["tool-workflow<br/>@neo/tool-workflow"]
+  cfg --> plugin_neo_base_tool_workflow
+  plugin_neo_base_timeout_policy["timeout-policy<br/>@neo/tool-call-timeout-policy"]
+  cfg --> plugin_neo_base_timeout_policy
+  plugin_neo_base_spill_local["spill-local<br/>@neo/spill-local"]
+  cfg --> plugin_neo_base_spill_local
+  plugin_neo_base_spill_policy["spill-policy<br/>@neo/spill-policy"]
+  cfg --> plugin_neo_base_spill_policy
+  plugin_neo_base_session_checkpoint_policy["session-checkpoint-policy<br/>@neo/session-checkpoint-policy"]
+  cfg --> plugin_neo_base_session_checkpoint_policy
+  plugin_neo_base_tool_result_pruner["tool-result-pruner<br/>@neo/compaction-tool-result-pruner"]
+  cfg --> plugin_neo_base_tool_result_pruner
+  plugin_neo_base_tool_todo["tool-todo<br/>@neo/tool-todo"]
+  cfg --> plugin_neo_base_tool_todo
+  plugin_neo_base_tool_goal["tool-goal<br/>@neo/tool-goal"]
+  cfg --> plugin_neo_base_tool_goal
+  plugin_neo_base_tool_ralph["tool-ralph<br/>@neo/tool-ralph"]
+  cfg --> plugin_neo_base_tool_ralph
+  plugin_neo_base_tool_str_replace_editor["tool-str-replace-editor<br/>@neo/tool-str-replace-editor"]
+  cfg --> plugin_neo_base_tool_str_replace_editor
+  plugin_neo_base_repeat_tool_reminder["repeat-tool-reminder<br/>@neo/repeat-tool-reminder"]
+  cfg --> plugin_neo_base_repeat_tool_reminder
+  plugin_neo_base_web["web<br/>@neo/web"]
+  cfg --> plugin_neo_base_web
+  plugin_neo_base_web_search_searxng["web-search-searxng<br/>@neo/web-search-searxng"]
+  cfg --> plugin_neo_base_web_search_searxng
+  plugin_neo_base_web_fetch_http["web-fetch-http<br/>@neo/web-fetch-http"]
+  cfg --> plugin_neo_base_web_fetch_http
+  plugin_neo_base_tool_web["tool-web<br/>@neo/tool-web"]
+  cfg --> plugin_neo_base_tool_web
+  plugin_neo_base_tools["tools<br/>@neo/tools"]
+  cfg --> plugin_neo_base_tools
+  plugin_neo_base_system_prompt["system-prompt<br/>@neo/system-prompt"]
+  cfg --> plugin_neo_base_system_prompt
+  plugin_neo_base_agent_loop["agent-loop<br/>@neo/agent-loop"]
+  cfg --> plugin_neo_base_agent_loop
+  plugin_neo_base_fs_sandbox["fs-sandbox<br/>@neo/fs-sandbox"]
+  cfg --> plugin_neo_base_fs_sandbox
 ```
 
 | Plugin id | Package / module |
