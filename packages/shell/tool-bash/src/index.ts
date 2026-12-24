@@ -44,7 +44,8 @@ export const Config: z<Config> = z.object({
 /** Parsed tool args; execute validates value constraints absent from ParameterSchemaSpec. */
 interface BashToolArgs {
   command: string
-  description: string
+  /** Display label. The model's schema requires it; execution and replay accept its omission. */
+  description?: string
   timeoutMs?: number
   max_output_bytes?: number
   workdir?: string
@@ -57,7 +58,7 @@ function validateBashArgs(args: BashToolArgs): void {
   if (args.command.trim().length === 0) {
     throw new Error('invalid command: expected a non-empty string')
   }
-  if (args.description.trim().length === 0) {
+  if (args.description?.trim().length === 0) {
     throw new Error('invalid description: expected a non-empty string')
   }
   if (args.timeoutMs !== undefined && (!Number.isFinite(args.timeoutMs) || args.timeoutMs <= 0)) {
@@ -100,8 +101,9 @@ function bashDescription(backgroundEnabled: boolean, escalationModes: readonly S
  * Present foreground calls as terminals and background starts as generic cards.
  * The command remains the title on both paths; foreground cwd is passed through
  * for the bridge to resolve, while background descriptions remain card content.
+ * A call without a description gets the same card without that line.
  */
-type BashCallArgs = { command: string; description: string; workdir?: string; run_in_background?: boolean }
+type BashCallArgs = { command: string; description?: string; workdir?: string; run_in_background?: boolean }
 
 function presentBashCall(args: BashCallArgs): GenericCallView | TerminalCallView {
   if (args.run_in_background === true) {
@@ -110,13 +112,13 @@ function presentBashCall(args: BashCallArgs): GenericCallView | TerminalCallView
       title: args.command,
       kind: 'execute',
       rawInput: args.command,
-      content: [{ type: 'text', text: args.description }],
+      ...args.description !== undefined ? { content: [{ type: 'text' as const, text: args.description }] } : {},
     }
   }
   return {
     card: 'terminal',
     title: args.command,
-    description: args.description,
+    ...args.description !== undefined ? { description: args.description } : {},
     ...args.workdir !== undefined ? { cwd: args.workdir } : {},
   }
 }
@@ -243,14 +245,13 @@ export function apply(ctx: Context, config: Config = {}): void {
     text: 'Check the [exit code: N] marker on every bash result; investigate failures before moving on.',
   })
 
-  ctx.tools.register(defineTool({
+  const tool = defineTool({
     name: 'bash',
     description: bashDescription(backgroundEnabled, escalationModes),
     parameters: {
       command: { type: 'string', required: true, description: 'The bash command to execute.' },
       description: {
         type: 'string',
-        required: true,
         description: 'Clear, concise description of what this command does in active voice, '
           + '5-10 words (shown in the UI). Examples: "ls" → "List files in current directory"; '
           + '"git status" → "Show working tree status"; "npm install" → "Install package dependencies".',
@@ -400,5 +401,12 @@ export function apply(ctx: Context, config: Config = {}): void {
     },
     presentCall: presentBashCall,
     presentResult: presentBashResult,
-  }))
+  })
+  // The schema the model reads keeps `description` required. Execution and replay
+  // validate against the definition above, where the label is optional: a call
+  // that omits a display-only field still names a complete command. The list
+  // extends the one defineTool compiled, so a parameter that later becomes
+  // required stays required in both.
+  const required = [...tool.parameters.required as string[], 'description']
+  ctx.tools.register({ ...tool, parameters: { ...tool.parameters, required } })
 }
