@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { releaseFamily, type ReleaseMember } from './families.ts'
-import { compareVersions, lastTaggedVersion, newestTaggedVersion, nextVendorVersion, reachesPayload } from './bump.ts'
+import { compareVersions, lastTaggedVersion, nextVendorVersion, reachesPayload } from './bump.ts'
 import { capture } from './process.ts'
 
 /**
@@ -32,24 +32,6 @@ describe('release families', () => {
     // hyphen would defeat any suffix-stripping.
     expect(vendor.tagPrefixFor({ ...cordis, version: '4.0.0-rc.7' })).toBe('vendor-cordis-v')
     expect(vendor.tagFor({ ...cordis, version: '4.0.0-rc.7' })).toBe('vendor-cordis-v4.0.0-rc.7')
-  })
-
-  it('reads the tags the neo family wrote as dsh-v and writes none under that prefix', () => {
-    const neo = releaseFamily('neo')
-    const vendor = releaseFamily('vendor')
-    const cli = member('apps/cli', '@neo/cli')
-    const cordis = member('vendor/cordis', '@neo/cordis')
-
-    expect(neo.tagPrefixFor(cli)).toBe('neo-v')
-    expect(neo.tagPrefixesFor(cli)).toEqual(['neo-v', 'dsh-v'])
-    expect(vendor.tagPrefixesFor(cordis)).toEqual(['vendor-cordis-v'])
-    // Tags written as dsh-v are never rewritten: with only those present, the
-    // family's last tagged version is still the newest of them.
-    expect(newestTaggedVersion(['dsh-v0.3.0-rc.3', 'dsh-v0.3.0-rc.4'], neo.tagPrefixesFor(cli))).toBe('0.3.0-rc.4')
-    expect(newestTaggedVersion(['dsh-v0.3.0-rc.4', 'neo-v0.3.0'], neo.tagPrefixesFor(cli))).toBe('0.3.0')
-    expect(newestTaggedVersion(['neo-v0.3.1', 'dsh-v0.4.0-rc.1'], neo.tagPrefixesFor(cli))).toBe('0.4.0-rc.1')
-    expect(newestTaggedVersion(['vendor-cordis-v4.0.1'], neo.tagPrefixesFor(cli))).toBeUndefined()
-    expect(newestTaggedVersion(['dsh-v0.3.0', 'vendor-cordis-v4.0.1'], vendor.tagPrefixesFor(cordis))).toBe('4.0.1')
   })
 
   it('rejects a family whose members disagree on the shared version', () => {
@@ -147,23 +129,17 @@ describe('last tagged version', () => {
     return root
   }
 
-  it('finds the neo family version among tags written as dsh-v', () => {
+  it('finds the newest version each family tagged under its own prefix', () => {
     const neo = releaseFamily('neo')
     const vendor = releaseFamily('vendor')
     const cli = member('apps/cli', '@neo/cli')
     const cordis = member('vendor/cordis', '@neo/cordis')
-    const cwd = taggedRepository(['dsh-v0.3.0-rc.3', 'dsh-v0.3.0-rc.4', 'vendor-cordis-v4.0.1'])
+    // git lists tags by name, which puts 0.10.0 between 0.1.0 and 0.9.0: the
+    // newest is chosen by version, not by position.
+    const cwd = taggedRepository(['neo-v0.1.0', 'neo-v0.9.0', 'neo-v0.10.0', 'vendor-cordis-v4.0.1'])
 
-    expect(lastTaggedVersion(neo, cli, { cwd })).toBe('0.3.0-rc.4')
+    expect(lastTaggedVersion(neo, cli, { cwd })).toBe('0.10.0')
     expect(lastTaggedVersion(vendor, cordis, { cwd })).toBe('4.0.1')
-  })
-
-  it('ranks a neo-v tag against the dsh-v ones by version', () => {
-    const neo = releaseFamily('neo')
-    const cli = member('apps/cli', '@neo/cli')
-
-    expect(lastTaggedVersion(neo, cli, { cwd: taggedRepository(['dsh-v0.3.0-rc.4', 'neo-v0.3.0']) })).toBe('0.3.0')
-    expect(lastTaggedVersion(neo, cli, { cwd: taggedRepository(['dsh-v0.4.0', 'neo-v0.3.0']) })).toBe('0.4.0')
   })
 
   it('reports no version for a member without a release tag', () => {

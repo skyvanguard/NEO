@@ -195,21 +195,6 @@ export function reachesPayload(member: ReleaseMember, path: string): boolean {
 }
 
 /**
- * The newest version among the tags that carry one of a member's prefixes.
- * @param tags - tag names, without `refs/tags/`.
- * @param prefixes - every prefix the member's versions have been tagged under.
- * @returns The version, or undefined when no tag carries one of the prefixes.
- */
-export function newestTaggedVersion(tags: readonly string[], prefixes: readonly string[]): string | undefined {
-  const versions = tags.flatMap((tag) => {
-    const prefix = prefixes.find(candidate => tag.startsWith(candidate))
-    return prefix === undefined ? [] : [tag.slice(prefix.length)]
-  })
-  if (versions.length === 0) return undefined
-  return versions.reduce((newest, candidate) => compareVersions(candidate, newest) > 0 ? candidate : newest)
-}
-
-/**
  * The newest version a member tagged.
  * @param family - the member's family.
  * @param member - the member.
@@ -221,10 +206,11 @@ export function lastTaggedVersion(
   member: ReleaseMember,
   options: RunOptions = {},
 ): string | undefined {
-  const prefixes = family.tagPrefixesFor(member)
-  const tags = capture('git', ['tag', '--list', ...prefixes.map(prefix => `${prefix}*`)], options)
-    .split('\n').filter(line => line !== '')
-  return newestTaggedVersion(tags, prefixes)
+  const prefix = family.tagPrefixFor(member)
+  const versions = capture('git', ['tag', '--list', `${prefix}*`], options)
+    .split('\n').filter(line => line !== '').map(tag => tag.slice(prefix.length))
+  if (versions.length === 0) return undefined
+  return versions.reduce((newest, candidate) => compareVersions(candidate, newest) > 0 ? candidate : newest)
 }
 
 /**

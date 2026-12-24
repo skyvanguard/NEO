@@ -163,22 +163,12 @@ export abstract class ReleaseFamily {
   abstract verifyVersions(members: readonly ReleaseMember[]): void
 
   /**
-   * The tag prefix a member's new versions are tagged under.
+   * The tag prefix a member's versions are tagged under. Every tag for that
+   * member starts with it, which is how the last published version is found.
    * @param member - the member being published.
    * @returns The prefix, ending in `-v`.
    */
   abstract tagPrefixFor(member: ReleaseMember): string
-
-  /**
-   * Every prefix a member's versions have been tagged under, the current one
-   * first. Every tag for that member starts with one of them, which is how the
-   * last published version is found.
-   * @param member - the member whose tags are read.
-   * @returns The prefixes, each ending in `-v`.
-   */
-  tagPrefixesFor(member: ReleaseMember): readonly string[] {
-    return [this.tagPrefixFor(member)]
-  }
 
   /**
    * The tag a member publishes from.
@@ -202,13 +192,6 @@ export abstract class ReleaseFamily {
    */
   abstract readonly installedEntry: InstalledEntry | undefined
 }
-
-/**
- * The prefix this family tagged under while its identifier was `dsh`. Those
- * tags stay in place, so they are read as the family's earlier versions and
- * never written.
- */
-const PRE_RENAME_TAG_PREFIX = 'dsh-v'
 
 /** `packages/*` and `apps/*`: one shared version across the whole family. */
 class NeoFamily extends ReleaseFamily {
@@ -234,14 +217,6 @@ class NeoFamily extends ReleaseFamily {
    */
   tagPrefixFor(): string {
     return this.tagPrefix
-  }
-
-  /**
-   * The current prefix, then the one this family's tags carried before its rename.
-   * @returns `neo-v` and `dsh-v`.
-   */
-  override tagPrefixesFor(): readonly string[] {
-    return [this.tagPrefix, PRE_RENAME_TAG_PREFIX]
   }
 
   /**
