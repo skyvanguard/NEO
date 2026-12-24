@@ -151,7 +151,7 @@ export function compactionInstruction(options: CheckpointInstructionOptions): st
 export function compactionInstructionMessage(options: CheckpointInstructionOptions): Message {
   return createUserMessage({
     content: [{ type: 'text', text: compactionInstruction(options) }],
-    source: { kind: 'plugin', plugin: 'dsh-compaction-basic' },
+    source: { kind: 'plugin', plugin: 'neo-compaction-basic' },
   })
 }
 
