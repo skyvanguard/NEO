@@ -27,6 +27,7 @@ import {
   assertNoActiveCompaction,
   compactSurfaceRegion,
   inspectCompactionEntryState,
+  isContextWindowOverflow,
   selectCompactableRange,
 } from './region.ts'
 import { compactionInstructionMessage, summarizeWithLlm } from './summarizer.ts'
@@ -36,6 +37,7 @@ import type {
   ModelCompactPolicyConfig,
   ResolvedCompactSpec,
   ResolvedConfig,
+  ResolvedTargetPolicy,
 } from './types.ts'
 
 export type {
@@ -47,6 +49,9 @@ export type {
   ResolvedRetention,
   ResolvedTargetPolicy,
 } from './types.ts'
+
+/** Bracket owner, stability rule, and replay options of one region transaction. */
+type RegionTransactionOptions = Parameters<typeof compactSurfaceRegion>[5]
 
 /** The region transaction's view of this service's dynamically dispatched summarizer. */
 type RegionSummarize = (input: SummarizationInput, agent: Agent, signal?: AbortSignal) => Promise<SummaryResult>
@@ -106,6 +111,7 @@ const summarizationModelSchema = z.string()
 const maxTokensSchema = z.number().step(1).min(1)
 const compactionRetriesSchema = z.number().step(1).min(0)
 const maxOverflowRetriesSchema = z.number().step(1).min(0)
+const maxPressureFailuresSchema = z.number().step(1).min(1)
 const checkpointGuidanceSchema = z.string()
 const checkpointWordBudgetSchema = z.number().step(1).min(0)
 const pruneHeadroomRatioSchema = z.number()
@@ -122,6 +128,7 @@ const modelPolicy: z<ModelCompactPolicyConfig> = z.object({
   maxTokens: maxTokensSchema,
   compactionRetries: compactionRetriesSchema,
   maxOverflowRetries: maxOverflowRetriesSchema,
+  maxPressureFailures: maxPressureFailuresSchema,
   checkpointGuidance: checkpointGuidanceSchema,
   checkpointWordBudget: checkpointWordBudgetSchema,
   pruneHeadroomRatio: pruneHeadroomRatioSchema,
@@ -148,6 +155,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     maxTokens: maxTokensSchema,
     compactionRetries: compactionRetriesSchema,
     maxOverflowRetries: maxOverflowRetriesSchema,
+    maxPressureFailures: maxPressureFailuresSchema,
     checkpointGuidance: checkpointGuidanceSchema,
     checkpointWordBudget: checkpointWordBudgetSchema,
     pruneHeadroomRatio: pruneHeadroomRatioSchema,
@@ -172,6 +180,15 @@ export class BasicCompactionEngine extends CompactionEngine {
   private readonly recordedSilentFailures = new WeakMap<Session, Set<string>>()
   private readonly overflowRetries = new WeakMap<Agent, number>()
   private readonly overflowAgents = new WeakMap<Session, Agent>()
+
+  /**
+   * Steps in a row whose pressure summary transaction failed, per
+   * agent, with the routed target they were counted for. At the target's
+   * `maxPressureFailures` the step boundary stops requesting summaries until
+   * a compaction commits or the route changes. Held in memory, so it starts
+   * over with the process.
+   */
+  private readonly pressureFailures = new WeakMap<Agent, { target: string; count: number }>()
 
   constructor(ctx: Context, config: BasicCompactionConfig = {}) {
     super(ctx)
@@ -340,6 +357,17 @@ export class BasicCompactionEngine extends CompactionEngine {
    * overflow. Both triggers price the latest durable routed request envelope;
    * overflow bypasses the normal threshold and retained-tail policy so it can
    * force one useful balanced reduction.
+   *
+   * Step pressure counts, per routed target, the steps in a row whose summary
+   * transaction failed. After `maxPressureFailures` of them, or
+   * after one failure because the summary request does not fit the context
+   * window, a pressured step no longer requests a summary and resolves to
+   * `null`, until a compaction commits through any entry point or the routed
+   * target changes. A step whose checkpoint committed and still left pressure
+   * at the threshold counts. A cancelled step and a failure before the
+   * transaction starts do not, and a step that needed no summary neither
+   * counts nor ends the run: only a committed compaction shows that a summary
+   * can be written.
    * @param agent - agent whose latest durable routed request is measured.
    * @param trigger - normal step-boundary pressure or context-overflow recovery.
    * @param signal - live turn cancellation signal forwarded to summarization.
@@ -385,6 +413,33 @@ export class BasicCompactionEngine extends CompactionEngine {
       return this.compactAutomaticRegion(range.start, range.end, agent, signal)
     }
 
+    const targetKey = `${target.provider}/${target.model}`
+    const recorded = this.pressureFailures.get(agent)
+    // A count belongs to the route it was taken on: another route starts
+    // over, and so does a later return to this one.
+    if (recorded !== undefined && recorded.target !== targetKey) this.pressureFailures.delete(agent)
+    return this.compactStepPressure(agent, policy, signal, recorded?.target === targetKey ? recorded.count : 0)
+  }
+
+  /**
+   * Relieve step-boundary pressure on the routed model: the model-free pass
+   * when it alone restores the configured headroom, otherwise a checkpoint
+   * over the oldest compactable span.
+   * @param agent - agent whose latest durable routed request is measured.
+   * @param policy - merged policy of the routed target.
+   * @param signal - live turn cancellation signal forwarded to summarization.
+   * @param failures - failed summary steps already counted in a row for this agent on this target.
+   * @returns the latest summary compaction result, or `null` when no summary ran.
+   */
+  private async compactStepPressure(
+    agent: Agent,
+    policy: ResolvedTargetPolicy,
+    signal: AbortSignal,
+    failures: number,
+  ): Promise<CompactionResult | null> {
+    const { target } = policy
+    const meter = this.ctx.tokenMeter
+    const prune = this.ctx.get('toolResultPruner')
     const context = (await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)).context
     assertNoActiveCompaction(agent.session, 'automatic pressure compaction')
     const targetKey = `${target.provider}/${target.model}`
@@ -438,18 +493,24 @@ export class BasicCompactionEngine extends CompactionEngine {
         /* v8 ignore next -- paired with the defensive post-success branch above. */
         break
       }
+      if (failures >= spec.maxPressureFailures) {
+        // Repeated failures paused the summary request. The step is treated
+        // as one whose summary failed, without spending the request: the
+        // same model-free pass, under the same condition.
+        if (!signal.aborted) this.pruneWhenItClears(agent, spec.thresholdTokens)
+        return null
+      }
       // Only the first request can extend what the provider last read: a
       // later attempt follows a checkpoint that already rewrote the head.
       const tailReplayBudget = attempt === 0 ? this.tailReplayBudget(spec) : undefined
       try {
         result = await this.compactAutomaticRegion(range.start, range.end, agent, signal, tailReplayBudget)
       } catch (error: unknown) {
+        // Counted first, so that a pruning pass that throws cannot hide the failure.
+        this.recordPressureFailure(agent, spec, failures, error, signal)
         // No checkpoint landed on the unpruned surface. The model-free pass
         // is the reduction left for this step when it alone clears the threshold.
-        if (result === null && prune !== undefined && !signal.aborted) {
-          const relief = prune.previewSession(agent.session).tokensRemoved
-          if (meter.pressureTokens(agent.session) - relief < spec.thresholdTokens) prune.pruneSession(agent.session)
-        }
+        if (result === null && !signal.aborted) this.pruneWhenItClears(agent, spec.thresholdTokens)
         throw error
       }
       measurement = meter.measure(agent.session)
@@ -463,10 +524,83 @@ export class BasicCompactionEngine extends CompactionEngine {
       }
     }
 
-    throw new Error(
+    const stillAbove = new Error(
       `compaction still above threshold after ${spec.compactionRetries + 1} compaction attempts `
       + `(${measurement.totalTokens} estimated tokens >= threshold ${spec.thresholdTokens})`,
     )
+    this.recordPressureFailure(agent, spec, failures, stillAbove, signal)
+    throw stillAbove
+  }
+
+  /**
+   * Count one step whose summary transaction failed, and announce
+   * the pause when this failure starts it. A cancelled step is not counted:
+   * it says nothing about whether a summary can be written.
+   * @param agent - agent whose step failed.
+   * @param spec - the routed model's resolved compaction budgets.
+   * @param failures - failures counted before this step.
+   * @param error - what the step is about to throw.
+   * @param signal - the step's cancellation signal.
+   */
+  private recordPressureFailure(
+    agent: Agent,
+    spec: ResolvedCompactSpec,
+    failures: number,
+    error: unknown,
+    signal: AbortSignal,
+  ): void {
+    if (signal.aborted) return
+    // The transaction already retried over smaller spans, so a summary
+    // request that still does not fit will not fit at the next step.
+    const tooLarge = isContextWindowOverflow(error)
+    const count = tooLarge ? spec.maxPressureFailures : failures + 1
+    this.pressureFailures.set(agent, { target: `${spec.target.provider}/${spec.target.model}`, count })
+    if (count < spec.maxPressureFailures) return
+    this.ctx.logger.warn(
+      `step compaction is paused ${tooLarge
+        ? 'because the summary request does not fit the context window'
+        : `after ${count} consecutive failures`} `
+      + 'until a compaction succeeds or the model changes',
+    )
+  }
+
+  /**
+   * Run the model-free pass for a step that gets no checkpoint, when the pass
+   * alone clears the threshold. A pass that would leave pressure at or above
+   * it is not run: every replacement makes the provider re-read the request
+   * from the rewritten node on.
+   * @param agent - agent whose session surface is pruned.
+   * @param thresholdTokens - the routed model's pressure threshold.
+   */
+  private pruneWhenItClears(agent: Agent, thresholdTokens: number): void {
+    const prune = this.ctx.get('toolResultPruner')
+    if (prune === undefined) return
+    const relief = prune.previewSession(agent.session).tokensRemoved
+    if (this.ctx.tokenMeter.pressureTokens(agent.session) - relief < thresholdTokens) prune.pruneSession(agent.session)
+  }
+
+  /**
+   * Run one region transaction. A committed checkpoint ends a pause of
+   * step-boundary summary requests, whichever entry point wrote it.
+   * @param start - inclusive first surface-node seq.
+   * @param end - inclusive last surface-node seq.
+   * @param agent - owner of the target session, used by the summarizer.
+   * @param options - bracket owner, stability rule, and replay options.
+   * @param signal - optional summarization cancellation signal.
+   * @returns the successful durable compaction result.
+   */
+  private async commitRegion(
+    start: number,
+    end: number,
+    agent: Agent,
+    options: RegionTransactionOptions,
+    signal?: AbortSignal,
+  ): Promise<CompactionResult> {
+    const result = await compactSurfaceRegion(
+      this.regionDependencies(), agent.session, start, end, agent, options, signal,
+    )
+    this.pressureFailures.delete(agent)
+    return result
   }
 
   /**
@@ -487,9 +621,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     signal: AbortSignal,
     tailReplayBudget?: number,
   ): Promise<CompactionResult> {
-    return compactSurfaceRegion(
-      this.regionDependencies(),
-      agent.session,
+    return this.commitRegion(
       start,
       end,
       agent,
@@ -539,9 +671,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     agent: Agent,
     signal?: AbortSignal,
   ): Promise<CompactionResult> {
-    return compactSurfaceRegion(
-      this.regionDependencies(),
-      agent.session,
+    return this.commitRegion(
       start,
       end,
       agent,
@@ -576,9 +706,7 @@ export class BasicCompactionEngine extends CompactionEngine {
             this.regionBudget(agent, this.config.maxTokens),
           )
           if (range === null) return null
-          return await compactSurfaceRegion(
-            this.regionDependencies(),
-            agent.session,
+          return await this.commitRegion(
             range.start,
             range.end,
             agent,

@@ -39,6 +39,14 @@ const DEFAULT_MAX_TOKENS = 32_768
  */
 const DEFAULT_CHECKPOINT_WORD_BUDGET = 4_000
 
+/**
+ * Default number of consecutive steps whose summary request failed before steps
+ * stop requesting summaries. A summary request replays the whole pressured
+ * surface, so a step that repeats one that keeps failing pays that request
+ * again and relieves nothing.
+ */
+const DEFAULT_MAX_PRESSURE_FAILURES = 3
+
 /** Default share of the context window a pressure-driven pruning pass must free below the threshold. */
 const DEFAULT_PRUNE_HEADROOM_RATIO = 0.1
 
@@ -52,6 +60,7 @@ const POLICY_CONFIG_KEYS = [
   'maxTokens',
   'compactionRetries',
   'maxOverflowRetries',
+  'maxPressureFailures',
   'checkpointGuidance',
   'checkpointWordBudget',
   'pruneHeadroomRatio',
@@ -115,6 +124,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     maxTokens: config.maxTokens ?? DEFAULT_MAX_TOKENS,
     compactionRetries: config.compactionRetries ?? 1,
     maxOverflowRetries: config.maxOverflowRetries ?? 1,
+    maxPressureFailures: config.maxPressureFailures ?? DEFAULT_MAX_PRESSURE_FAILURES,
     checkpointGuidance: config.checkpointGuidance ?? '',
     checkpointWordBudget: config.checkpointWordBudget ?? DEFAULT_CHECKPOINT_WORD_BUDGET,
     pruneHeadroomRatio: config.pruneHeadroomRatio ?? DEFAULT_PRUNE_HEADROOM_RATIO,
@@ -149,6 +159,7 @@ export function resolveTargetPolicy(
     maxTokens: override?.maxTokens ?? config.maxTokens,
     compactionRetries: override?.compactionRetries ?? config.compactionRetries,
     maxOverflowRetries: override?.maxOverflowRetries ?? config.maxOverflowRetries,
+    maxPressureFailures: override?.maxPressureFailures ?? config.maxPressureFailures,
     checkpointGuidance: override?.checkpointGuidance ?? config.checkpointGuidance,
     checkpointWordBudget: override?.checkpointWordBudget ?? config.checkpointWordBudget,
     pruneHeadroomRatio: override?.pruneHeadroomRatio ?? config.pruneHeadroomRatio,
@@ -198,6 +209,7 @@ export function resolveCompactSpec(
     maxTokens: policy.maxTokens,
     compactionRetries: policy.compactionRetries,
     maxOverflowRetries: policy.maxOverflowRetries,
+    maxPressureFailures: policy.maxPressureFailures,
     checkpointGuidance: policy.checkpointGuidance,
     checkpointWordBudget: policy.checkpointWordBudget,
   })
@@ -283,6 +295,9 @@ function validatePolicy(
   }
   if (maxOverflowRetries !== undefined) {
     assertNonNegativeInteger(`${name}.maxOverflowRetries`, maxOverflowRetries)
+  }
+  if (config.maxPressureFailures !== undefined) {
+    assertPositiveInteger(`${name}.maxPressureFailures`, config.maxPressureFailures)
   }
   if (config.checkpointGuidance !== undefined && typeof config.checkpointGuidance !== 'string') {
     throw new Error(`${name}.checkpointGuidance must be a string`)
