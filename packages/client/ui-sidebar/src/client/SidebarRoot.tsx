@@ -166,7 +166,7 @@ export function SidebarRoot({
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  fontFamily: 'var(--ds-font-family-code)',
+                  fontFamily: 'var(--neo-font-family-code)',
                   fontWeight: 800,
                   fontSize: '20px',
                   color: 'currentColor',

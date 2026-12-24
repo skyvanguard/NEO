@@ -102,7 +102,7 @@
 
 .fetchUrl {
   color: var(--neo-alias-state-business-primary);
-  font-family: var(--ds-font-family-code);
+  font-family: var(--neo-font-family-code);
   font-size: 13px;
   line-height: 19px;
   word-break: break-all;
