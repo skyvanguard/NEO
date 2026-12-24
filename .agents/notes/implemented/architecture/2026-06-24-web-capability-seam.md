@@ -19,7 +19,7 @@ There is also a provider-selection question. Existing `tool-bash` and `tool-fs` 
 Web access is a first-class capability seam following [the capability-seam Agent Note](2026-06-13-capability-seams.md):
 
 1. `@neo/web` (`packages/web/web`) owns `ctx.web`, provider registration, provider selection, shared request/result vocabulary, and web-specific errors.
-2. Provider packages implement concrete backends and register capabilities with `ctx.web`, for example `@neo/web-search-exa`, `@neo/web-search-perplexity`, `@deepseek-ai/dsh-web-search-deepseek`, and `@neo/web-fetch-http`.
+2. Provider packages implement concrete backends and register capabilities with `ctx.web`, for example `@neo/web-search-exa`, `@neo/web-search-perplexity`, and `@neo/web-fetch-http`.
 3. `@neo/tool-web` (`packages/web/tool-web`) owns the model-facing `web_search` and `web_fetch` tool schemas, prompt sections, argument validation, result formatting, and tool-owned presentation over `ctx.web`.
 
 Providers do not register tools. Providers register capabilities. `@neo/tool-web` is the only owner of model-facing names, descriptions, prompt guidance, JSON schemas, and presentation.
@@ -44,13 +44,11 @@ The dependency direction mirrors bash and filesystem:
 
 ```text
 @neo/tool-web  --depends on-->  @neo/web  <--depends on--  @neo/web-search-exa
-        consumer                                 interface                       implementation
-                                                                 <--depends on--  @neo/web-search-perplexity
-                                                                                  implementation
-                                                                 <--depends on--  @deepseek-ai/dsh-web-search-deepseek
-                                                                                  implementation
-                                                                 <--depends on--  @neo/web-fetch-http
-                                                                                  implementation
+  consumer                      interface                  implementation
+                                          <--depends on--  @neo/web-search-perplexity
+                                                           implementation
+                                          <--depends on--  @neo/web-fetch-http
+                                                           implementation
 ```
 
 At runtime, provider packages register capabilities with `ctx.web`; `tool-web` registers stable tools with `ctx.tools` and executes through the seam:
@@ -59,7 +57,6 @@ At runtime, provider packages register capabilities with `ctx.web`; `tool-web` r
 flowchart LR
   exa["@neo/web-search-exa"] -->|registerSearchProvider| web["@neo/web / ctx.web"]
   perplexity["@neo/web-search-perplexity"] -->|registerSearchProvider| web
-  deepseek["@deepseek-ai/dsh-web-search-deepseek"] -->|registerSearchProvider| web
   fetchLocal["@neo/web-fetch-http"] -->|registerFetchProvider| web
   toolWeb["@neo/tool-web"] -->|search/fetch| web
   toolWeb -->|ctx.tools.register| webSearch["tool: web_search"]
@@ -138,9 +135,6 @@ The "single provider auto-selects" rule is for tests, demos, and simple deployme
 
 - id: web-search-perplexity
   name: '@neo/web-search-perplexity'
-
-- id: web-search-deepseek
-  name: '@deepseek-ai/dsh-web-search-deepseek'
 
 - id: web-fetch-http
   name: '@neo/web-fetch-http'
