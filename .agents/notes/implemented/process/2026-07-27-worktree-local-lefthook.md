@@ -52,3 +52,5 @@ pnpm install
 ```
 
 The earlier installer then publishes `$GIT_DIR/dsh-hooks` again, reusing the directory and marker this installer left in place when the worktree had them. The `neo-hooks` directory stays on disk, unused, until the worktree returns to a commit with this installer. The [`app-boot` README](../../../../packages/boot/app-boot/README.md#known-limitations-and-deferred-work) lists what else an earlier build does not read back.
+
+The same stop reaches a worktree that never ran this installer. Once the worktree that creates it has switched (the main worktree, in the usual case), a new worktree on a commit before the rename starts from a seeded `config.worktree` whose `core.hooksPath` names that worktree's `neo-hooks`. The earlier installer replaces only a seeded `dsh-hooks` path, so it refuses this one in the same words, and the same two commands, run in the new worktree, let it install.
