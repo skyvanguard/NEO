@@ -116,6 +116,49 @@ export function createSnapshotStore<T>(
   }
 }
 
+/** The persist-key namespace the shipped stores use. */
+const PERSIST_NAMESPACE = 'neo.'
+
+/** The namespace the same keys used before the NEO rename. */
+const LEGACY_PERSIST_NAMESPACE = 'dsh.'
+
+/**
+ * The pre-rename spelling of a persist key.
+ * @param name - a store's persist key.
+ * @returns the `dsh.*` key of a `neo.*` key; undefined for a key outside the namespace.
+ */
+function legacyPersistName(name: string): string | undefined {
+  return name.startsWith(PERSIST_NAMESPACE)
+    ? LEGACY_PERSIST_NAMESPACE + name.slice(PERSIST_NAMESPACE.length)
+    : undefined
+}
+
+/**
+ * Read a persisted value, adopting its pre-rename entry once: when `name`
+ * (`neo.*`) is absent and its `dsh.*` spelling holds a value, that value moves
+ * under `name` and the old entry is removed. When the move cannot be written
+ * the value is still returned and the old entry stays, so the next load
+ * retries. Keys outside the namespace have no legacy spelling.
+ * @param name - the store's persist key.
+ * @returns the raw stored JSON, or null when neither spelling holds one.
+ */
+function readPersisted(name: string): string | null {
+  const raw = localStorage.getItem(name)
+  const legacyName = legacyPersistName(name)
+  if (raw !== null || legacyName === undefined) return raw
+  const legacy = localStorage.getItem(legacyName)
+  if (legacy === null) return null
+  try {
+    localStorage.setItem(name, legacy)
+  } catch {
+    // A refused write (quota: the move briefly holds the value twice) must not
+    // cost the saved state; reads above already succeeded, so nothing else throws here.
+    return legacy
+  }
+  localStorage.removeItem(legacyName)
+  return legacy
+}
+
 /**
  * Whole-value JSON persistence to localStorage. Hand-rolled instead of the
  * zustand persist middleware: its write path spreads state into an object
@@ -123,6 +166,8 @@ export function createSnapshotStore<T>(
  * draft becomes {0:'h',1:'e',...}) — not fixable via merge/deserialize options
  * because the corruption happens before serialization. Storage failures
  * (quota, private mode) only disable persistence, never break the store.
+ * A `neo.*` key first adopts the value a pre-rename build stored under
+ * `dsh.*` (see {@link readPersisted}).
  */
 function attachPersistence<T>(api: StoreApi<T>, name: string): void {
   // Non-browser runs (node e2e booting the client tree) have no localStorage:
@@ -130,7 +175,7 @@ function attachPersistence<T>(api: StoreApi<T>, name: string): void {
   // the per-store console noise a ReferenceError would produce.
   if (typeof localStorage === 'undefined') return
   try {
-    const raw = localStorage.getItem(name)
+    const raw = readPersisted(name)
     if (raw !== null) {
       api.setState(devFreeze(JSON.parse(raw) as T), true)
     }
@@ -229,6 +274,10 @@ export function defineStore<T, A extends ActionsDecl<T>>(
           if (persistKey === undefined || typeof localStorage === 'undefined') return
           try {
             localStorage.removeItem(persistKey)
+            // A pre-rename entry whose move was refused is still there and
+            // would be adopted again by the next instance of this key.
+            const legacyName = legacyPersistName(persistKey)
+            if (legacyName !== undefined) localStorage.removeItem(legacyName)
           } catch {
             // Storage failures (private mode, quota teardown races) only skip
             // cleanup — the same non-fatal contract as attachPersistence.

@@ -122,6 +122,52 @@ describe('createSnapshotStore', () => {
     const revived = createSnapshotStore(init(), { persist: { name: 'spec-store' } })
     expect(revived.getSnapshot().a.n).toBe(42)
   })
+
+  it('adopts a neo.* key\'s pre-rename dsh.* value once, moving it under the new key', () => {
+    const backing = new Map<string, string>([['dsh.spec.view', JSON.stringify('flat')]])
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => { backing.set(k, v) },
+      removeItem: (k: string) => { backing.delete(k) },
+    })
+    const store = createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } })
+    expect(store.getSnapshot()).toBe('flat')
+    expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify('flat')]])
+    // A key with no value under either spelling starts from init.
+    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.other' } }).getSnapshot()).toBe('tree')
+  })
+
+  it('keeps the neo.* value when both spellings exist', () => {
+    const backing = new Map<string, string>([
+      ['neo.spec.view', JSON.stringify('current')],
+      ['dsh.spec.view', JSON.stringify('stale')],
+    ])
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => { backing.set(k, v) },
+      removeItem: (k: string) => { backing.delete(k) },
+    })
+    expect(createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('current')
+    expect(backing.get('dsh.spec.view')).toBe(JSON.stringify('stale'))
+  })
+
+  it('adopts the pre-rename value when the move cannot be written, and moves it on a later load', () => {
+    const backing = new Map<string, string>([['dsh.spec.view', JSON.stringify('flat')]])
+    let writable = false
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (!writable) throw new DOMException('quota', 'QuotaExceededError')
+        backing.set(k, v)
+      },
+      removeItem: (k: string) => { backing.delete(k) },
+    })
+    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('flat')
+    expect([...backing.entries()]).toEqual([['dsh.spec.view', JSON.stringify('flat')]])
+    writable = true
+    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('flat')
+    expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify('flat')]])
+  })
 })
 
 describe('defineStore', () => {
@@ -186,6 +232,43 @@ describe('defineStore', () => {
     expect(backing.has('spec.chat.s1')).toBe(false)
     expect(backing.has('spec.chat.s2')).toBe(true)
     expect(backing.has('spec.chat')).toBe(true)
+  })
+
+  it('adopts the pre-rename value of a scope-suffixed neo.* key', () => {
+    const backing = new Map<string, string>([['dsh.spec.chat.s1', JSON.stringify({ draft: 'kept' })]])
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => { backing.set(k, v) },
+      removeItem: (k: string) => { backing.delete(k) },
+    })
+    const handle = defineStore({
+      init: () => ({ draft: '' }),
+      persist: 'neo.spec.chat',
+      actions: { setDraft: (d, text: string) => { d.draft = text } },
+    })
+    expect(handle.create('s1').store.getSnapshot().draft).toBe('kept')
+    expect(backing.has('dsh.spec.chat.s1')).toBe(false)
+    expect(JSON.parse(backing.get('neo.spec.chat.s1')!)).toEqual({ draft: 'kept' })
+  })
+
+  it('clearPersisted also removes a pre-rename entry whose move was refused, so it cannot come back', () => {
+    const backing = new Map<string, string>([['dsh.spec.chat.s1', JSON.stringify({ draft: 'old' })]])
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: () => { throw new DOMException('quota', 'QuotaExceededError') },
+      removeItem: (k: string) => { backing.delete(k) },
+    })
+    const handle = defineStore({
+      init: () => ({ draft: '' }),
+      persist: 'neo.spec.chat',
+      actions: { setDraft: (d, text: string) => { d.draft = text } },
+    })
+    const adopted = handle.create('s1')
+    expect(adopted.store.getSnapshot().draft).toBe('old')
+    expect([...backing.keys()]).toEqual(['dsh.spec.chat.s1'])
+    adopted.clearPersisted()
+    expect(backing.size).toBe(0)
+    expect(handle.create('s1').store.getSnapshot().draft).toBe('')
   })
 
   it('clearPersisted is a no-op without a persist declaration or without storage', () => {
