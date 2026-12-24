@@ -196,46 +196,73 @@ describe('createSnapshotStore', () => {
     expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify('flat')]])
   })
 
-  it('moves the pre-rename value when the storage has no room for a second copy, and keeps persisting', () => {
+  it('never removes the pre-rename entry when the storage has no room for the copy', () => {
     const saved = 'a saved view that nearly fills the storage'
-    const { backing, storage } = quotaStorage(
-      'dsh.spec.view'.length + JSON.stringify(saved).length + 8,
-      [['dsh.spec.view', JSON.stringify(saved)]],
-    )
-    vi.stubGlobal('localStorage', storage)
+    const stored: [string, string] = ['dsh.spec.view', JSON.stringify(saved)]
+    const { backing, storage } = quotaStorage(stored[0].length + stored[1].length + 8, [stored])
+    const removed: string[] = []
+    vi.stubGlobal('localStorage', {
+      ...storage,
+      removeItem: (key: string) => {
+        removed.push(key)
+        storage.removeItem(key)
+      },
+    })
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
     const store = createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } })
     expect(store.getSnapshot()).toBe(saved)
-    expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify(saved)]])
-    // With the old entry left in place this write would be refused for lack of
-    // room, and the next load would bring the old value back.
-    const persistenceError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    expect(consoleError).not.toHaveBeenCalled()
+    // The value is where it was and nowhere else: at no point was it absent
+    // from both keys.
+    expect([...backing.entries()]).toEqual([stored])
+    expect(removed).toEqual([])
+    // The price: while the storage stays this full a change is not persisted,
+    // and the next load starts from the old entry.
     store.set(`${saved}!`)
-    expect(persistenceError).not.toHaveBeenCalled()
-    expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify(`${saved}!`)]])
-    expect(createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe(`${saved}!`)
-    persistenceError.mockRestore()
+    expect(consoleError.mock.calls.map((call): unknown => call[0])).toEqual(['snapshot store \'neo.spec.view\' persistence failed:'])
+    consoleError.mockRestore()
+    expect([...backing.entries()]).toEqual([stored])
+    expect(createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe(saved)
   })
 
-  it('puts the pre-rename entry back when the new key is refused although there is room', () => {
+  it('moves a pre-rename value whose copy was refused on a later load that has room', () => {
+    const saved = 'a saved view that nearly fills the storage'
+    const stored: [string, string] = ['dsh.spec.view', JSON.stringify(saved)]
+    // Larger than the copy, so removing it leaves room for one.
+    const filler: [string, string] = ['other.entry', 'x'.repeat(100)]
+    const quota = stored[0].length + stored[1].length + 8 + filler[0].length + filler[1].length
+    const { backing, storage } = quotaStorage(quota, [stored, filler])
+    vi.stubGlobal('localStorage', storage)
+    expect(createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe(saved)
+    expect([...backing.entries()]).toEqual([stored, filler])
+    // Room is freed; the next load finds the old entry and moves it.
+    backing.delete(filler[0])
+    expect(createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe(saved)
+    expect([...backing.entries()]).toEqual([['neo.spec.view', stored[1]]])
+  })
+
+  it('hydrates from the pre-rename value when the storage refuses to remove the old entry', () => {
     const backing = new Map<string, string>([['dsh.spec.view', JSON.stringify('flat')]])
-    const writes: string[] = []
-    let refuseNewKey = true
     vi.stubGlobal('localStorage', {
       getItem: (k: string) => backing.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        writes.push(k)
-        if (refuseNewKey && k.startsWith('neo.')) throw new DOMException('refused', 'SecurityError')
-        backing.set(k, v)
-      },
-      removeItem: (k: string) => { backing.delete(k) },
+      setItem: (k: string, v: string) => { backing.set(k, v) },
+      removeItem: () => { throw new DOMException('refused', 'SecurityError') },
     })
-    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('flat')
-    expect([...backing.entries()]).toEqual([['dsh.spec.view', JSON.stringify('flat')]])
-    // Copy refused, the storage proved writable, retry refused, original put back.
-    expect(writes).toEqual(['neo.spec.view', 'dsh.spec.view', 'neo.spec.view', 'dsh.spec.view'])
-    refuseNewKey = false
-    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('flat')
-    expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify('flat')]])
+    const rehydrationError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const store = createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } })
+    expect(store.getSnapshot()).toBe('flat')
+    expect(rehydrationError).not.toHaveBeenCalled()
+    rehydrationError.mockRestore()
+    // The copy was written before the removal was tried.
+    expect([...backing.entries()]).toEqual([
+      ['dsh.spec.view', JSON.stringify('flat')],
+      ['neo.spec.view', JSON.stringify('flat')],
+    ])
+    // The new key is the one written and read from then on; the leftover old
+    // entry does not come back.
+    store.set('list')
+    expect(backing.get('dsh.spec.view')).toBe(JSON.stringify('flat'))
+    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('list')
   })
 })
 
