@@ -2,7 +2,7 @@
  * Register arbitrary named system-prompt sections for one agent scope.
  *
  * Mounted inside an agent preset, each section here shadows a same-named global
- * section for that one session — exactly like `dsh-persona` shadows the
+ * section for that one session — exactly like `@neo/persona` shadows the
  * deployment persona. With EMPTY text, that suppresses the shadowed section:
  * the prompt registry drops empty sections at render. So a preset can blank out
  * a global section it does not want (e.g. `harness:source`, `app:web-surface`)

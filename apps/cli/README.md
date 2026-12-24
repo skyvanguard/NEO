@@ -2,14 +2,14 @@
 
 English | [中文](README.zh.md)
 
-The `dsh` command is the product launcher for profiles: ordered stacks of plugin-bundle patch layers under the user's own overrides. [`src/args.ts`](src/args.ts) owns the command grammar, and [`src/bin.ts`](src/bin.ts) loads only the selected runner. Invalid commands, options from another mode, configuration errors, and boot failures exit nonzero.
+The `neo` command is the product launcher for profiles: ordered stacks of plugin-bundle patch layers under the user's own overrides. [`src/args.ts`](src/args.ts) owns the command grammar, and [`src/bin.ts`](src/bin.ts) loads only the selected runner. Invalid commands, options from another mode, configuration errors, and boot failures exit nonzero.
 
 ## Entry modes
 
 | Command | Purpose |
 |---|---|
-| `dsh --profile <name>` | Boot the named profile under `$NEO_HOME/profiles/<name>`. |
-| `dsh --profile headless "job"` | Run one fresh persisted session, print the final answer, and exit. |
+| `neo --profile <name>` | Boot the named profile under `$NEO_HOME/profiles/<name>`. |
+| `neo --profile headless "job"` | Run one fresh persisted session, print the final answer, and exit. |
 | `neo web` | Alias of `--profile web`. |
 | `neo plugin --profile <name> <pnpm args>` | Manage a profile's plugins by forwarding to pnpm in the profile directory. |
 
@@ -17,13 +17,13 @@ The invoking directory is the default workspace root. The `web` and `headless` p
 
 ## App arguments
 
-The launcher parses only its own flags and hands everything after them to the booted profile, where any injected app plugin may parse the shared immutable snapshot ([`dsh-cmdline`](../../packages/boot/cmdline/README.md)). Launcher flags therefore come first, and the first token the launcher does not recognize starts the app's arguments:
+The launcher parses only its own flags and hands everything after them to the booted profile, where any injected app plugin may parse the shared immutable snapshot ([`@neo/cmdline`](../../packages/boot/cmdline/README.md)). Launcher flags therefore come first, and the first token the launcher does not recognize starts the app's arguments:
 
 ```sh
-dsh --profile web --port 8080       # --port belongs to the web app
-dsh --profile tui --resume <id>     # example, assuming the tui profile is installed; --resume belongs to the terminal app
-dsh --profile headless "run the tests"
-dsh --profile web --help            # the web app's flags, not the launcher's
+neo --profile web --port 8080       # --port belongs to the web app
+neo --profile tui --resume <id>     # example, assuming the tui profile is installed; --resume belongs to the terminal app
+neo --profile headless "run the tests"
+neo --profile web --help            # the web app's flags, not the launcher's
 neo --help                          # the launcher's own help
 ```
 
@@ -36,7 +36,7 @@ The tree composes over an empty root:
 - then the profile's `cordis.patch.yml`, then the home-level `$NEO_HOME/cordis.patch.yml`
 - then `--patch` overlays
 
-Bundles named in `neo.profile.bundles` resolve from the dsh installation first (`@neo/base`, `@neo/web-app`, `@neo/headless`), then from the profile's own `node_modules`, where pnpm installs out-of-tree plugins.
+Bundles named in `neo.profile.bundles` resolve from the NEO installation first (`@neo/base`, `@neo/web-app`, `@neo/headless`), then from the profile's own `node_modules`, where pnpm installs out-of-tree plugins.
 
 Use `--dump-default-config` and `--dump-config` to inspect the composed tree without booting it.
 

@@ -6,7 +6,7 @@
 import type { Context } from '@neo/cordis'
 import type { InvariantInstaller } from '@neo/invariants'
 // Type-only: resolves the `system-prompt/assemble` waterfall this companion
-// joins, and the `agent` field `dsh-agent` merges into its context.
+// joins, and the `agent` field `@neo/agent` merges into its context.
 import type {} from '@neo/system-prompt'
 import type {} from '@neo/agent'
 // Imported through the package name, not `./mount.ts`: a module shared between

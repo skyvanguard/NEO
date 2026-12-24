@@ -257,7 +257,7 @@ export class AgentPresets extends Service {
 
   /**
    * Parent bindings of the agents this roster composed, keyed by the agent's
-   * scope key. The binding is dsh-scope's only re-link capability; holding it
+   * scope key. The binding is @neo/scope's only re-link capability; holding it
    * here makes this service the sole authority that can move an agent between
    * standing compositions. WeakMap: entries die with their agents.
    */
@@ -451,7 +451,7 @@ export class AgentPresets extends Service {
    * new one is ensured BEFORE the link moves. An unknown or unusable preset
    * therefore throws with the agent exactly as it was — there is no torn-down
    * state to restore. The re-link runs through the binding this roster kept
-   * from the agent's mount — dsh-scope's only re-link authority. An agent
+   * from the agent's mount — @neo/scope's only re-link authority. An agent
    * that never composed one has nothing to re-link: the switch is then the
    * agent's first bind, exactly a mount.
    * @param agentCtx - the agent's scope context.
@@ -504,7 +504,7 @@ export class AgentPresets extends Service {
       const current = await compositionStamp(preset.path)
       if (current === undefined || sameStamp(mounted.stamp, current)) return mounted
       // TODO: reclaim the superseded generation once the last agent joined to
-      // it is gone. The subtree is not inert — `dsh-skill-filesystem` watches its
+      // it is gone. The subtree is not inert — `@neo/skill-filesystem` watches its
       // roots — and the settings-page authoring flow turns "a composition
       // changed" into a per-save event. This needs a joined-agent count on
       // StandingMount, incremented in `mount`/`composeFrom`/`recompose` and
