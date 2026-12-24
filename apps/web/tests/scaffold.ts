@@ -1,12 +1,12 @@
 // Shared scaffold for the keyless browser e2e lane (Agent Note:
 // .agents/notes/implemented/testing/2026-07-24-web-gui-browser-e2e-lane.md).
-// Boots the REAL web composition — the dsh-base and dsh-web-app bundle
+// Boots the REAL web composition — the @neo/base and @neo/web-app bundle
 // patches over the empty profile root through the vendored Loader (the same
 // layer stack the profile boot composes), patched the
 // snapshot way — so a real chromium exercises the real HTTP uplink/WebSocket
 // downlink, api-gateway, agent loop, tools, and persistence. Modes ride $NEO_SNAPSHOT:
 // replay (default, keyless: NEO ships no built-in model adapter, so this
-// inserts dsh-llm-replay in providers mode), record (the shipped llm-pi-ai row
+// inserts @neo/llm-replay in providers mode), record (the shipped llm-pi-ai row
 // serves the default route at LLM_BASE_URL keyed by LLM_API_KEY; harvests
 // fixtures from live session memory), refresh (keyless replay that rewrites
 // goldens).
@@ -96,7 +96,7 @@ export function webSnapshotMode(): WebSnapshotMode {
   throw new Error(`NEO_SNAPSHOT must be replay, record, or refresh; got ${JSON.stringify(value)}`)
 }
 
-/** The shipped composition under test: the dsh-base and dsh-web-app bundle patches over the empty profile root. */
+/** The shipped composition under test: the @neo/base and @neo/web-app bundle patches over the empty profile root. */
 const BASE_PATCH_PATH = join(REPO_ROOT, 'packages/bundle/base/cordis.patch.yml')
 const WEB_PATCH_PATH = join(REPO_ROOT, 'packages/bundle/web-app/cordis.patch.yml')
 /** The installation anchor whose dependency surface the profile module fallback mirrors. */
@@ -193,7 +193,7 @@ export interface LaunchOptions {
    */
   extraOverlayPath?: string
   /**
-   * Replay fixture (session.jsonl) served by the inserted dsh-llm-replay row
+   * Replay fixture (session.jsonl) served by the inserted @neo/llm-replay row
    * in replay/refresh modes; ignored in record mode (the LLM_* route
    * answers). Omit for scenarios issuing no model calls — a stray stream then
    * fails loud with NO_ADAPTER (NEO ships no built-in adapter and no replay
