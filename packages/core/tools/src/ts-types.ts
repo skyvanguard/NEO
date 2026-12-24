@@ -9,6 +9,7 @@
 import type { ToolSchema } from '@neo/llm'
 import { assertSupportedJsonSchema } from './json-schema.ts'
 import type { JsonSchemaNode, JsonSchemaScalar } from './json-schema.ts'
+import { describeJsonSchemaBounds } from './json-schema-bounds.ts'
 /** Internal Code Mode projection: the model-facing schema plus the canonical output schema. */
 export interface ToolSdkSchema extends ToolSchema {
   /** Validated canonical value returned by the tool binding. */
@@ -35,6 +36,16 @@ function docLines(description: unknown, indent: number): string[] {
   // schema description cannot terminate generated JSDoc.
   const collapsed = description.replace(/\s+/g, ' ').trim()
   return [`${pad(indent)}/** ${collapsed.replaceAll('*/', String.raw`*\/`)} */`]
+}
+
+/**
+ * A one-line JSDoc block stating the bounds on a property's value, or no lines
+ * when it declares none. A TypeScript type cannot express a bound, so the line
+ * sits where the property's description does.
+ */
+function boundsLines(node: JsonSchemaNode, indent: number): string[] {
+  const bounds = describeJsonSchemaBounds(node)
+  return bounds === undefined ? [] : [`${pad(indent)}/** Bounds: ${bounds} */`]
 }
 
 /** Render one scalar already validated by the unified schema boundary. */
@@ -162,6 +173,7 @@ function renderSupportedSchema(schema: JsonSchemaNode, indent: number): TypeDocu
         if (entry === undefined || child === undefined) throw new Error('missing object property type')
         const [name, prop] = entry
         for (const line of docLines(prop.description, frame.indent + 1)) parts.push('\n', line)
+        for (const line of boundsLines(prop, frame.indent + 1)) parts.push('\n', line)
         parts.push('\n', `${pad(frame.indent + 1)}${renderKey(name)}${required.has(name) ? '' : '?'}: `, child, ';')
       }
       parts.push('\n', `${pad(frame.indent)}}`)
@@ -232,7 +244,8 @@ function renderSupportedSchema(schema: JsonSchemaNode, indent: number): TypeDocu
 /**
  * Map one enforced JSON-Schema node to a TypeScript type literal. Supports
  * every unified schema construct and returns `unknown` for malformed or
- * unsupported inputs without throwing.
+ * unsupported inputs without throwing. Value bounds do not change a type: an
+ * object states them in a comment above each bounded property.
  * @param schema - the JSON-Schema node (any shape; hostile inputs degrade).
  * @param indent - the indentation level for nested object members.
  * @returns the TS type text (multi-line for objects with properties).

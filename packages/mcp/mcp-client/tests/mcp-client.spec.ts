@@ -4,7 +4,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Context } from '@neo/cordis'
 import { CallId } from '@neo/llm'
 import SystemPrompt from '@neo/system-prompt'
-import ToolRuntime, { type JsonValue } from '@neo/tools'
+import ToolRuntime, { jsonSchemaToTs, type JsonValue } from '@neo/tools'
 import { publicToolName, syncTools, type ToolBridgeOptions } from '@neo/mcp-client/src/tools.ts'
 import { createTransport } from '@neo/mcp-client/src/transport.ts'
 import type { Config } from '@neo/mcp-client'
@@ -471,6 +471,52 @@ describe('tool execution', () => {
     expect(failure.error).toMatchObject({ info: { code: 'INVALID_TOOL_OUTPUT' } })
     expect(failure.content[0]?.type === 'text' ? failure.content[0].text : '')
       .toContain('value.structuredContent.answer')
+  })
+
+  it('enforces the bounds of an advertised output schema', async () => {
+    const outputSchema = {
+      type: 'object',
+      properties: {
+        rows: { type: 'array', maxItems: 2, items: { type: 'string', maxLength: 4 } },
+        total: { type: 'integer', minimum: 0 },
+      },
+      required: ['rows', 'total'],
+    }
+    const tools = [{ name: 'page', inputSchema: { type: 'object' }, outputSchema }]
+    const valid = createMockClient(tools, { content: [], structuredContent: { rows: ['a', 'abcd'], total: 0 } })
+    await syncTools(valid as never, ctx, defaultOpts, new Map())
+    const success = await ctx.tools.execute({ signal: testToolSignal, callId: CallId('bounded-valid'), name: 'mcp__srv__page', arguments: {} })
+    if (success.isError) throw new Error('expected structuredContent on its bounds to validate')
+    expect(success.value).toEqual({ content: [], structuredContent: { rows: ['a', 'abcd'], total: 0 } })
+
+    const invalidCtx = await mountRegistry()
+    const invalid = createMockClient(tools, { content: [], structuredContent: { rows: ['a', 'abcde', 'c'], total: -1 } })
+    await syncTools(invalid as never, invalidCtx, defaultOpts, new Map())
+    const failure = await invalidCtx.tools.execute({ signal: testToolSignal, callId: CallId('bounded-invalid'), name: 'mcp__srv__page', arguments: {} })
+    expect(failure.error).toMatchObject({ info: { code: 'INVALID_TOOL_OUTPUT' } })
+    const text = failure.content[0]?.type === 'text' ? failure.content[0].text : ''
+    expect(text).toContain('"value.structuredContent.rows" must have at most 2 items (got 3)')
+    expect(text).toContain('"value.structuredContent.rows[1]" must have at most 4 characters (got 5)')
+    expect(text).toContain('"value.structuredContent.total" must be at least 0')
+    // The diagnostic states lengths; the oversized string itself is not quoted.
+    expect(text).not.toContain('abcde')
+  })
+
+  it('sends an argument outside a declared bound to the server, which validates its own input', async () => {
+    const inputSchema = { type: 'object', properties: { size: { type: 'integer', minimum: 1, maximum: 10 } }, required: ['size'] }
+    const client = createMockClient([{ name: 'page', inputSchema }], { content: [{ type: 'text', text: 'server decided' }] })
+    await syncTools(client as never, ctx, defaultOpts, new Map())
+
+    // The schema is registered as sent and is inside the subset, so Code Mode
+    // types the argument and states its bounds...
+    const registered = ctx.tools.schemas().find(schema => schema.name === 'mcp__srv__page')?.parameters
+    expect(registered).toEqual(inputSchema)
+    expect(jsonSchemaToTs(registered)).toBe(['{', '  /** Bounds: minimum 1, maximum 10 */', '  size: number;', '} & Record<string, JsonValue>'].join('\n'))
+    // ...and the bridge still validates no argument itself, bounded or not.
+    const result = await ctx.tools.execute({ signal: testToolSignal, callId: CallId('out-of-bounds'), name: 'mcp__srv__page', arguments: { size: 99 } })
+
+    expect(result.isError).toBe(false)
+    expect(client.callTool).toHaveBeenCalledWith({ name: 'page', arguments: { size: 99 } }, undefined, expect.anything())
   })
 
   it('falls back to JsonValue for unsupported advertised output schemas', async () => {

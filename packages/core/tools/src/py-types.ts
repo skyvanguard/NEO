@@ -16,6 +16,7 @@
 
 import { assertSupportedJsonSchema } from './json-schema.ts'
 import type { JsonSchemaNode, JsonSchemaScalar } from './json-schema.ts'
+import { describeJsonSchemaBounds } from './json-schema-bounds.ts'
 import type { ToolSdkSchema } from './ts-types.ts'
 
 /**
@@ -571,6 +572,11 @@ function renderType(schema: unknown, className: string, state: RenderState): str
           // value is a validated schema node.
           const description = describe(fieldSchema)
           if (description !== undefined) lines.push(`${pad(1)}# ${description}`)
+          // An annotation cannot express a bound, so a bounded field states it
+          // where its description goes. The text is keyword names and numbers
+          // only, so it cannot end the comment or leave the source unparseable.
+          const bounds = describeJsonSchemaBounds(fieldSchema)
+          if (bounds !== undefined) lines.push(`${pad(1)}# Bounds: ${bounds}`)
           if (required.has(field)) {
             lines.push(`${pad(1)}${field}: ${fieldType}`)
           } else {

@@ -238,6 +238,34 @@ describe('in-process structured output', () => {
     await run.dispose()
   })
 
+  it('enforces the value bounds of the output schema: an answer outside one is refused and retried in-turn', async () => {
+    const outputSchema: ObjectJsonSchema = {
+      type: 'object',
+      properties: { answer: { type: 'integer', minimum: 1, maximum: 10 }, note: { type: 'string', maxLength: 8 } },
+      required: ['answer'],
+    }
+    const { ctx, parent } = await setup([
+      toolCallResponse('c1', STRUCTURED_OUTPUT_TOOL, { answer: 11, note: 'n'.repeat(40) }),
+      toolCallResponse('c2', STRUCTURED_OUTPUT_TOOL, { answer: 10, note: 'on bound' }),
+    ])
+    const run = await ctx.subagents.start('spawn', structuredRequest(parent, { outputSchema }))
+    const result = await run.result
+    expect(result.stopReason).toBe('completed')
+    // The answer on both bounds is the one captured.
+    expect(result.structured).toEqual({ answer: 10, note: 'on bound' })
+    const child = ctx.agents.get(run.id)!
+    const results = child.session.events.filter(e => e.type === 'tool/result')
+    expect(results.length).toBe(2)
+    expect(results[0]!.data.message.content[0].isError).toBe(true)
+    // The child reads which limit it missed and by how much, never its own text back.
+    const refusal = JSON.stringify(results[0]!.data.message.content)
+    expect(refusal).toContain('invalid arguments:')
+    expect(refusal).toContain('must be at most 10')
+    expect(refusal).toContain('must have at most 8 characters (got 40)')
+    expect(refusal).not.toContain('nnnn')
+    await run.dispose()
+  })
+
   it('a clean finish without a capture is an immediate error to the parent — deliberately NO re-prompt', async () => {
     const { ctx, parent, adapter } = await setup([
       textResponse('here is my answer in prose'),

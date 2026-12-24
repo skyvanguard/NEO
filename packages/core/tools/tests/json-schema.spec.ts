@@ -9,6 +9,10 @@ import {
   type ObjectJsonSchema,
 } from '../src/index.ts'
 
+/** The vocabulary the unsupported-keyword diagnostic lists, spelled out so a change to it is deliberate. */
+const SUBSET = 'type/oneOf/properties/required/additionalProperties/items/enum/const'
+  + '/minimum/exclusiveMinimum/maximum/exclusiveMaximum/minLength/maxLength/minItems/maxItems + annotations + $schema'
+
 function asserted(schema: unknown): JsonSchemaNode {
   assertSupportedJsonSchema(schema)
   return schema
@@ -116,7 +120,7 @@ describe('the enforced raw JSON Schema subset', () => {
   })
 
   it('rejects unknown and misplaced keywords without accepted-then-ignored behavior', () => {
-    for (const keyword of ['anyOf', 'allOf', 'not', 'pattern', 'minimum', 'maxLength', '$ref']) {
+    for (const keyword of ['anyOf', 'allOf', 'not', 'pattern', 'format', 'multipleOf', '$ref']) {
       expect(violationsOf({ type: 'object', [keyword]: [] })[0]).toContain(`schema.${keyword} is not a supported keyword`)
     }
     expect(violationsOf({ type: 'object', items: {} }))
@@ -341,10 +345,10 @@ describe('the enforced raw JSON Schema subset', () => {
     const dialect = 'http://json-schema.org/draft-07/schema#'
     for (const keyword of [
       '$id', '$comment', '$ref', '$defs', 'definitions', 'deprecated', 'readOnly', 'writeOnly',
-      'format', 'pattern', 'minLength', 'maxLength', 'minimum', 'maximum', 'exclusiveMinimum', 'minItems', 'maxItems', 'anyOf',
+      'format', 'pattern', 'multipleOf', 'uniqueItems', 'minProperties', 'maxProperties', 'anyOf', 'allOf', 'not',
     ]) {
       expect(violationsOf({ $schema: dialect, type: 'object', [keyword]: true }), keyword)
-        .toEqual([`schema.${keyword} is not a supported keyword (subset: type/oneOf/properties/required/additionalProperties/items/enum/const + annotations + $schema)`])
+        .toEqual([`schema.${keyword} is not a supported keyword (subset: ${SUBSET})`])
     }
   })
 })

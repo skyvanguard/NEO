@@ -3,19 +3,34 @@
  * types, subagents, and workflows. The subset accepts any JSON root, an
  * annotation-only schema for unconstrained JSON, one scalar `type`, object
  * `properties`/`required`/boolean `additionalProperties`, array `items`,
- * type-correct scalar `enum`/`const`, and exact-one `oneOf`.
+ * type-correct scalar `enum`/`const`, exact-one `oneOf`, and value bounds:
+ * `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum` on a number,
+ * `minLength`/`maxLength` on a string, `minItems`/`maxItems` on an array.
  *
  * Unsupported or misplaced keywords reject rather than being accepted without
  * enforcement. A string `$schema` is accepted on any node and never
  * interpreted: it names the dialect the schema was written in and constrains
  * no value, and every supported keyword means the same in JSON Schema draft-06
- * through 2020-12. Consumers that require an object root apply
+ * through 2020-12. The exclusive bounds are therefore numbers; the draft-04
+ * boolean form rejects. Consumers that require an object root apply
  * {@link assertObjectJsonSchema} before accepting input.
  * @module dsh-tools/json-schema
  */
 
 import { assertNever, HarnessError } from '@neo/llm'
 import { isJsonValue, type JsonValue } from '@neo/session'
+import {
+  BOUND_KEYWORDS,
+  countBoundSchemaViolations,
+  isJsonNumber,
+  ITEM_BOUNDS,
+  itemBoundViolations,
+  LENGTH_BOUNDS,
+  lengthBoundViolations,
+  numericBoundSchemaViolations,
+  numericBoundViolations,
+} from './json-schema-bounds.ts'
+import type { BoundKeyword } from './json-schema-bounds.ts'
 
 /** Scalar JSON values supported by `enum` and `const`. */
 export type JsonSchemaScalar = string | number | boolean | null
@@ -50,6 +65,22 @@ export interface JsonSchemaNode {
   enum?: JsonSchemaScalar[]
   /** The single allowed value for a scalar node. */
   const?: JsonSchemaScalar
+  /** Inclusive lower bound (`type: 'number'` or `'integer'` only). */
+  minimum?: number
+  /** Exclusive lower bound, as a number (`type: 'number'` or `'integer'` only). */
+  exclusiveMinimum?: number
+  /** Inclusive upper bound (`type: 'number'` or `'integer'` only). */
+  maximum?: number
+  /** Exclusive upper bound, as a number (`type: 'number'` or `'integer'` only). */
+  exclusiveMaximum?: number
+  /** Fewest Unicode code points (`type: 'string'` only). */
+  minLength?: number
+  /** Most Unicode code points (`type: 'string'` only). */
+  maxLength?: number
+  /** Fewest items (`type: 'array'` only). */
+  minItems?: number
+  /** Most items (`type: 'array'` only). */
+  maxItems?: number
   /** Annotation, ignored for validation. */
   description?: string
   /** Annotation, ignored for validation. */
@@ -78,7 +109,7 @@ export class JsonSchemaError extends HarnessError {
   }
 }
 
-const CONSTRAINT_KEYWORDS = new Set([
+const CONSTRAINT_KEYWORDS = new Set<string>([
   'type',
   'oneOf',
   'properties',
@@ -87,11 +118,41 @@ const CONSTRAINT_KEYWORDS = new Set([
   'items',
   'enum',
   'const',
+  ...BOUND_KEYWORDS,
 ])
 const ANNOTATION_KEYWORDS = new Set(['description', 'title', 'default', 'examples'])
 /** Dialect declaration: accepted as a string on any node, never interpreted. */
 const DIALECT_KEYWORD = '$schema'
+/** The supported vocabulary, as the unsupported-keyword diagnostic lists it. */
+const SUBSET_SUMMARY = `type/oneOf/properties/required/additionalProperties/items/enum/const/${BOUND_KEYWORDS.join('/')} + annotations + $schema`
 const SCHEMA_TYPES: readonly JsonSchemaType[] = ['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']
+const SCALAR_TYPES: readonly JsonSchemaType[] = ['string', 'number', 'integer', 'boolean', 'null']
+const NUMBER_TYPES: readonly JsonSchemaType[] = ['number', 'integer']
+/** A keyword that constrains values of some node types only. */
+type TypeSpecificKeyword = 'properties' | 'required' | 'additionalProperties' | 'items' | 'enum' | 'const' | BoundKeyword
+/**
+ * The node types each type-specific keyword may sit on; any other placement
+ * rejects. The table is keyed by keyword, so a bound keyword without a row
+ * does not compile and none can be accepted on every type by omission. A row
+ * decides placement only: what enforces a bound is its entry in the tables of
+ * `json-schema-bounds.ts`, from which the keyword list is built.
+ */
+const KEYWORD_TYPES: Readonly<Record<TypeSpecificKeyword, readonly JsonSchemaType[]>> = {
+  properties: ['object'],
+  required: ['object'],
+  additionalProperties: ['object'],
+  items: ['array'],
+  enum: SCALAR_TYPES,
+  const: SCALAR_TYPES,
+  minimum: NUMBER_TYPES,
+  exclusiveMinimum: NUMBER_TYPES,
+  maximum: NUMBER_TYPES,
+  exclusiveMaximum: NUMBER_TYPES,
+  minLength: ['string'],
+  maxLength: ['string'],
+  minItems: ['array'],
+  maxItems: ['array'],
+}
 
 /* jscpd:ignore-start -- this realm boundary mirrors the session-owned lossless-JSON intrinsic test */
 /** Whether a realm-owned intrinsic prototype is backed by its native constructor. */
@@ -178,11 +239,6 @@ export function isPlainJsonArray(value: unknown): value is unknown[] {
   }
 }
 
-/** Lossless finite JSON number, excluding negative zero. */
-function isJsonNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && !Object.is(value, -0)
-}
-
 /** Whether a scalar is valid for one declared schema type. */
 function scalarMatches(type: JsonSchemaScalarType, value: unknown): value is JsonSchemaScalar {
   switch (type) {
@@ -204,7 +260,7 @@ type SchemaWalkTask =
   | { kind: 'object-tail'; node: Record<string, unknown>; path: string; properties: unknown }
 
 /** Keywords that are invalid beside `oneOf`. */
-const ONE_OF_SIBLING_KEYWORDS = ['properties', 'required', 'additionalProperties', 'items', 'enum', 'const'] as const
+const ONE_OF_SIBLING_KEYWORDS = ['properties', 'required', 'additionalProperties', 'items', 'enum', 'const', ...BOUND_KEYWORDS] as const
 
 /** Validate object-only fields after its property schemas have been visited. */
 function checkObjectSchemaTail(
@@ -275,7 +331,7 @@ function checkSchemaNode(root: unknown, rootPath: string, violations: string[], 
         }
         continue
       }
-      violations.push(`${path}.${key} is not a supported keyword (subset: type/oneOf/properties/required/additionalProperties/items/enum/const + annotations + $schema)`)
+      violations.push(`${path}.${key} is not a supported keyword (subset: ${SUBSET_SUMMARY})`)
     }
     if (Object.hasOwn(node, 'description') && typeof node.description !== 'string') {
       violations.push(`${path}.description must be a string`)
@@ -318,15 +374,7 @@ function checkSchemaNode(root: unknown, rootPath: string, violations: string[], 
       continue
     }
     const schemaType = type as JsonSchemaType
-    const allowedFor: Record<string, JsonSchemaType[]> = {
-      properties: ['object'],
-      required: ['object'],
-      additionalProperties: ['object'],
-      items: ['array'],
-      enum: ['string', 'number', 'integer', 'boolean', 'null'],
-      const: ['string', 'number', 'integer', 'boolean', 'null'],
-    }
-    for (const [key, types] of Object.entries(allowedFor)) {
+    for (const [key, types] of Object.entries(KEYWORD_TYPES)) {
       if (Object.hasOwn(node, key) && !types.includes(schemaType)) {
         violations.push(`${path}.${key} is not supported on type "${schemaType}"`)
       }
@@ -352,6 +400,7 @@ function checkSchemaNode(root: unknown, rootPath: string, violations: string[], 
         break
       }
       case 'array': {
+        violations.push(...countBoundSchemaViolations(node, path, ITEM_BOUNDS))
         if (Object.hasOwn(node, 'items')) tasks.push({ kind: 'enter', node: node.items, path: `${path}.items` })
         break
       }
@@ -378,6 +427,8 @@ function checkSchemaNode(root: unknown, rootPath: string, violations: string[], 
             violations.push(`${path}.const must be one of ${path}.enum when both are declared`)
           }
         }
+        if (schemaType === 'string') violations.push(...countBoundSchemaViolations(node, path, LENGTH_BOUNDS))
+        else if (schemaType === 'number' || schemaType === 'integer') violations.push(...numericBoundSchemaViolations(node, path))
         break
       }
       /* v8 ignore next -- schemaType was narrowed from the closed SCHEMA_TYPES table above. */
@@ -491,6 +542,8 @@ function checkScalarValue(node: JsonSchemaNode, value: unknown, path: string): s
   if (Object.hasOwn(node, 'const') && value !== node.const) {
     return [`"${diagnosticPath(path)}" must be ${JSON.stringify(node.const)}`]
   }
+  if (typeof value === 'number') return numericBoundViolations(node, value, diagnosticPath(path))
+  if (typeof value === 'string') return lengthBoundViolations(node, value, diagnosticPath(path))
   return []
 }
 
@@ -608,7 +661,7 @@ function checkValue(schema: JsonSchemaNode, value: unknown, path: string): strin
           frame.kind = 'array'
           frame.children = children
           frame.childIndex = 0
-          frame.violations = []
+          frame.violations = itemBoundViolations(frame.node, frame.value.length, diagnosticPath(frame.path))
           frame.phase = 'children'
           break
         }

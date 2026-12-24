@@ -101,6 +101,27 @@ describe('the unified author schema DSL', () => {
     })).toThrow(JsonSchemaError)
   })
 
+  it('keeps value bounds out of the author DSL rather than compiling them away', () => {
+    // The raw subset enforces bounds; the DSL does not declare them, so a
+    // bound written in a DSL node is refused by name instead of being dropped.
+    const cases: [Record<string, unknown>, string][] = [
+      [{ type: 'number', minimum: 0 }, 'minimum'],
+      [{ type: 'integer', maximum: 10 }, 'maximum'],
+      [{ type: 'number', exclusiveMinimum: 0 }, 'exclusiveMinimum'],
+      [{ type: 'integer', exclusiveMaximum: 10 }, 'exclusiveMaximum'],
+      [{ type: 'string', minLength: 1 }, 'minLength'],
+      [{ type: 'string', maxLength: 8 }, 'maxLength'],
+      [{ type: 'array', items: { type: 'string' }, minItems: 1 }, 'minItems'],
+      [{ type: 'array', items: { type: 'string' }, maxItems: 3 }, 'maxItems'],
+    ]
+    for (const [schema, keyword] of cases) {
+      expect(() => valueSchemaSpecToJsonSchema(schema as unknown as ValueSchemaSpec), keyword)
+        .toThrow(`schema.${keyword} is not supported by the value schema DSL`)
+      expect(() => parameterSchemaSpecToJsonSchema({ field: schema } as unknown as ParameterSchemaSpec), keyword)
+        .toThrow(`parameters.field.${keyword} is not supported by the value schema DSL`)
+    }
+  })
+
   it('rejects cyclic author schemas', () => {
     const schema: Record<string, unknown> = { type: 'array' }
     schema.items = schema
