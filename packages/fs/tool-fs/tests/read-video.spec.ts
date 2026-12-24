@@ -447,7 +447,7 @@ describe('gates before the file is touched', () => {
   it('defensively refuses execution without an attachment service', async () => {
     await clip()
     const { ctx, subprocess } = await setup({ attachments: false })
-    applyReadVideoTool(ctx)
+    applyReadVideoTool(ctx, { canTranscribe: false })
     const result = await readVideo(ctx, { file_path: 'clip.mp4' })
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('cannot read "clip.mp4" as a video: no attachment service is mounted')

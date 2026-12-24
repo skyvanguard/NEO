@@ -1,10 +1,11 @@
 /**
- * Model-facing read, read_image, read_video, write, and edit tools over `ctx.fs`. This package owns schemas, validation,
+ * Model-facing read, read_image, read_video, read_audio, write, and edit tools over `ctx.fs`. This package owns schemas, validation,
  * read windows, formatting, and observation events, never a concrete provider. An optional
  * event policy supplies mutation guards; without one the tools use unconditional provider calls.
  * @module @neo/tool-fs
  */
 
+import { isAbsolute, parse, resolve } from 'node:path'
 import type { Context } from '@neo/cordis'
 import z from '@neo/schemastery'
 import type {} from '@neo/user-approval'
@@ -14,6 +15,8 @@ import { applyEditTool } from './edit.ts'
 import { applyListDirTool } from './list-dir.ts'
 import { applyReadImageTool } from './read-image.ts'
 import { applyReadVideoTool } from './read-video.ts'
+import { applyReadAudioTool, AUDIO_DEFAULT_MAX_SECONDS, AUDIO_DEFAULT_THREADS, AUDIO_MAX_SECONDS } from './read-audio.ts'
+import type { ReadAudioOptions } from './read-audio.ts'
 import { applyAttachFileTool } from './attach-file.ts'
 import { READ_MAX_BYTES, READ_MAX_LINE_LENGTH } from './read-render.ts'
 import { FsSandboxController } from './sandbox.ts'
@@ -34,6 +37,19 @@ export interface Config {
   readMaxBytes?: number
   /** Files at or above this size stream instead of loading whole into memory. */
   readStreamMinSize?: number
+  /**
+   * Directory of the speech recognizer model on the host: `tokens.txt` and the `encoder`, `decoder` and `joiner`
+   * `.int8.onnx` files of a NeMo transducer. `read_audio` is registered only when this and `speechVadModel` are set.
+   */
+  speechModel?: string
+  /** Path of the voice-activity model on the host. */
+  speechVadModel?: string
+  /** The recognizer, `sherpa-onnx-vad-with-offline-asr`: a name on the host's `PATH` or an absolute path. */
+  speechProgram?: string
+  /** Threads the recognizer may use. */
+  speechThreads?: number
+  /** Most seconds of sound one `read_audio` call transcribes. */
+  speechMaxSeconds?: number
 }
 
 export const Config: z<Config> = z.object({
@@ -41,10 +57,15 @@ export const Config: z<Config> = z.object({
   readMaxLineLength: z.number().default(READ_MAX_LINE_LENGTH),
   readMaxBytes: z.number().default(READ_MAX_BYTES),
   readStreamMinSize: z.number().default(STREAM_MIN_SIZE),
+  speechModel: z.string(),
+  speechVadModel: z.string(),
+  speechProgram: z.string().default('sherpa-onnx-vad-with-offline-asr'),
+  speechThreads: z.number().default(AUDIO_DEFAULT_THREADS),
+  speechMaxSeconds: z.number().default(AUDIO_DEFAULT_MAX_SECONDS),
 })
 
-/** The shape after schemastery applied the defaults. */
-type ResolvedConfig = Required<Config>
+/** The shape after schemastery applied the defaults; the two model paths have none. */
+type ResolvedConfig = Required<Omit<Config, 'speechModel' | 'speechVadModel'>> & Pick<Config, 'speechModel' | 'speechVadModel'>
 
 /** Every read cap counts lines/chars/bytes — a positive integer, or windowing arithmetic misbehaves silently. */
 function assertPositiveInteger(name: string, value: number): void {
@@ -54,8 +75,41 @@ function assertPositiveInteger(name: string, value: number): void {
 }
 
 /**
- * Register the full `read`/`write`/`edit` filesystem tool suite, plus `read_image` while `attachments` is mounted
- * and `read_video` while `attachments` and `subprocess` both are.
+ * What `read_audio` is given, for a deployment that configured speech recognition.
+ * @param config - the resolved plugin config.
+ * @returns the recognizer and the bound of one call; undefined when the deployment names no model.
+ */
+function speechOptions(config: ResolvedConfig): ReadAudioOptions | undefined {
+  const { speechModel, speechVadModel, speechProgram } = config
+  if (speechModel === undefined && speechVadModel === undefined) return undefined
+  // A recognizer without its voice detector, or the reverse, transcribes nothing: say so when the plugin loads.
+  if (speechModel === undefined || speechVadModel === undefined) {
+    throw new Error('tool-fs: speechModel and speechVadModel must be set together')
+  }
+  for (const [field, value] of Object.entries({ speechModel, speechVadModel, speechProgram })) {
+    if (value.trim().length === 0) throw new Error(`tool-fs: ${field} must be a non-empty string`)
+  }
+  // The recognizer runs in the session's workspace: a relative path would name a model the workspace supplies.
+  // On Windows that includes a path without its drive, which is read against the drive of the workspace.
+  for (const [field, value] of Object.entries({ speechModel, speechVadModel })) {
+    const { root } = parse(value)
+    if (!isAbsolute(value) || resolve(root) !== root) throw new Error(`tool-fs: ${field} must be an absolute path`)
+  }
+  assertPositiveInteger('speechThreads', config.speechThreads)
+  assertPositiveInteger('speechMaxSeconds', config.speechMaxSeconds)
+  if (config.speechMaxSeconds > AUDIO_MAX_SECONDS) {
+    throw new Error(`tool-fs: speechMaxSeconds must be at most ${AUDIO_MAX_SECONDS}`)
+  }
+  return {
+    transcriber: { program: speechProgram, model: speechModel, vadModel: speechVadModel, threads: config.speechThreads },
+    maxSeconds: config.speechMaxSeconds,
+  }
+}
+
+/**
+ * Register the full `read`/`write`/`edit` filesystem tool suite, plus `read_image` while `attachments` is mounted,
+ * `read_video` while `attachments` and `subprocess` both are, and `read_audio` while `subprocess` is and the
+ * deployment configured speech recognition.
  */
 export function apply(ctx: Context, config: Config): void {
   // schemastery (Config) has already filled every defaulted field.
@@ -64,6 +118,7 @@ export function apply(ctx: Context, config: Config): void {
   assertPositiveInteger('readMaxLineLength', resolved.readMaxLineLength)
   assertPositiveInteger('readMaxBytes', resolved.readMaxBytes)
   assertPositiveInteger('readStreamMinSize', resolved.readStreamMinSize)
+  const speech = speechOptions(resolved)
   applyReadTool(ctx, {
     limit: resolved.readLimit,
     maxLineLength: resolved.readMaxLineLength,
@@ -79,7 +134,16 @@ export function apply(ctx: Context, config: Config): void {
   })
   // read_video needs both a durable home for its frames and a way to run
   // ffmpeg; whether ffmpeg is installed is only known when a call runs it.
-  ctx.inject(['attachments', 'subprocess'], applyReadVideoTool)
+  ctx.inject(['attachments', 'subprocess'], (videoCtx) => {
+    applyReadVideoTool(videoCtx, { canTranscribe: speech !== undefined })
+  })
+  // read_audio returns text, so it needs no attachment store: a way to run ffmpeg and the recognizer, and a
+  // deployment that says where the recognizer's models are.
+  if (speech !== undefined) {
+    ctx.inject(['subprocess'], (audioCtx) => {
+      applyReadAudioTool(audioCtx, speech)
+    })
+  }
   // One escalation API shared by both mutating tools: advertisement gating,
   // per-call policy resolution, and denial-marker mapping, all keyed off whether
   // the mounted ctx.fs confines (ctx.fs.sandboxMode).

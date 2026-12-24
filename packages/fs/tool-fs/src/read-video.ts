@@ -6,8 +6,9 @@
  * is recorded.
  *
  * This module owns the tool: its arguments, the gates that run before any
- * process, and the envelope. `video-programs.ts` runs ffprobe and ffmpeg and
- * bounds them; `video-frames.ts` decides which frame answers for an instant.
+ * process, and the envelope. `video-programs.ts` asks ffprobe and ffmpeg for
+ * what a read needs, `media-programs.ts` runs and bounds them, and
+ * `video-frames.ts` decides which frame answers for an instant.
  *
  * Timestamps travel as one numbered list ahead of the images instead of a label
  * before each image: chat-completions routes deliver a tool result's text first
@@ -28,8 +29,9 @@ import type { ImageReadValue } from './read-image.ts'
 import { resolveRegularReadTarget } from './read-target.ts'
 import { formatSeconds, frameTimes } from './video-frames.ts'
 import type { FrameSample, FrameSpan, ReadCaution, VideoFacts } from './video-frames.ts'
-import { grabFrame, openMediaJob, probeVideo, sampleFrames, takeMediaTurn, videoLength } from './video-programs.ts'
-import type { MediaJob } from './video-programs.ts'
+import { openMediaJob, takeMediaTurn } from './media-programs.ts'
+import type { MediaJob } from './media-programs.ts'
+import { grabFrame, probeVideo, sampleFrames, videoLength } from './video-programs.ts'
 
 /**
  * Extensions `read_video` accepts, each with the one container parser ffmpeg is
@@ -79,6 +81,12 @@ export interface VideoReadValue {
   caution?: ReadCaution
 }
 
+/** What the deployment fixes for the tool. */
+export interface ReadVideoOptions {
+  /** True when `read_audio` is registered beside this tool, so that a video's sound has somewhere to go. */
+  canTranscribe: boolean
+}
+
 /** Validated `read_video` arguments after defaulting. */
 interface VideoRequest {
   demuxer: string
@@ -103,11 +111,14 @@ export function videoDemuxerForPath(filePath: string): string | undefined {
  * @param video - the probed facts to summarize.
  * @param frames - when each frame that follows was on screen, in ascending order; at least one.
  * @param caution - what is known about a file that was not read cleanly, if it was not.
+ * @param canTranscribe - true when `read_audio` can be called for the sound.
  * @returns the model-facing envelope; the frames follow as image blocks in the listed order.
  */
-export function formatVideoReadOutput(displayPath: string, video: VideoFacts, frames: readonly FrameSpan[], caution?: ReadCaution): string {
+export function formatVideoReadOutput(
+  displayPath: string, video: VideoFacts, frames: readonly FrameSpan[], caution?: ReadCaution, canTranscribe = false,
+): string {
   const rate = video.frameRate === undefined ? '' : `, ${video.frameRate} fps`
-  const audio = video.hasAudio ? 'with an audio track (not included)' : 'no audio track'
+  const audio = video.hasAudio ? `with an audio track (not included${canTranscribe ? '; read_audio transcribes it' : ''})` : 'no audio track'
   const warning = caution === undefined
     ? ''
     : `\nWarning: the file was not read cleanly (${caution.complaint}); it may be incomplete. Its last readable frame is at ${formatSeconds(caution.lastFrameSeconds)}, `
@@ -129,11 +140,12 @@ ${listed.join('\n')}
 /**
  * Project one canonical video read into its model-facing envelope and frames.
  * @param value - the canonical video-read outcome.
+ * @param canTranscribe - true when `read_audio` can be called for the sound.
  * @returns the content blocks used by native and nested dispatches.
  */
-function videoReadContent(value: VideoReadValue): ContentBlock[] {
+function videoReadContent(value: VideoReadValue, canTranscribe: boolean): ContentBlock[] {
   return [
-    { type: 'text', text: formatVideoReadOutput(value.path, value.video, value.frames, value.caution) },
+    { type: 'text', text: formatVideoReadOutput(value.path, value.video, value.frames, value.caution, canTranscribe) },
     ...value.frames.map((frame): ContentBlock => ({ type: 'image', attachment: imageRefFromValue(frame.image) })),
   ]
 }
@@ -249,11 +261,13 @@ async function readFrames(job: MediaJob, request: VideoRequest, attachments: Att
  * frames can be durably stored and a program can be run.
  * @param ctx - the registration scope; execution uses its `fs`, `subprocess` and
  *   `attachments` services plus the optional `llm` service.
+ * @param options - what the deployment fixed.
  */
-export function applyReadVideoTool(ctx: Context): void {
+export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): void {
+  const { canTranscribe } = options
   ctx.tools.register(defineTool({
     name: 'read_video',
-    description: 'Watch an MP4/M4V/MOV/MKV/WebM/AVI file: returns frames sampled evenly across it, or across a time range, as images, with a numbered list of their timestamps, plus its duration and size. Audio is not included. Start with the whole video, then narrow the range to look closer. Requires the current model to accept image input and ffmpeg on the host.',
+    description: `Watch an MP4/M4V/MOV/MKV/WebM/AVI file: returns frames sampled evenly across it, or across a time range, as images, with a numbered list of their timestamps, plus its duration and size. Audio is not included${canTranscribe ? '; read_audio transcribes it' : ''}. Start with the whole video, then narrow the range to look closer. Requires the current model to accept image input and ffmpeg on the host.`,
     parameters: {
       file_path: { type: 'string', required: true, description: 'Path to the video file, resolved by the filesystem backend.' },
       start: { type: 'number', description: 'Start of the range to sample, in seconds. Defaults to 0.' },
@@ -318,7 +332,7 @@ export function applyReadVideoTool(ctx: Context): void {
           },
         },
       },
-      render: (_args, value) => videoReadContent(value),
+      render: (_args, value) => videoReadContent(value, canTranscribe),
     },
     timeoutMs: VIDEO_TIMEOUT_MS,
     // Not declared concurrency-safe: sibling calls would only wait for each other inside `takeMediaTurn`.
@@ -337,17 +351,18 @@ export function applyReadVideoTool(ctx: Context): void {
 
       const { target } = await resolveRegularReadTarget(ctx, exec, args.file_path)
       const job = await openMediaJob(ctx, exec, {
+        medium: 'video',
         demuxer: request.demuxer,
         processPath: ctx.fs.processPath(target),
         displayPath: target.displayPath,
         maxPixels: Math.min(maxImagePixels, VIDEO_MAX_PIXELS),
       })
       // One read at a time in the whole process, whoever asked: what a decoder takes is up to the file.
-      const read = await takeMediaTurn(exec.signal, () => readFrames(job, request, attachments))
+      const read = await takeMediaTurn('video', exec.signal, () => readFrames(job, request, attachments))
       const value: VideoReadValue = { path: target.displayPath, ...read }
       if (exec.parent !== undefined) {
         exec.deferContext(createUserMessage({
-          content: videoReadContent(value),
+          content: videoReadContent(value, canTranscribe),
           source: { kind: 'plugin', plugin: 'tool-fs' },
         }))
       }

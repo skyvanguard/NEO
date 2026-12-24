@@ -168,13 +168,21 @@ export function createTimestampReader(startSeconds: number, onFrame: (frameSecon
   }
 }
 
-/** True for a JSON object, the only shape a probe entry is read from. */
-function isRecord(value: unknown): value is Record<string, unknown> {
+/**
+ * True for a JSON object, the only shape a probe entry is read from.
+ * @param value - a value parsed from a probe's JSON.
+ * @returns whether it is an object with fields to read.
+ */
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
-/** A positive finite number parsed from a probe field, or undefined. */
-function positiveNumber(value: unknown): number | undefined {
+/**
+ * A positive finite number parsed from a probe field.
+ * @param value - the field, a number or its text.
+ * @returns the number, or undefined when the field holds none above zero.
+ */
+export function positiveNumber(value: unknown): number | undefined {
   const parsed = typeof value === 'string' ? Number.parseFloat(value) : value
   return typeof parsed === 'number' && Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
