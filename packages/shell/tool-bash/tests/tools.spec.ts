@@ -328,7 +328,7 @@ describe('bash tool', () => {
   it.each([
     [{}, /missing required property "command"/],
     [{ command: 42, description: 'd' }, /"command" must be a string/],
-    [{ command: 'x' }, /missing required property "description"/],
+    [{ command: 'x', description: null }, /"description" must be a string/],
     [{ command: 'x', description: 7 }, /"description" must be a string/],
     [{ command: 'x', description: 'd', timeoutMs: 'soon' }, /"timeoutMs" must be a number/],
     [{ command: 'x', description: 'd', workdir: 7 }, /"workdir" must be a string/],
@@ -389,6 +389,22 @@ describe('bash tool', () => {
     expect(Object.keys(bashSchema.parameters.properties as Record<string, unknown>))
       .toContain('run_in_background')
     expect(bashSchema.description).toContain('job_output')
+  })
+
+  // `description` only labels the call for a reader. A program that calls the
+  // tool with a command alone has said everything execution needs.
+  it('keeps description required in the schema the model reads and runs a call that omits it', async () => {
+    const ctx = await setup()
+    expect(ctx.tools.schemas()[0]!.parameters).toHaveProperty('required', ['command', 'description'])
+    expect(ctx.tools.get('bash')!.parameters).toHaveProperty('required', ['command', 'description'])
+
+    const args = { command: 'printf ok' }
+    const result = await call(ctx, 'bash', args)
+    expect(result.isError).toBe(false)
+    expect(text(result)).toBe('ok')
+    const bash = ctx.tools.get('bash')!
+    expect(bash.presentCall?.(args)).toStrictEqual({ card: 'terminal', title: 'printf ok' })
+    expect(bash.presentResult?.(args, result)).toEqual({ card: 'terminal', output: 'ok', exitCode: 0 })
   })
 
   it('contributes the exit-code habit as its prompt section (guidance the descriptions cannot carry)', async () => {
@@ -466,6 +482,15 @@ describe('background execution through the job runtime', () => {
     // A later read reports the terminal outcome in the generic status line.
     const final = await callUntilText(ctx, 'job_output', { job_id: 'bash-1' }, '[status: completed, exit code: 0]')
     expect(final.isError).toBe(false)
+  })
+
+  it('starts a background job from a call that omits the description', async () => {
+    const ctx = await setupWithTasks()
+    const started = await call(ctx, 'bash', { command: 'echo bg-ok', run_in_background: true })
+    expect(started.isError).toBe(false)
+    expect(text(started)).toBe('started background job bash-1')
+    const read = await callUntilText(ctx, 'job_output', { job_id: 'bash-1' }, 'bg-ok')
+    expect(text(read)).toContain('bg-ok')
   })
 
   it('a running background job is killable through the REAL job_kill tool', async () => {
@@ -1070,11 +1095,18 @@ describe('tool-owned UI presentation (presentCall / presentResult)', () => {
     })).toBeUndefined()
   })
 
-  it('presentCall validates softly: malformed args (missing required description) return undefined, never throw', async () => {
+  it('presentCall: a background start without a description is a generic card without a content block', async () => {
+    const ctx = await setup()
+    expect(ctx.tools.get('bash')?.presentCall?.({ command: 'sleep 100', run_in_background: true }))
+      .toStrictEqual({ card: 'generic', title: 'sleep 100', kind: 'execute', rawInput: 'sleep 100' })
+  })
+
+  it('presentCall validates softly: malformed args (missing required command) return undefined, never throw', async () => {
     const ctx = await setup()
     // `defineTool` soft-validates replayed logged args before presentation. Invalid shapes return
     // undefined for generic UI rendering rather than throwing; `presentCall` accepts `unknown`.
-    expect(ctx.tools.get('bash')?.presentCall?.({ command: 'ls' })).toBeUndefined()
+    expect(ctx.tools.get('bash')?.presentCall?.({ description: 'List files' })).toBeUndefined()
+    expect(ctx.tools.get('bash')?.presentCall?.({ command: 'ls', description: 7 })).toBeUndefined()
   })
 })
 
