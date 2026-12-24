@@ -1,6 +1,6 @@
 {
   "name": "@neo/headless",
-  "description": "The dsh one-shot bundle: a direct core Agent/Session runner over dsh-base with no Host, HTTP, or browser layer",
+  "description": "The NEO one-shot bundle: a direct core Agent/Session runner over @neo/base with no Host, HTTP, or browser layer",
   "version": "0.1.0-rc.5",
   "publishConfig": {
     "access": "public"
