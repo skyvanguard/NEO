@@ -288,6 +288,65 @@ describe('the enforced raw JSON Schema subset', () => {
     expect(violationsOf({ type: 'object', properties: {}, required: ['toString'] }))
       .toEqual(['schema.required names "toString" which is not in properties'])
   })
+
+  it('accepts a string dialect declaration on any node and validates as the same schema without it', () => {
+    const bare = {
+      type: 'object',
+      properties: {
+        id: { type: 'integer' },
+        tags: { type: 'array', items: { type: 'string' } },
+        owner: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    }
+    const declared = {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      ...bare,
+      properties: {
+        id: { $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'integer' },
+        tags: { type: 'array', items: { $schema: 'urn:example:dialect', type: 'string' } },
+        owner: { $schema: '', oneOf: [{ $schema: 'http://json-schema.org/draft-06/schema#', type: 'string' }, { type: 'null' }] },
+      },
+    }
+    expect(assertedObject(declared).type).toBe('object')
+    // A lone declaration is the unconstrained-JSON form, as in JSON Schema.
+    expect(validateJsonSchemaValue(asserted({ $schema: 'https://json-schema.org/draft/2020-12/schema' }), [1, 'x'])).toEqual([])
+
+    for (const value of [
+      { id: 1, tags: ['a'], owner: null },
+      { id: 1.5, tags: [1], owner: 2 },
+      { tags: [], extra: true },
+      'not an object',
+    ]) {
+      expect(validateJsonSchemaValue(asserted(declared), value), JSON.stringify(value))
+        .toEqual(validateJsonSchemaValue(asserted(bare), value))
+    }
+    expect(validateJsonSchemaValue(asserted(declared), { id: 1.5, tags: [1], owner: 2 })).toEqual([
+      '"value.id" must be an integer',
+      '"value.tags[0]" must be a string',
+      '"value.owner" must match exactly one oneOf branch (matched 0)',
+    ])
+  })
+
+  it('rejects a dialect declaration that is not a string', () => {
+    expect(violationsOf({ $schema: 7 })).toEqual(['schema.$schema must be a string'])
+    expect(violationsOf({ type: 'object', properties: { a: { $schema: null, type: 'string' } } }))
+      .toEqual(['schema.properties.a.$schema must be a string'])
+    expect(violationsOf({ $schema: ['http://json-schema.org/draft-07/schema#'], type: 'object' }, true))
+      .toEqual(['schema.$schema must be a string'])
+  })
+
+  it('still rejects every other keyword beside a dialect declaration, annotating or not', () => {
+    const dialect = 'http://json-schema.org/draft-07/schema#'
+    for (const keyword of [
+      '$id', '$comment', '$ref', '$defs', 'definitions', 'deprecated', 'readOnly', 'writeOnly',
+      'format', 'pattern', 'minLength', 'maxLength', 'minimum', 'maximum', 'exclusiveMinimum', 'minItems', 'maxItems', 'anyOf',
+    ]) {
+      expect(violationsOf({ $schema: dialect, type: 'object', [keyword]: true }), keyword)
+        .toEqual([`schema.${keyword} is not a supported keyword (subset: type/oneOf/properties/required/additionalProperties/items/enum/const + annotations + $schema)`])
+    }
+  })
 })
 
 describe('validateJsonSchemaValue', () => {

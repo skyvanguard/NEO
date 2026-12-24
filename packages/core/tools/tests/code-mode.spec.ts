@@ -185,6 +185,40 @@ describe('mode-aware wire contribution', () => {
     expect(sdk).toContain('deep_output: string | null')
   })
 
+  it('types a raw registration whose schemas declare a dialect and leaves its native schema as registered', async () => {
+    const { ctx, systemPrompt } = await setup({ mode: 'both' })
+    const parameters = {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      properties: { message: { type: 'string', description: 'Message to echo' } },
+      required: ['message'],
+    }
+    const output = { $schema: 'http://json-schema.org/draft-07/schema#', type: 'string' as const }
+    ctx.tools.register({
+      name: 'raw_echo',
+      description: 'Echo through a raw registration.',
+      parameters,
+      output: {
+        schema: output,
+        render: (_args, value) => [{ type: 'text', text: typeof value === 'string' ? value : '' }],
+      },
+      execute() { return Promise.resolve('ok') },
+    })
+
+    const assembly = await systemPrompt.assemble()
+    const sdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text
+
+    expect(sdk).toContain([
+      '  /** Echo through a raw registration. */',
+      '  raw_echo: {',
+      '    /** Message to echo */',
+      '    message: string;',
+      '  } & Record<string, JsonValue>;',
+    ].join('\n'))
+    expect(sdk).toContain('  raw_echo: string;')
+    expect(assembly.tools.find(tool => tool.name === 'raw_echo')?.parameters).toEqual(parameters)
+  })
+
   it.each(['code', 'both'] as const)('treats expert assembly output as authoritative in mode %s', async (mode) => {
     const { ctx, systemPrompt } = await setup({ mode })
     registerEcho(ctx)
