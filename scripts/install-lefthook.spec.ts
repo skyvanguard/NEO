@@ -124,7 +124,7 @@ function installFakeLefthook(root: string): void {
 }
 
 function createFixture(names: { main?: string; linked?: string } = {}): Fixture {
-  const container = mkdtempSync(join(tmpdir(), 'dsh-lefthook-'))
+  const container = mkdtempSync(join(tmpdir(), 'neo-lefthook-'))
   fixtures.push(container)
   const main = join(container, names.main ?? 'main')
   const linked = join(container, names.linked ?? 'linked')
@@ -165,7 +165,27 @@ function commonDirectory(fixture: Fixture): string {
 }
 
 function hooksPath(fixture: Fixture, root: string): string {
-  return join(gitDirectory(fixture, root), 'dsh-hooks')
+  return join(gitDirectory(fixture, root), 'neo-hooks')
+}
+
+const OWNER = 'neo worktree-local lefthook hooks'
+const LEGACY_OWNER = 'deepseek-harness worktree-local lefthook hooks'
+
+/**
+ * Turn a finished install into the pre-rename layout an existing clone still
+ * carries: `dsh-hooks` with its own marker, named by the worktree config.
+ */
+function downgradeToLegacyLayout(fixture: Fixture, root: string): string {
+  const legacy = join(gitDirectory(fixture, root), 'dsh-hooks')
+  renameSync(hooksPath(fixture, root), legacy)
+  rmSync(join(legacy, '.neo-lefthook-owned'))
+  write(
+    join(legacy, '.dsh-lefthook-owned'),
+    `${JSON.stringify({ version: 1, owner: LEGACY_OWNER, hooksPath: legacy })}\n`,
+    0o600,
+  )
+  git(fixture, root, ['config', '--worktree', 'core.hooksPath', legacy])
+  return legacy
 }
 
 function installLockPath(fixture: Fixture): string {
@@ -350,7 +370,7 @@ describe('worktree-local Lefthook installer', { timeout: 15_000 }, () => {
     expect(git(fixture, movedRoot, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(movedHooks)
     const canonicalMoved = git(fixture, movedRoot, ['rev-parse', '--show-toplevel'])
     expect(readFileSync(join(movedHooks, 'pre-commit'), 'utf8')).toContain(`# root=${canonicalMoved}`)
-    expect(readFileSync(join(movedHooks, '.dsh-lefthook-owned'), 'utf8')).toContain(
+    expect(readFileSync(join(movedHooks, '.neo-lefthook-owned'), 'utf8')).toContain(
       JSON.stringify(movedHooks),
     )
   }, MULTI_PROCESS_TEST_TIMEOUT_MS)
@@ -361,7 +381,7 @@ describe('worktree-local Lefthook installer', { timeout: 15_000 }, () => {
     const first = await runInstaller(fixture, oldRoot)
     expect(first.status, first.stderr).toBe(0)
     const oldHooks = hooksPath(fixture, oldRoot)
-    const markerName = '.dsh-lefthook-owned'
+    const markerName = '.neo-lefthook-owned'
     const externalMarker = join(fixture.container, 'external-marker')
     linkSync(join(oldHooks, markerName), externalMarker)
     const externalContent = readFileSync(externalMarker, 'utf8')
@@ -402,7 +422,7 @@ describe('worktree-local Lefthook installer', { timeout: 15_000 }, () => {
     const first = await runInstaller(fixture, oldRoot)
     expect(first.status, first.stderr).toBe(0)
     const oldHooks = hooksPath(fixture, oldRoot)
-    const markerName = '.dsh-lefthook-owned'
+    const markerName = '.neo-lefthook-owned'
     const previousMarker = readFileSync(join(oldHooks, markerName), 'utf8')
     const movedRoot = join(fixture.container, 'moved-main')
     renameSync(oldRoot, movedRoot)
@@ -414,6 +434,78 @@ describe('worktree-local Lefthook installer', { timeout: 15_000 }, () => {
     const movedHooks = hooksPath(fixture, movedRoot)
     expect(git(fixture, movedRoot, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(oldHooks)
     expect(readFileSync(join(movedHooks, markerName), 'utf8')).toBe(previousMarker)
+  })
+
+  it('switches a pre-rename dsh-hooks install to neo-hooks and keeps the old directory', async () => {
+    const fixture = createFixture()
+    const first = await runInstaller(fixture, fixture.main)
+    expect(first.status, first.stderr).toBe(0)
+    const legacy = downgradeToLegacyLayout(fixture, fixture.main)
+    const legacyHook = readFileSync(join(legacy, 'pre-commit'), 'utf8')
+
+    const migrated = await runInstaller(fixture, fixture.main)
+
+    expect(migrated.status, migrated.stderr).toBe(0)
+    const current = hooksPath(fixture, fixture.main)
+    expect(git(fixture, fixture.main, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(current)
+    expect(readFileSync(join(current, 'pre-commit'), 'utf8')).toContain('# config=main-worktree-config')
+    expect(JSON.parse(readFileSync(join(current, '.neo-lefthook-owned'), 'utf8'))).toEqual({
+      version: 1, owner: OWNER, hooksPath: current,
+    })
+    expect(readFileSync(join(legacy, 'pre-commit'), 'utf8')).toBe(legacyHook)
+    const repeated = await runInstaller(fixture, fixture.main)
+    expect(repeated.status, repeated.stderr).toBe(0)
+    expect(git(fixture, fixture.main, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(current)
+  }, MULTI_PROCESS_TEST_TIMEOUT_MS)
+
+  it('switches a pre-rename install whose checkout moved since', async () => {
+    const fixture = createFixture()
+    const oldRoot = fixture.main
+    const first = await runInstaller(fixture, oldRoot)
+    expect(first.status, first.stderr).toBe(0)
+    const staleLegacy = downgradeToLegacyLayout(fixture, oldRoot)
+    const movedRoot = join(fixture.container, 'moved-main')
+    renameSync(oldRoot, movedRoot)
+    expect(git(fixture, movedRoot, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(staleLegacy)
+
+    const moved = await runInstaller(fixture, movedRoot)
+
+    expect(moved.status, moved.stderr).toBe(0)
+    expect(git(fixture, movedRoot, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(hooksPath(fixture, movedRoot))
+  }, MULTI_PROCESS_TEST_TIMEOUT_MS)
+
+  it('replaces a pre-rename hook path Git copies into a newly added worktree', async () => {
+    const fixture = createFixture()
+    const mainInstall = await runInstaller(fixture, fixture.main)
+    expect(mainInstall.status, mainInstall.stderr).toBe(0)
+    const legacy = downgradeToLegacyLayout(fixture, fixture.main)
+    const lateLinked = join(fixture.container, 'late-linked')
+    git(fixture, fixture.main, ['worktree', 'add', '-b', 'late-linked', lateLinked])
+    write(join(lateLinked, 'lefthook.yml'), 'late-linked-worktree-config\n')
+    installFakeLefthook(lateLinked)
+    expect(git(fixture, lateLinked, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(legacy)
+
+    const linkedInstall = await runInstaller(fixture, lateLinked)
+
+    expect(linkedInstall.status, linkedInstall.stderr).toBe(0)
+    const linkedHooks = hooksPath(fixture, lateLinked)
+    expect(git(fixture, lateLinked, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(linkedHooks)
+    expect(readFileSync(join(linkedHooks, 'pre-commit'), 'utf8')).toContain('# config=late-linked-worktree-config')
+    expect(git(fixture, fixture.main, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(legacy)
+  }, MULTI_PROCESS_TEST_TIMEOUT_MS)
+
+  it('restores the pre-rename hook path when the switching install fails', async () => {
+    const fixture = createFixture()
+    const first = await runInstaller(fixture, fixture.main)
+    expect(first.status, first.stderr).toBe(0)
+    const legacy = downgradeToLegacyLayout(fixture, fixture.main)
+
+    const failed = await runInstaller(fixture, fixture.main, { NEO_TEST_LEFTHOOK_FAIL: '1' })
+
+    expect(failed.status).toBe(1)
+    expect(failed.stderr).toContain('exit status 77')
+    expect(git(fixture, fixture.main, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(legacy)
+    expect(existsSync(join(legacy, 'pre-commit'))).toBe(true)
   })
 
   it('refuses dormant repository extensions before upgrading the repository format', async () => {
@@ -559,29 +651,30 @@ describe('worktree-local Lefthook installer', { timeout: 15_000 }, () => {
     expect(git(fixture, fixture.linked, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe('linked-custom-hooks')
   })
 
-  it('does not trust an ownership marker outside a registered worktree hook path', async () => {
-    const fixture = createFixture()
-    const mainInstall = await runInstaller(fixture, fixture.main)
-    expect(mainInstall.status, mainInstall.stderr).toBe(0)
-    const externalHooks = join(fixture.container, 'external-owned-hooks')
-    write(
-      join(externalHooks, '.dsh-lefthook-owned'),
-      `${JSON.stringify({
-        version: 1,
-        owner: 'deepseek-harness worktree-local lefthook hooks',
-        hooksPath: externalHooks,
-      })}\n`,
-      0o600,
-    )
-    git(fixture, fixture.linked, ['config', '--worktree', 'core.hooksPath', externalHooks])
+  for (const [layout, markerName, owner] of [
+    ['current', '.neo-lefthook-owned', OWNER],
+    ['pre-rename', '.dsh-lefthook-owned', LEGACY_OWNER],
+  ] as const) {
+    it(`does not trust a ${layout} ownership marker outside a registered worktree hook path`, async () => {
+      const fixture = createFixture()
+      const mainInstall = await runInstaller(fixture, fixture.main)
+      expect(mainInstall.status, mainInstall.stderr).toBe(0)
+      const externalHooks = join(fixture.container, 'external-owned-hooks')
+      write(
+        join(externalHooks, markerName),
+        `${JSON.stringify({ version: 1, owner, hooksPath: externalHooks })}\n`,
+        0o600,
+      )
+      git(fixture, fixture.linked, ['config', '--worktree', 'core.hooksPath', externalHooks])
 
-    const result = await runInstaller(fixture, fixture.linked)
+      const result = await runInstaller(fixture, fixture.linked)
 
-    expect(result.status).toBe(1)
-    expect(result.stderr).toContain('worktree-scoped core.hooksPath')
-    expect(git(fixture, fixture.linked, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(externalHooks)
-    expect(existsSync(hooksPath(fixture, fixture.linked))).toBe(false)
-  })
+      expect(result.status).toBe(1)
+      expect(result.stderr).toContain('worktree-scoped core.hooksPath')
+      expect(git(fixture, fixture.linked, ['config', '--worktree', '--get', 'core.hooksPath'])).toBe(externalHooks)
+      expect(existsSync(hooksPath(fixture, fixture.linked))).toBe(false)
+    })
+  }
 
   it('refuses to activate a sibling worktree dormant hook path', async () => {
     const fixture = createFixture()
