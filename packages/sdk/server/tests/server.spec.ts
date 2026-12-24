@@ -123,7 +123,7 @@ describe('HarnessSdkJsonRpcServer', () => {
     const storageDir = await mkdtemp(join(tmpdir(), 'neo-jsonrpc-'))
     const llmServer = await mockCompletionServer()
     const ctx = await makeHarness(storageDir)
-    await mountLocalRoute(ctx, llmServer.url, ['dsagent-model'])
+    await mountLocalRoute(ctx, llmServer.url, ['neoagent-model'])
     try {
       const transport = new FakeTransport()
       const server = new HarnessSdkJsonRpcServer(ctx, transport)
@@ -131,7 +131,7 @@ describe('HarnessSdkJsonRpcServer', () => {
       const init = await server.handleRequest('initialize', {
         cwd: storageDir,
         provider: 'local',
-        model: 'dsagent-model',
+        model: 'neoagent-model',
         maxTokens: 321,
       }) as { serverInfo: { name: string } }
       expect(init.serverInfo.name).toBe('neo-sdk-runtime')
@@ -144,7 +144,7 @@ describe('HarnessSdkJsonRpcServer', () => {
 
       await vi.waitFor(() => { expect(llmServer.requests).toHaveLength(1) })
       const body = llmServer.requests[0] as { model: string; messages: { role: string }[]; max_completion_tokens?: number }
-      expect(body.model).toBe('dsagent-model')
+      expect(body.model).toBe('neoagent-model')
       expect(body.max_completion_tokens).toBe(321)
       expect(body.messages[0]?.role).toBe('system')
       expect(body.messages.at(-1)?.role).toBe('user')
@@ -166,7 +166,7 @@ describe('HarnessSdkJsonRpcServer', () => {
       const orphanHandle = await ctx.agents.create({
         sessionId: SessionId('orphan-session'),
         meta: { cwd: storageDir },
-        agentOptions: { provider: 'local', model: 'dsagent-model' },
+        agentOptions: { provider: 'local', model: 'neoagent-model' },
       })
       orphanHandle.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'outside the sdk session map' }], source: { kind: 'user' } }))
       await orphanHandle.agent.whenIdle()

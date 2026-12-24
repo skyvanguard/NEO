@@ -67,6 +67,8 @@ describe('CI workflow', () => {
     // inside hygiene, which needs the built lib it inspects.
     const hygieneIndex = runs.findIndex(run => run.includes('run hygiene'))
     expect(scripts.hygiene).toContain('verify-built-package-invariants')
+    // The CI job has no other step that runs the retired-name guard.
+    expect(scripts.hygiene).toContain('verify-retired-names')
     expect(buildIndex).toBeGreaterThanOrEqual(0)
     expect(hygieneIndex).toBeGreaterThan(buildIndex)
     expect(runs.some(run => run.includes('typecheck'))).toBe(true)

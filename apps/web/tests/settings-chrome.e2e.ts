@@ -26,16 +26,15 @@ const DIALOG_EXPECTED = join(SNAPSHOT_DIR, 'dialog.expected.md')
 const PLUGINS_EXPECTED = join(SNAPSHOT_DIR, 'plugins.expected.md')
 const PLUGIN_ROW_SELECTOR = '[data-plugin-entry$="ui-settings"]'
 const MODE = webSnapshotMode()
-const NO_BROWSER_ENTRIES = [null, null]
+const NO_BROWSER_ENTRIES = [null]
 
 /**
- * The `localStorage` entries a browser-persisted store named `store` holds:
- * the `dsh.` key a build from before the Host-backed preferences wrote, and
- * the `neo.` key a persisted store writes today. A Host-backed preference
- * keeps both empty: its only home is the Host's `settings.yaml`.
+ * The `localStorage` entry a browser-persisted store named `store` holds
+ * under its `neo.` key. A Host-backed preference keeps it empty: its only
+ * home is the Host's `settings.yaml`.
  */
 async function browserEntries(target: Page, store: string): Promise<(string | null)[]> {
-  return await target.evaluate(name => [`dsh.${name}`, `neo.${name}`].map(key => localStorage.getItem(key)), store)
+  return await target.evaluate(name => [localStorage.getItem(`neo.${name}`)], store)
 }
 
 describe('web e2e: settings modal and General preferences', () => {
@@ -255,7 +254,7 @@ describe('web e2e: settings modal and General preferences', () => {
     interface ThemeState {
       attr: boolean
       background: string
-      /** Browser-store entries of the theme, old and current spelling; the Host-backed world writes neither. */
+      /** Browser-store entry of the theme; the Host-backed world writes none. */
       browserEntries: (string | null)[]
       themeColor: string | null
       themeColorCount: number
@@ -267,7 +266,7 @@ describe('web e2e: settings modal and General preferences', () => {
       return {
         attr: document.body.hasAttribute('data-neo-dark-theme'),
         background: computed.backgroundColor,
-        browserEntries: [localStorage.getItem('dsh.theme'), localStorage.getItem('neo.theme')],
+        browserEntries: [localStorage.getItem('neo.theme')],
         themeColor: metas[0]?.content ?? null,
         themeColorCount: metas.length,
         token: computed.getPropertyValue('--neo-alias-bg-base').trim(),

@@ -68,7 +68,7 @@ pnpm run typecheck
 pnpm run lint           # lint:fix applies the autofixable subset
 pnpm run duplication    # cross-file TypeScript clone detection
 pnpm run build          # tsc emits lib/types, tsdown bundles runtime
-pnpm run hygiene        # knip + publint + workspace constraints + NodeNext consumer check
+pnpm run hygiene        # knip + publint + workspace constraints + retired-name guard + NodeNext consumer check
 pnpm run check:windows-wine  # ONLY when diagnosing a known Windows failure; runs win-x64 Node under wine, so it is unavailable on native Windows; CI owns this signal
 pnpm run doc-sync       # all documentation gates; leaf list in scripts/run-gates.ts
 pnpm run check:all      # every gate; the ci-* subsets live in the same file
@@ -99,7 +99,7 @@ Real-model tests and demos reach an OpenAI-compatible endpoint through `LLM_BASE
 ## Conventions
 
 - Every npm package is `@neo/<name>`; vendored packages are rescoped and `private: true`. `@neo/cordis` is a peerDependency (+ dev) of every harness package.
-- ESM everywhere (`"type": "module"`). Use package names across packages and `.ts` in local relative imports. Config subprocesses run built `lib/` under plain Node; source regressions use their declared launcher. The `neo` CLI source launch runs through tsx's ESM-only hook (`node --import tsx/esm`); modules it reaches must stay ESM (no CJS-only exports) — Node's native TypeScript modes are unavailable across the engines range ([source-launch contract](.agents/notes/implemented/architecture/2026-07-29-dsh-source-launch-tsx-esm.md)). Raw/Web `cordis.yml` bare plugins must appear in their resolver manifest's `dependencies`; `verify-cordis-config` enforces it.
+- ESM everywhere (`"type": "module"`). Use package names across packages and `.ts` in local relative imports. Config subprocesses run built `lib/` under plain Node; source regressions use their declared launcher. The `neo` CLI source launch runs through tsx's ESM-only hook (`node --import tsx/esm`); modules it reaches must stay ESM (no CJS-only exports) — Node's native TypeScript modes are unavailable across the engines range ([source-launch contract](.agents/notes/implemented/architecture/2026-07-29-neo-source-launch-tsx-esm.md)). Raw/Web `cordis.yml` bare plugins must appear in their resolver manifest's `dependencies`; `verify-cordis-config` enforces it.
 - **Registrations are effects**: every contribution goes through `ctx.effect()` / `ctx.on()`; a registry's `register()` returns the disposer.
 - **Runtime invariants assert owned relationships.** Check authoritative event streams or mutable data, not service or method presence, plugin metadata or effects, or fixed pure examples. Without a plausible relationship, an explained empty companion is correct ([package invariant rules](packages/AGENTS.md)).
 - **Typed events use declaration merging** and merge-extensible maps. Event JSDoc needs `@mode` and payload `@param`; scoped keys absent from payloads need `@neoScopeScan unsupported`. Public service methods document parameters and non-void returns. A `SessionEventMap` member is required-on-read by default — builds that do not know its type refuse the log unless the event carries the envelope's `ignorable: true`; only structural format changes bump `SESSION_FORMAT_VERSION` ([mechanism](.agents/notes/implemented/architecture/2026-08-10-session-log-version-mechanism.md)).
@@ -128,6 +128,7 @@ Real-model tests and demos reach an OpenAI-compatible endpoint through `LLM_BASE
 - **Labels:** one PR `kind/*`, all material `area/*`, and native Issue Type ([taxonomy](.agents/notes/implemented/process/2026-08-08-unified-github-label-taxonomy.md)).
 - TODO markers: `FIXME`/`TODO`/`XXX` by urgency.
 - Files end with exactly one trailing newline; `git diff --cached --check` (pre-commit) gates it.
+- **Retired names stay retired.** `verify-retired-names` (in `hygiene`) fails when a tracked path or file spells a pre-rename product, scope, command, CSS-prefix, or environment name; [the gate](scripts/verify-retired-names.ts) lists the patterns. Rename the occurrence. Only one that must keep the old spelling — a compatibility read with its test and docs, a third-party identifier, persisted data, provenance — gets an entry in [the allowlist](scripts/retired-names-allowlist.ts) with its exact per-file count and a one-line reason; a count that is too high or too low fails, so update or delete the entry in the change that adds or removes an occurrence.
 
 ## Defensive patterns
 

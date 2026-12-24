@@ -5,7 +5,7 @@
   height: 100%;
   overflow: hidden;
   background: var(--neo-alias-bg-base);
-  /* Collapse/expand animates the tracks on the deepsuite sider curve
+  /* Collapse/expand animates the tracks on the upstream sider curve
      (--neo-ease-in-out / --neo-transition-duration-slow, ui-theme base.css). */
   transition: grid-template-columns var(--neo-transition-duration-slow) var(--neo-ease-in-out);
 }

@@ -505,7 +505,7 @@ for line in sys.stdin:
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"serverInfo": {"name": "fake-neo"}}}), flush=True)
     elif method == "session/prompt":
         params = msg.get("params") or {}
-        print(json.dumps({"jsonrpc": "2.0", "method": "llm/request", "params": {"requestId": "req-1", "sessionId": params["sessionId"], "model": "dsagent", "messages": []}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "llm/request", "params": {"requestId": "req-1", "sessionId": params["sessionId"], "model": "neoagent", "messages": []}}), flush=True)
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"messageId": "message-1"}}), flush=True)
     elif method == "shutdown":
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
@@ -516,7 +516,7 @@ for line in sys.stdin:
     with NeoClient(
         NeoClientConfig(launch_args_override=(sys.executable, str(script)))
     ) as client:
-        init = client.initialize(provider="neo-default-route", cwd="/workspace", model="dsagent")
+        init = client.initialize(provider="neo-default-route", cwd="/workspace", model="neoagent")
         assert init.serverInfo.name == "fake-neo"
 
         client.session_prompt("main", [{"type": "text", "text": "fix it"}])
@@ -654,7 +654,7 @@ for line in sys.stdin:
         raise RuntimeError("bad notification filter")
 
     with NeoClient(NeoClientConfig(launch_args_override=(sys.executable, str(script)))) as client:
-        client.initialize(provider="neo-default-route", cwd="/workspace", model="dsagent")
+        client.initialize(provider="neo-default-route", cwd="/workspace", model="neoagent")
         with (
             client.subscribe_notifications(broken_filter) as broken,
             client.subscribe_notifications(lambda notification: notification.method == "tick") as healthy,
@@ -691,7 +691,7 @@ for line in sys.stdin:
     )
 
     with NeoClient(NeoClientConfig(launch_args_override=(sys.executable, str(script)))) as client:
-        client.initialize(provider="neo-default-route", cwd="/workspace", model="dsagent")
+        client.initialize(provider="neo-default-route", cwd="/workspace", model="neoagent")
         with pytest.raises(ValueError):
             client.session_prompt("main", [{"type": "text", "text": "fix it"}])
 
@@ -708,7 +708,7 @@ for line in sys.stdin:
     method = msg.get("method")
     if method == "initialize":
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"serverInfo": {"name": "fake-neo"}}}), flush=True)
-        print(json.dumps({"jsonrpc": "2.0", "id": "bridge-req-1", "method": "llm.request", "params": {"requestId": "req-1", "sessionId": "main", "model": "dsagent", "messages": []}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": "bridge-req-1", "method": "llm.request", "params": {"requestId": "req-1", "sessionId": "main", "model": "neoagent", "messages": []}}), flush=True)
     elif "id" in msg and "method" not in msg:
         print(json.dumps({"jsonrpc": "2.0", "method": "response/seen", "params": {"result": msg.get("result")}}), flush=True)
     elif method == "shutdown":
@@ -720,7 +720,7 @@ for line in sys.stdin:
     with NeoClient(
         NeoClientConfig(launch_args_override=(sys.executable, str(script)))
     ) as client:
-        client.initialize(provider="neo-default-route", cwd="/workspace", model="dsagent")
+        client.initialize(provider="neo-default-route", cwd="/workspace", model="neoagent")
 
         request = client.next_request()
         assert request.id == "bridge-req-1"
@@ -754,7 +754,7 @@ for line in sys.stdin:
     with NeoClient(
         NeoClientConfig(launch_args_override=(sys.executable, str(script)))
     ) as client:
-        init = client.initialize(provider="neo-default-route", cwd="/workspace", model="dsagent")
+        init = client.initialize(provider="neo-default-route", cwd="/workspace", model="neoagent")
         assert init.serverInfo.name == "fake-neo"
 
 
@@ -778,7 +778,7 @@ time.sleep(60)
     ) as client:
         start = time.monotonic()
         try:
-            client.initialize(provider="neo-default-route", cwd="/workspace", model="dsagent")
+            client.initialize(provider="neo-default-route", cwd="/workspace", model="neoagent")
         except TimeoutError as exc:
             assert time.monotonic() - start < 2
             assert "bridge is still starting" in str(exc)
@@ -815,7 +815,7 @@ for line in sys.stdin:
     client.start()
     proc = client._proc
     assert proc is not None
-    client.initialize(provider="neo-default-route", cwd="/workspace", model="dsagent")
+    client.initialize(provider="neo-default-route", cwd="/workspace", model="neoagent")
     start = time.monotonic()
     client.close()
     assert time.monotonic() - start < 2
@@ -846,7 +846,7 @@ for line in sys.stdin:
     assert proc is not None
 
     with pytest.raises(Exception, match="bad initialize"):
-        client.initialize(provider="neo-default-route", cwd=".", model="dsagent")
+        client.initialize(provider="neo-default-route", cwd=".", model="neoagent")
 
     assert proc.wait(timeout=1) is not None
     assert client._proc is None
@@ -888,7 +888,7 @@ for line in sys.stdin:
 
     client = NeoClient(NeoClientConfig(launch_args_override=(sys.executable, str(script))))
     client.start()
-    client.initialize(provider="neo-default-route", cwd="/workspace", model="dsagent")
+    client.initialize(provider="neo-default-route", cwd="/workspace", model="neoagent")
     client.close()
     client.close()
 
@@ -911,7 +911,7 @@ sys.exit(42)
         )
     ) as client:
         with pytest.raises(Exception, match="fatal bridge exploded"):
-            client.initialize(provider="neo-default-route", cwd="/workspace", model="dsagent")
+            client.initialize(provider="neo-default-route", cwd="/workspace", model="neoagent")
 
 
 def test_client_serializes_concurrent_writes(tmp_path: Path) -> None:
@@ -942,7 +942,7 @@ with open(os.environ["SEEN"], "w") as seen:
             env={"SEEN": str(output)},
         )
     ) as client:
-        client.initialize(provider="neo-default-route", cwd="/workspace", model="dsagent")
+        client.initialize(provider="neo-default-route", cwd="/workspace", model="neoagent")
         threads = [
             threading.Thread(target=client.notify, args=(f"notice-{index}", {"index": index}))
             for index in range(50)

@@ -1435,8 +1435,8 @@ export function runCoordinatorContract(name: string, makeFixture: () => Promise<
       }
     })
 
-    it('opens a log containing the retired DeepSeek search request record', async () => {
-      // The removed DeepSeek search provider wrote this record without an
+    it('opens a log containing the retired search request record', async () => {
+      // The removed search provider wrote this record without an
       // ignorable marker; separate backend lifecycles force a cold read.
       const fix = await makeFixture()
       const id = SessionId('retired-search-request')
