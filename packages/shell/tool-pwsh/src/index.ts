@@ -62,7 +62,8 @@ export const Config: z<Config> = z.object({
 /** Parsed tool args; execute validates value constraints absent from ParameterSchemaSpec. */
 interface PwshToolArgs {
   command: string
-  description: string
+  /** Display label. The model's schema requires it; execution and replay accept its omission. */
+  description?: string
   timeoutMs?: number
   workdir?: string
   run_in_background?: boolean
@@ -88,7 +89,7 @@ function validatePwshArgs(args: PwshToolArgs): void {
   if (args.command.trim().length === 0) {
     throw new Error('invalid command: expected a non-empty string')
   }
-  if (args.description.trim().length === 0) {
+  if (args.description?.trim().length === 0) {
     throw new Error('invalid description: expected a non-empty string')
   }
   if (args.timeoutMs !== undefined && (!Number.isFinite(args.timeoutMs) || args.timeoutMs <= 0)) {
@@ -249,7 +250,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       + 'On Windows a killed process settles as `[exit code: 1]` without a signal marker; treat a bare exit 1 after an interruption as a termination, not a command failure.',
   })
 
-  ctx.tools.register(defineTool({
+  const tool = defineTool({
     name: 'pwsh',
     description: pwshDescription(backgroundEnabled, escalationModes),
     /* jscpd:ignore-start -- deliberate mirror of dsh-tool-bash's parameter surface (pwsh-tool-and-executor Agent Note). */
@@ -257,7 +258,6 @@ export function apply(ctx: Context, config: Config = {}): void {
       command: { type: 'string', required: true, description: 'The PowerShell command to execute.' },
       description: {
         type: 'string',
-        required: true,
         description: 'Clear, concise description of what this command does in active voice, '
           + '5-10 words (shown in the UI). Examples: "ls" → "List files in current directory"; '
           + '"git status" → "Show working tree status"; "Get-Process" → "List running processes".',
@@ -409,20 +409,21 @@ export function apply(ctx: Context, config: Config = {}): void {
     /* jscpd:ignore-start -- the background call card mirrors presentBashCall's by design (Agent Note). */
     presentCall: (args: PwshToolArgs): TerminalCallView | GenericCallView => {
       // Background acknowledgements carry no terminal exit status; the generic
-      // card mirrors the bash tool's background presentation.
+      // card mirrors the bash tool's background presentation. A call without a
+      // description gets the same card without that line.
       if (args.run_in_background === true) {
         return {
           card: 'generic',
           title: args.command,
           kind: 'execute',
           rawInput: args.command,
-          content: [{ type: 'text', text: args.description }],
+          ...args.description !== undefined ? { content: [{ type: 'text' as const, text: args.description }] } : {},
         }
       }
       return {
         card: 'terminal',
         title: args.command,
-        description: args.description,
+        ...args.description !== undefined ? { description: args.description } : {},
         ...args.workdir !== undefined ? { cwd: args.workdir } : {},
       }
     },
@@ -442,5 +443,12 @@ export function apply(ctx: Context, config: Config = {}): void {
       return { card: 'terminal', output: body, ...exit }
     },
     /* jscpd:ignore-end */
-  }))
+  })
+  // The schema the model reads keeps `description` required. Execution and replay
+  // validate against the definition above, where the label is optional: a call
+  // that omits a display-only field still names a complete command. The list
+  // extends the one defineTool compiled, so a parameter that later becomes
+  // required stays required in both.
+  const required = [...tool.parameters.required as string[], 'description']
+  ctx.tools.register({ ...tool, parameters: { ...tool.parameters, required } })
 }

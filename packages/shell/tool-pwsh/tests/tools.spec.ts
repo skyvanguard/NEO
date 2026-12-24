@@ -347,6 +347,30 @@ describe('argument validation', () => {
     expect(text(await call(ctx, 'pwsh', { command: 'Write-Output hi', description: 'd', timeoutMs: -1 })))
       .toContain('invalid timeoutMs: expected a positive number')
   })
+
+  // `description` only labels the call for a reader. A program that calls the
+  // tool with a command alone has said everything execution needs.
+  it('keeps description required in the schema the model reads and runs a call that omits it', async () => {
+    const { ctx, bash } = await setup()
+    expect(ctx.tools.get('pwsh')!.parameters).toHaveProperty('required', ['command', 'description'])
+    bash.handler = () => runResult('hi\n')
+
+    const args = { command: 'Write-Output hi' }
+    const result = await call(ctx, 'pwsh', args)
+    expect(result.isError).toBe(false)
+    expect(text(result)).toBe('hi\n')
+    expect(bash.requests.at(-1)?.command).toBe('Write-Output hi')
+    const pwsh = ctx.tools.get('pwsh')!
+    expect(pwsh.presentCall?.(args)).toStrictEqual({ card: 'terminal', title: 'Write-Output hi' })
+    expect(pwsh.presentResult?.(args, result)).toEqual({ card: 'terminal', output: 'hi\n', exitCode: 0 })
+  })
+
+  it('still rejects a description that is not a string and a call without a command', async () => {
+    const { ctx } = await setup()
+    expect(text(await call(ctx, 'pwsh', { command: 'Write-Output hi', description: null })))
+      .toMatch(/"description" must be a string/)
+    expect(text(await call(ctx, 'pwsh', { description: 'd' }))).toMatch(/missing required property "command"/)
+  })
 })
 
 describe('execution through the bash seam', () => {
@@ -724,6 +748,15 @@ describe('background execution through the job runtime', () => {
     expect(final.isError).toBe(false)
   })
 
+  it('starts a background job from a call that omits the description', async () => {
+    const { ctx } = await setupWithTasks()
+    const started = await call(ctx, 'pwsh', { command: 'Write-Output bg-ok', run_in_background: true })
+    expect(started.isError).toBe(false)
+    expect(text(started)).toBe('started background job pwsh-1')
+    const read = await callUntilText(ctx, 'job_output', { job_id: 'pwsh-1' }, 'bg-ok')
+    expect(text(read)).toContain('bg-ok')
+  })
+
   it('a running background job is killable through the REAL job_kill tool', async () => {
     const { ctx, bash } = await setupWithTasks()
     bash.backgroundHandler = () => killableProcess()
@@ -862,6 +895,12 @@ describe('UI presentation', () => {
       rawInput: 'Start-Sleep -Seconds 60',
       content: [{ type: 'text', text: 'long wait' }],
     })
+  })
+
+  it('a background pending call without a description is the generic card without a content block', async () => {
+    const { ctx } = await setup()
+    expect(ctx.tools.get('pwsh')?.presentCall?.({ command: 'Start-Sleep -Seconds 60', run_in_background: true }))
+      .toStrictEqual({ card: 'generic', title: 'Start-Sleep -Seconds 60', kind: 'execute', rawInput: 'Start-Sleep -Seconds 60' })
   })
 
   it('presentResult: a non-zero exit and a signal kill parse into exitCode / signal', async () => {
