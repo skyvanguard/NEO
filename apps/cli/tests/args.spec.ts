@@ -18,6 +18,18 @@ function exitCode(argv: string[]): number {
   }
 }
 
+/** Capture what an invocation that exits printed on stdout. */
+function printed(argv: string[]): string {
+  vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit') })
+  const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true)
+  try {
+    expect(() => parse(argv)).toThrow('exit')
+    return write.mock.calls.map(([chunk]) => chunk as string).join('')
+  } finally {
+    vi.restoreAllMocks()
+  }
+}
+
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('parseDshArgs', () => {
@@ -102,5 +114,15 @@ describe('parseDshArgs', () => {
     expect(exitCode(['--help'])).toBe(0)
     expect(exitCode(['-h'])).toBe(0)
     expect(exitCode(['--version'])).toBe(0)
+  })
+
+  it('names the installed command wherever its help shows a command line', () => {
+    const help = printed(['--help'])
+    expect(help).toContain('Usage: neo ')
+    // Commander wraps option and argument descriptions to the terminal width.
+    expect(help.replace(/\s+/g, ' ')).toContain('(see: neo --profile <name> --help)')
+    const examples = help.slice(help.indexOf('Examples:')).split('\n').slice(1).filter(line => line.trim() !== '')
+    expect(examples.length).toBeGreaterThan(0)
+    for (const line of examples) expect(line).toMatch(/^ {2}neo /)
   })
 })

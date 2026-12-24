@@ -42,7 +42,7 @@ interface WebOptions {
  */
 function webCommand(): Command {
   return new Command()
-    .name('dsh --profile web')
+    .name('neo --profile web')
     .description('Serve the NEO browser UI.')
     .helpOption('-h, --help', 'show this help')
     .option('--host <host>', 'bind host')
@@ -50,8 +50,8 @@ function webCommand(): Command {
     .option('--trusted-host <authority...>', 'extra authority the /api browser-trust fence accepts (host or host:port; repeatable)')
     .addHelpText('after', `
 Examples:
-  dsh --profile web                          serve on the composed host and port
-  dsh --profile web --port 8080              serve on another port
+  neo --profile web                          serve on the composed host and port
+  neo --profile web --port 8080              serve on another port
 `)
 }
 

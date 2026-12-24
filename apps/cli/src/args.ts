@@ -63,11 +63,11 @@ const collect = (value: string, previous: string[] = []): string[] => [...previo
 /** The launcher's own help text; each app prints its own. */
 const HELP_EXAMPLES = `
 Examples:
-  dsh --profile web                          boot the web profile (same as: neo web)
-  dsh --profile headless "run the tests"     answer one task, print the result, and exit
-  dsh --profile tui --patch ./extra.yml      boot a custom profile with one extra overlay
-  dsh --profile tui --resume <session>       arguments after the launcher flags reach the app
-  dsh --profile web --help                   the web app's own flags and help
+  neo --profile web                          boot the web profile (same as: neo web)
+  neo --profile headless "run the tests"     answer one task, print the result, and exit
+  neo --profile tui --patch ./extra.yml      boot a custom profile with one extra overlay
+  neo --profile tui --resume <session>       arguments after the launcher flags reach the app
+  neo --profile web --help                   the web app's own flags and help
   neo plugin --profile tui add <package>     install a plugin into the tui profile
 `
 
@@ -127,7 +127,7 @@ export function parseDshArgs(argv: readonly string[], version: string): NeoInvoc
     .allowUnknownOption()
     .passThroughOptions()
     .enablePositionalOptions()
-    .argument('[args...]', 'arguments for the booted profile\'s app (see: dsh --profile <name> --help)')
+    .argument('[args...]', 'arguments for the booted profile\'s app (see: neo --profile <name> --help)')
     .option('--profile <name>', 'the profile under $NEO_HOME/profiles to boot')
     .option('--patch <path>', 'extra patch-list overlay applied after the profile layer (repeatable)', collect)
     .option('--dump-config', 'print the composed profile tree and exit')

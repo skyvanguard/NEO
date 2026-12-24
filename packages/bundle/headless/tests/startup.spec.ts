@@ -90,7 +90,7 @@ describe('headless command-line provider', () => {
 
   it.each([{ args: [] }, { args: ['   '] }])('rejects an invocation with no non-whitespace task ($args)', async ({ args }) => {
     const { task, observed } = await bootStartup(args)
-    expect(observed.out).toContain('a task is required')
+    expect(observed.out).toContain('a task is required, for example: neo --profile headless "run the tests"')
     expect(task).toBeUndefined()
     expect(observed.runnerConfig).toBeUndefined()
     expect(observed.exits).toEqual([1])
@@ -98,7 +98,8 @@ describe('headless command-line provider', () => {
 
   it('prints its own help and leaves the runner pending', async () => {
     const { task, observed } = await bootStartup(['--help'])
-    expect(observed.out).toContain('dsh --profile headless')
+    expect(observed.out).toContain('Usage: neo --profile headless')
+    expect(observed.out).toContain('  neo --profile headless "run the tests"')
     expect(task).toBeUndefined()
     expect(observed.runnerConfig).toBeUndefined()
     expect(observed.exits).toEqual([0])
