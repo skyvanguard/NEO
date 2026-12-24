@@ -236,7 +236,7 @@ describe('document validation', () => {
     ['an empty value', 'NEO_CRED_TEST: ""\n', /is empty/],
     ['duplicate keys', 'NEO_CRED_TEST: one\nNEO_CRED_TEST: two\n', /invalid document/],
     ['malformed yaml', 'NEO_CRED_TEST: "unterminated\n', /invalid document/],
-    ['an alias without an anchor', 'NEO_CRED_TEST: *unquoted\n', /holds YAML aliases that cannot be resolved/],
+    ['an alias without an anchor', 'NEO_CRED_TEST: *unquoted\n', /most likely because of a YAML alias that cannot be resolved/],
   ])('fails boot on %s', async (_case, text, message) => {
     const dir = await tempDir()
     const path = join(dir, '.credentials.yaml')
@@ -280,7 +280,7 @@ describe('document validation', () => {
     } catch (error) {
       failure = error
     }
-    expect(String(failure)).toMatch(/holds YAML aliases that cannot be resolved; quote any value that starts with "\*"/)
+    expect(String(failure)).toMatch(/most likely because of a YAML alias that cannot be resolved; quote any value that starts with "\*"/)
     // Message, stack, and cause chain: the parser's error is not kept at all.
     expect(inspect(failure, { depth: 6 })).not.toContain(secret)
   })

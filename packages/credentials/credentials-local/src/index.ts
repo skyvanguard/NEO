@@ -220,10 +220,13 @@ export function parseCredentialsDocument(text: string, filename: string): Map<st
     // The parser accepts an alias whose anchor is missing and fails only when
     // the tree is read. Its message repeats the alias name, and a value that
     // starts with `*`, written unquoted, is such an alias: neither the message
-    // nor the error itself leaves this function.
+    // nor the error itself leaves this function. Reading the tree can fail for
+    // other reasons too (more aliases than the parser expands, a merge whose
+    // source is not a mapping) that cannot be told apart without that message,
+    // so the report names the likely cause and says that it is one.
     throw new Error(
-      `credentials-local: ${filename} holds YAML aliases that cannot be resolved;`
-      + ' quote any value that starts with "*"',
+      `credentials-local: ${filename} could not be read, most likely because of a YAML alias`
+      + ' that cannot be resolved; quote any value that starts with "*"',
     )
   }
   if (typeof root !== 'object' || root === null || Array.isArray(root)) {
