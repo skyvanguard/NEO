@@ -2,7 +2,7 @@
  * Input the loop claims for a step that never starts: a failed or stopped turn
  * returns it to the inbox lists it left, and a resume after a process exit
  * restores it from the log.
- * @module dsh-agent-loop/tests/unopened-claim
+ * @module @neo/agent-loop/tests/unopened-claim
  */
 
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -472,7 +472,7 @@ describe('a claim whose step never starts, across a process exit', () => {
   }
 
   async function storageRoot(): Promise<string> {
-    const root = await mkdtemp(join(tmpdir(), 'dsh-unopened-claim-'))
+    const root = await mkdtemp(join(tmpdir(), 'neo-unopened-claim-'))
     dirs.push(root)
     return root
   }

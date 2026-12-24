@@ -1,4 +1,4 @@
-# dsh-tool-call-timeout-policy
+# @neo/tool-call-timeout-policy
 
 English | [中文](README.zh.md)
 
@@ -6,14 +6,14 @@ Tool-call timeout enforcer: a single `tools/execute` around-dispatch listener th
 
 ## Plugin (namespace: `timeout-policy`)
 
-A function/namespace plugin (`name` / `inject` / `apply`), not a service. It registers no tool and takes no config — it consumes `ctx.tools`'s `tools/execute` waterfall (which the `dsh-tools` registry always provides) and reads each dispatched tool's declared `timeoutMs` from the registry (`ctx.tools.get(exec.name)`).
+A function/namespace plugin (`name` / `inject` / `apply`), not a service. It registers no tool and takes no config — it consumes `ctx.tools`'s `tools/execute` waterfall (which the `@neo/tools` registry always provides) and reads each dispatched tool's declared `timeoutMs` from the registry (`ctx.tools.get(exec.name)`).
 
 ```yaml
 - id: timeout-policy
   name: '@neo/tool-call-timeout-policy'
 ```
 
-The per-tool budget is declared by the tool plugin (e.g. `dsh-tool-web`'s `fetchTimeoutMs`/`searchTimeoutMs` config, attached as `ToolDefinition.timeoutMs`); this plugin only enforces it, so a mistyped tool name is not possible.
+The per-tool budget is declared by the tool plugin (e.g. `@neo/tool-web`'s `fetchTimeoutMs`/`searchTimeoutMs` config, attached as `ToolDefinition.timeoutMs`); this plugin only enforces it, so a mistyped tool name is not possible.
 
 ### Behavior
 
@@ -29,7 +29,7 @@ The base `next()` of `tools/execute` is the registry's dispatch-with-normalizati
 
 ### Cooperative, not a hard kill
 
-The derived signal only **notifies**; termination stays with the tool and the capability it forwards `exec.signal` to (the `dsh-timeout` library owns no kill). **Declaring `timeoutMs` therefore means "cooperative with `exec.signal`"**: a tool that ignores the signal will not stop on timeout. Only signal-forwarding tools should declare it — the shipped `web_fetch`/`web_search` (which forward through `ctx.web` to providers) are the reference. `TOOL_TIMEOUT` needs no session event for reconstructability: it is the final model-facing `tool/result`, already logged by the loop.
+The derived signal only **notifies**; termination stays with the tool and the capability it forwards `exec.signal` to (the `@neo/timeout` library owns no kill). **Declaring `timeoutMs` therefore means "cooperative with `exec.signal`"**: a tool that ignores the signal will not stop on timeout. Only signal-forwarding tools should declare it — the shipped `web_fetch`/`web_search` (which forward through `ctx.web` to providers) are the reference. `TOOL_TIMEOUT` needs no session event for reconstructability: it is the final model-facing `tool/result`, already logged by the loop.
 
 ### Composing with other `tools/execute` wrappers
 

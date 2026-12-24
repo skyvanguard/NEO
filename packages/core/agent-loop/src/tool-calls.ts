@@ -10,7 +10,7 @@
  * results that completed behind it, and records a synthetic error result for
  * every other model-ordered call, so the durable transcript never carries a
  * tool call without a result.
- * @module dsh-agent-loop/tool-calls
+ * @module @neo/agent-loop/tool-calls
  */
 
 import type { Context } from '@neo/cordis'

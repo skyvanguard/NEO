@@ -1,4 +1,4 @@
-/** Canonical tool-definition fixtures for repository tests. @module dsh-tools/testing */
+/** Canonical tool-definition fixtures for repository tests. @module @neo/tools/testing */
 
 import type { ContentBlock } from '@neo/llm'
 import type { JsonValue } from '@neo/session'

@@ -1,7 +1,7 @@
 /**
  * Harness request-history conversion into pi-ai's Context vocabulary.
  *
- * @module dsh-llm-pi-ai/context
+ * @module @neo/llm-pi-ai/context
  */
 
 import { CallId, closeDanglingToolCalls, contentHasImage, LlmError, sanitizeText } from '@neo/llm'

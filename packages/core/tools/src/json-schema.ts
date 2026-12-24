@@ -14,7 +14,7 @@
  * through 2020-12. The exclusive bounds are therefore numbers; the draft-04
  * boolean form rejects. Consumers that require an object root apply
  * {@link assertObjectJsonSchema} before accepting input.
- * @module dsh-tools/json-schema
+ * @module @neo/tools/json-schema
  */
 
 import { assertNever, HarnessError } from '@neo/llm'

@@ -54,8 +54,8 @@ describe('SDK subagent cwd inheritance through a real cordis.yml', () => {
     let childEvents: SessionEvent[] = []
     let workspace = ''
     const { stderr } = await runLoaderSmoke({
-      label: 'dsh-sdk-subagent cwd composition smoke',
-      tempDirPrefix: 'dsh-sdk-subagent-cwd-e2e-',
+      label: 'neo-sdk-subagent cwd composition smoke',
+      tempDirPrefix: 'neo-sdk-subagent-cwd-e2e-',
       binScript: driver,
       libBinScript: driver,
       configPath,
