@@ -68,7 +68,7 @@ pnpm run typecheck
 pnpm run lint           # lint:fix applies the autofixable subset
 pnpm run duplication    # cross-file TypeScript clone detection
 pnpm run build          # tsc emits lib/types, tsdown bundles runtime
-pnpm run hygiene        # knip + publint + workspace constraints + NodeNext consumer check
+pnpm run hygiene        # knip + publint + workspace constraints + retired-name guard + NodeNext consumer check
 pnpm run check:windows-wine  # ONLY when diagnosing a known Windows failure; runs win-x64 Node under wine, so it is unavailable on native Windows; CI owns this signal
 pnpm run doc-sync       # all documentation gates; leaf list in scripts/run-gates.ts
 pnpm run check:all      # every gate; the ci-* subsets live in the same file
@@ -128,6 +128,7 @@ Real-model tests and demos reach an OpenAI-compatible endpoint through `LLM_BASE
 - **Labels:** one PR `kind/*`, all material `area/*`, and native Issue Type ([taxonomy](.agents/notes/implemented/process/2026-08-08-unified-github-label-taxonomy.md)).
 - TODO markers: `FIXME`/`TODO`/`XXX` by urgency.
 - Files end with exactly one trailing newline; `git diff --cached --check` (pre-commit) gates it.
+- **Retired names stay retired.** `verify-retired-names` (in `hygiene`) fails when a tracked path or file spells a pre-rename product, scope, command, CSS-prefix, or environment name; [the gate](scripts/verify-retired-names.ts) lists the patterns. Rename the occurrence. Only one that must keep the old spelling — a compatibility read with its test and docs, a third-party identifier, persisted data, provenance — gets an entry in [the allowlist](scripts/retired-names-allowlist.ts) with its exact per-file count and a one-line reason; a count that is too high or too low fails, so update or delete the entry in the change that adds or removes an occurrence.
 
 ## Defensive patterns
 
