@@ -42,7 +42,7 @@ The SDK API is the default/named `WorkerThreadCodeRuntime` class plus `Config`. 
 
 ## Model Experience
 
-Indirectly, through Code Mode in [`dsh-tools`](../../core/tools/README.md), which renders the exact outer value when it fits or an explicit `invalid-output` / `output-limit` failure. Only the outer `run_code` result enters model context and its ordinary spill policy; binding traffic and intermediate values remain execution-local.
+Indirectly, through Code Mode in [`@neo/tools`](../../core/tools/README.md), which renders the exact outer value when it fits or an explicit `invalid-output` / `output-limit` failure. Only the outer `run_code` result enters model context and its ordinary spill policy; binding traffic and intermediate values remain execution-local.
 
 A failed run reaches the model as `code run failed (<kind>): <message>`, and this package writes the message. For a program that does not parse it reads:
 

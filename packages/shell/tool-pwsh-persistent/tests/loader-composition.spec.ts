@@ -93,7 +93,7 @@ describe.skipIf(!hasPwsh || !ptyInspectable)('persistent pwsh through a real cor
   // executor itself is covered on every platform by tools.spec.ts. Unskip once
   // the pwsh dialect (PSReadLine/PTY input + echo extraction) is implemented.
   it.skip('preserves cwd and environment across calls', async () => {
-    root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-persistent-pwsh-loader-')))
+    root = await realpath(await mkdtemp(join(tmpdir(), 'neo-persistent-pwsh-loader-')))
     const configPath = join(root, 'cordis.yml')
     await writeFile(configPath, [
       "- name: '@neo/agent'",
@@ -121,8 +121,8 @@ describe.skipIf(!hasPwsh || !ptyInspectable)('persistent pwsh through a real cor
       // PSReadLine + Defender) inside the tool deadline; a 60s bound on the
       // fully loaded self-hosted Windows pool is exceeded often enough to
       // reset the session mid-test (2026-09-01, two runs ~62s each). 300s
-      // matches the dsh-tool-pwsh-persistent product default; the
-      // dsh-terminal-bash value bounds one send plus the complete startup
+      // matches the @neo/tool-pwsh-persistent product default; the
+      // @neo/terminal-bash value bounds one send plus the complete startup
       // sequence, so it covers the same cold start (its 30s product default
       // would not).
       '    timeoutMs: 300000',

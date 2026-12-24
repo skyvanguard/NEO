@@ -20,7 +20,7 @@ Implementations: [`@neo/sandbox-local`](../sandbox-local/) (Linux: `bwrap`, else
 
 #### What the model sees
 
-Through [`dsh-bash-sandbox`](../../shell/bash-sandbox/README.md) and [`dsh-tool-bash`](../../shell/tool-bash/README.md), failure to enforce a requested mode produces code `SANDBOX_UNAVAILABLE` and the exact error below. An execution-time runner failure adds ` Runner failure: <detail>`.
+Through [`@neo/bash-sandbox`](../../shell/bash-sandbox/README.md) and [`@neo/tool-bash`](../../shell/tool-bash/README.md), failure to enforce a requested mode produces code `SANDBOX_UNAVAILABLE` and the exact error below. An execution-time runner failure adds ` Runner failure: <detail>`.
 
 ##### Exact error
 

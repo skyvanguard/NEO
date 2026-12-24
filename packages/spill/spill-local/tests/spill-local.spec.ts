@@ -19,7 +19,7 @@ import LocalSpillStore, { encodeSegment, privateRoot, saveTextFile, sessionDir }
 let root: string
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'dsh-spill-test-'))
+  root = mkdtempSync(join(tmpdir(), 'neo-spill-test-'))
 })
 afterEach(() => {
   rmSync(root, { recursive: true, force: true })
@@ -108,6 +108,7 @@ describe('privateRoot', () => {
   it('is a stable absolute directory under the temp dir', () => {
     const first = privateRoot()
     expect(isAbsolute(first)).toBe(true)
+    expect(basename(first)).toMatch(/^neo-spill-/)
     expect(privateRoot()).toBe(first)
   })
 })

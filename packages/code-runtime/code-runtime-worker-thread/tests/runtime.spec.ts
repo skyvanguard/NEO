@@ -968,7 +968,7 @@ describe('WorkerThreadCodeRuntime — seam misuse and lifecycle', () => {
     await fiber.dispose()
     const result = await inflight
     expect(result.error).toEqual({ kind: 'abort', message: 'runtime disposed' })
-    await expect(runtime.run({ program: 'return 1', bindings: [] })).rejects.toThrow(/after disposal/)
+    await expect(runtime.run({ program: 'return 1', bindings: [] })).rejects.toThrow('neo-code-runtime-worker-thread: run() after disposal')
   }, 15_000)
 
   it('removes ctx.codeRuntime when the providing fiber disposes (HMR safety)', async () => {

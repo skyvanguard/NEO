@@ -13,7 +13,7 @@
  * hands the closure down, so this package never depends on the approval or
  * agent packages.
  *
- * @module dsh-sandbox/escalation
+ * @module @neo/sandbox/escalation
  */
 
 import { assertNever } from '@neo/llm'
