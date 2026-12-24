@@ -1,0 +1,39 @@
+# Agent Note: The schema subset accepts a `$schema` dialect declaration
+
+Status: implemented
+
+## Problem
+
+Code Mode gives the model one generated signature per tool. `jsonSchemaToTs` and `jsonSchemaToPy` render a parameter schema only when `assertSupportedJsonSchema` accepts it, and one keyword outside the [enforced subset](../architecture/2026-07-20-unified-json-value-schema-dsl.md) turns the whole signature into `unknown` (`Any` in Python). The model then writes the call from the tool description alone.
+
+The MCP TypeScript SDK generates tool schemas from zod, and both of its generators declare, at the root of every schema, the dialect it is written in: as the SDK calls them, zod 4's `toJSONSchema` and `zod-to-json-schema` each add `"$schema": "http://json-schema.org/draft-07/schema#"`. `$schema` was outside the subset. Every tool of a server built with that SDK therefore lost its signature: all 13 tools of `@modelcontextprotocol/server-everything`, all 14 of `@modelcontextprotocol/server-filesystem`, and the 6 of the [MCP bridge](../feature/2026-07-07-mcp-client-plugin.md)'s own fixture server rendered as `mcp__everything__echo: unknown;`. In 30 of those 33 parameter schemas `$schema` was the only keyword outside the subset.
+
+The same keyword took advertised output schemas out of the subset: none of the 15 that these servers advertise was enforced, so `structuredContent` was typed `JsonValue` and not validated. Native presentation was never affected, because the bridge registers the server's schema as sent and the registry hands it to the model unchanged.
+
+## Decision
+
+`assertSupportedJsonSchema` in `packages/core/tools/src/json-schema.ts` accepts a string `$schema` on any node and never interprets it. A value of another type rejects with `<path>.$schema must be a string`.
+
+- **It constrains no value.** `$schema` names the dialect a schema is written in. Every keyword the subset supports — one `type` name, `properties`, `required` as an array, boolean `additionalProperties`, single-schema `items`, `enum`, `const`, `oneOf` — means the same in JSON Schema draft-06, draft-07, 2019-09, and 2020-12. A schema that declares a dialect is therefore validated and rendered exactly as the same schema without the declaration; the package tests assert that equality for `validateJsonSchemaValue`, `renderToolsSdk`, and `renderToolsSdkPy`. Draft-04 has no `const`, and the harness enforces `const` wherever it is written.
+- **The URI is not interpreted.** A list of known dialects would reject schemas the harness reads correctly: the generators do not agree on spelling (`zod-to-json-schema` writes `https://json-schema.org/draft/2019-09/schema#`, with a fragment the published identifier does not have), and a later draft that keeps these keywords would need a release before its schemas were typed.
+- **Any node, not only the root.** The MCP bridge nests an advertised output schema under `properties.structuredContent` of the canonical result schema it registers, so a root declaration becomes a nested one. Accepting it at the root alone would make `ctx.tools.register()` throw for exactly the tools this change types.
+- **`JsonSchemaNode` does not declare the member.** No consumer reads it, and the generated cordis API catalog reproduces the interface's declaration.
+- **Nothing else joins the subset.** Every other keyword still rejects, including the ones that only annotate.
+
+`defineTool` and the dynamic `harness.defineTool` author forms are unchanged: their own key lists still reject `$schema`, which no author needs to write.
+
+## Alternatives considered
+
+- **Remove `$schema` in the MCP bridge and leave the subset alone.** The bridge hands the same schema object to Native presentation, so stripping it there would change the tool definitions of every native session, where nothing was wrong; stripping only for Code Mode needs a second schema per tool that the registry does not keep. Every other source of raw schemas would keep rejecting the keyword: the `outputSchema` a model writes for a subagent or a workflow step, an inspect method of a mounted plugin, and any future bridge.
+- **Accept every annotation keyword JSON Schema defines** (`$id`, `$comment`, `deprecated`, `readOnly`, `writeOnly`). None occurs in the 33 parameter schemas or 15 output schemas above, nor in the two untyped tools of the deployment that reported this. `$id` matters only to `$ref`, which stays rejected. `deprecated`, `readOnly`, and `writeOnly` do not decide which values are valid, but they tell a caller how to use a field, and the generated signature would drop that without saying so. They stay out until a tool needs one and its rendering is decided. `title`, `default`, and `examples` were already accepted.
+- **Accept the range and length keywords** (`minimum`, `maximum`, `exclusiveMinimum`, `minLength`, `maxLength`, `minItems`, `maxItems`). They account for most of what is still untyped: 2 of the 3 remaining reference tools, and both tools of the deployment above. Unlike `$schema` they constrain values, so accepting them means enforcing each in `validateJsonSchemaValue` and deciding how a signature states a bound that neither TypeScript nor Python types express. That is a separate decision with its own tests; this change does not take it.
+- **Render a partial type for a schema outside the subset**, dropping the keywords the subset lacks. It would type every remaining tool, but the same assertion decides whether an output schema is enforced, and a signature narrower or wider than what is validated is the accepted-then-ignored behavior the subset exists to prevent. It would need a second, advisory projection for arguments only.
+
+## Consequences
+
+- **Request prefix.** The `tools:sdk` section changes for an agent that presents its tools through Code Mode (`code` or `both`) and sees at least one tool whose parameter or output schema was outside the subset only because of `$schema`: that tool's `ToolArgsMap` member changes from `unknown` to its type, and its `ToolOutputMap` member from `structuredContent?: JsonValue` to the advertised type. The section sits in the system prompt, so such a session's cached prefix is invalid from that point at its first request after the upgrade. With `server-everything` as the only tool source, the TypeScript section grows from 5,029 to 6,298 characters.
+- **Every other request is byte-identical.** Native tool definitions are untouched: the definitions assembled for the three servers are the same bytes before and after. Signatures that were already typed do not change: the generated TypeScript and Python SDK text of the 56 shipped tool definitions is the same bytes before and after, and so are the members of MCP tools whose schemas declare no dialect.
+- **More MCP output schemas are enforced.** 14 of the 15 advertised output schemas of the reference servers are now validated, and `structuredContent` is required for those tools as it already was for a supported schema. A server that advertises an output schema with `$schema` and returns a result that does not conform now fails that call with `INVALID_TOOL_OUTPUT`, where it used to pass unchecked.
+- **A model-written `outputSchema` may carry `$schema`.** A subagent or workflow call whose schema declares a dialect is accepted where it used to be rejected for that keyword.
+- **Three reference tools stay untyped**, for `minimum`/`maximum`, `format`, and `minItems`, and one output schema stays unenforced, for `anyOf`. The `mcp-client` README lists the limitation.
+- `tests/mcp-client.e2e.ts` asserts the typed signatures against the real `server-everything`, and asserts that the input schema of one tool and the output schema of another still carry `$schema`, so the test fails, and does not pass for another reason, if the reference server stops declaring a dialect.
