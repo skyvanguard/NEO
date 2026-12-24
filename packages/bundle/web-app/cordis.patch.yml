@@ -303,6 +303,10 @@
 # Disabling rather than deleting is deliberate: the base is shared, and a row
 # absent from a surface overlay would silently reappear the day someone reorders
 # the composition.
+#
+# A patch for the config of one of these rows therefore changes nothing here:
+# the row a session runs is the preset's. A machine states its own config for
+# a preset's rows in `agent-presets.rowConfig` (see `@neo/agent-presets`).
 
 # `shell-env` STAYS in the host plane: `apps/cli/src/web.ts` injects it to
 # publish `NEO_WEB_URL`/`NEO_WEB_MODE`, and a host row that injects a service is

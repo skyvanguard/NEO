@@ -850,3 +850,56 @@ describe('a session keeps the preset it was created with', () => {
     }
   })
 })
+
+describe('a deployment that states config for the rows of its presets', () => {
+  let stated: Context
+
+  beforeAll(async () => {
+    const settingsFile = join(await mkdtemp(join(tmpdir(), 'dsh-web-row-config-')), 'settings.yaml')
+    await writeFile(settingsFile, '{}\n')
+    stated = await bootWeb(settingsFile, [{
+      id: 'agent-presets',
+      config: {
+        default: 'standard',
+        roots: [{ path: join(CONFIG_DIR, 'agent-presets'), trust: 'system' }],
+        includeUserRoot: false,
+        rowConfig: {
+          // Paths only a machine knows. Nothing is run from them here: stating them is what registers the tool.
+          'tool-fs': { speechModel: join(tmpdir(), 'speech-model'), speechVadModel: join(tmpdir(), 'speech-vad.onnx') },
+          // One key of a row the presets configure differently.
+          'tool-web': { searchTimeoutMs: 61_000 },
+        },
+      },
+    }])
+  }, 120_000)
+
+  /** The tools of one session composed from `preset` on `host`. */
+  async function toolsOf(host: Context, preset: string): Promise<string[]> {
+    const handle = await host.agents.create({
+      sessionId: SessionId(`row-config-${preset}-${randomUUID()}`),
+      setup: agentCtx => host.agentPresets.mount(agentCtx, preset).then(() => undefined),
+    })
+    try {
+      return toolNames(host, handle.agent)
+    } finally {
+      await handle.dispose()
+    }
+  }
+
+  it('reaches a preset row: a tool that needs paths of this machine is there once they are stated', async () => {
+    expect(await toolsOf(ctx, 'standard')).not.toContain('read_audio')
+    expect(await toolsOf(stated, 'standard')).toContain('read_audio')
+  })
+
+  it('keeps what each preset says about a row beyond the stated key', async () => {
+    // `standard` ships `tool-web` with fetching on and `cordis` with it off; this deployment stated a timeout alone.
+    expect(await toolsOf(stated, 'standard')).toEqual(expect.arrayContaining(['web_fetch', 'web_search']))
+    const cordis = await toolsOf(stated, 'cordis')
+    expect(cordis).toContain('web_search')
+    expect(cordis).not.toContain('web_fetch')
+  })
+
+  it('leaves a preset without the rows as it ships', async () => {
+    expect(await toolsOf(stated, 'minimal')).toEqual(await toolsOf(ctx, 'minimal'))
+  })
+})

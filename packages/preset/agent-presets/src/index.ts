@@ -64,7 +64,8 @@ export {
 } from './authoring.ts'
 export { resolveSessionPreset, type PresetBearingSession } from './session.ts'
 export { PresetMountError, UnknownPresetError } from './preset.ts'
-export type { AgentPreset, Config, PresetRoot, PresetTrust } from './preset.ts'
+export type { AgentPreset, Config, PresetRoot, PresetTrust, RowConfig } from './preset.ts'
+export { rowConfigPatches } from './row-config.ts'
 
 declare module '@neo/cordis' {
   interface Context {
@@ -90,6 +91,9 @@ export class AgentPresets extends Service {
       trust: z.union(['system', 'user'] as const).default('user'),
     })).default([]),
     includeUserRoot: z.boolean().default(true),
+    // Keys by row id. A stated value is judged by the row's own schema when the row is mounted, which is also where a key
+    // that schema does not know is dropped.
+    rowConfig: z.dict(z.dict(z.any())).default({}),
   }) as z<Config>
 
   /**
@@ -521,7 +525,7 @@ export class AgentPresets extends Service {
         if (stamp === undefined) {
           throw new PresetMountError(preset.id, `composition file is unreadable: ${preset.path}`)
         }
-        await mountPreset(scope.ctx, preset)
+        await mountPreset(scope.ctx, preset, this.config.rowConfig)
         return { key, scope, stamp }
       } catch (error) {
         this.standing.delete(preset.id)

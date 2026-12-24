@@ -14,13 +14,16 @@
  * @module @neo/agent-presets/mount
  */
 
+import { readFile } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context, type Fiber } from '@neo/cordis'
-import { Include } from '@neo/cordis-plugin-include'
+import { load } from 'js-yaml'
+import { entryListSchema, Include, type PatchOptions } from '@neo/cordis-plugin-include'
 import type { EntryTree } from '@neo/cordis-plugin-loader'
 import { scopeOf, scopeParentOf, type ScopeKey } from '@neo/scope'
-import { PresetMountError, type AgentPreset } from './preset.ts'
+import { PresetMountError, type AgentPreset, type RowConfig } from './preset.ts'
+import { rowConfigPatches } from './row-config.ts'
 
 /** What one mounted subtree publishes about itself for the audit to read. */
 interface MountedTree {
@@ -320,16 +323,44 @@ function mountDetail(error: unknown): string {
 }
 
 /**
+ * The loader patches this deployment's row config means for one preset.
+ *
+ * The composition is read here as well as by the include that mounts it:
+ * laying keys over a row's config takes the row's own config, and the include
+ * applies patches inside its own read. An edit that lands between the two
+ * reads leaves this mount with the older row config under the stated keys, and
+ * a row the edit added without them; the roster stamps the file before either
+ * read, so the next session starts over from the file as it then is.
+ * @param preset - the preset about to be mounted.
+ * @param rowConfig - what the deployment states, by row id.
+ * @returns the patches for the include, none when the deployment states nothing.
+ * @throws {PresetMountError} when the composition cannot be read or parsed, or a stated row cannot take keys.
+ */
+async function statedPatches(preset: AgentPreset, rowConfig: RowConfig): Promise<PatchOptions[]> {
+  if (Object.keys(rowConfig).length === 0) return []
+  try {
+    return rowConfigPatches(load(await readFile(preset.path, 'utf8'), { schema: entryListSchema }), rowConfig)
+  } catch (error) {
+    throw new PresetMountError(preset.id, `${mountDetail(error)} (${preset.path})`, { cause: error })
+  }
+}
+
+/**
  * Mount `preset` under `agentCtx` and return only once every row is usable.
  *
  * The subtree is owned by `agentCtx`'s fiber, so it unwinds with the agent and
  * the caller receives no disposer. A rejection leaves nothing mounted.
+ *
+ * The deployment's row config is laid over the rows as they are read, never
+ * written to the file: the same preset mounts as it ships on a machine that
+ * states nothing.
  * @param agentCtx - the agent's scope context, from the agent factory's `setup`.
  * @param preset - the resolved preset to compose the agent from.
- * @throws when `agentCtx` carries no scope, a row is unusable, or a row
- * published a service into the root realm.
+ * @param rowConfig - config keys the deployment states for the preset's rows, by row id.
+ * @throws when `agentCtx` carries no scope, a row is unusable, a stated row
+ * cannot take keys, or a row published a service into the root realm.
  */
-export async function mountPreset(agentCtx: Context, preset: AgentPreset): Promise<void> {
+export async function mountPreset(agentCtx: Context, preset: AgentPreset, rowConfig: RowConfig = {}): Promise<void> {
   const scope = scopeOf(agentCtx)
   if (scope === undefined) {
     throw new Error(
@@ -337,7 +368,7 @@ export async function mountPreset(agentCtx: Context, preset: AgentPreset): Promi
       + 'its registrations would apply to every agent in the process',
     )
   }
-  const config: Include.Config = { path: pathToFileURL(preset.path).href }
+  const config: Include.Config = { path: pathToFileURL(preset.path).href, patches: await statedPatches(preset, rowConfig) }
   // Captured before the subtree exists: the standing scope context still
   // carries the host composition's base, which is inside the installed
   // harness and is therefore where a row's package name has to resolve from.
