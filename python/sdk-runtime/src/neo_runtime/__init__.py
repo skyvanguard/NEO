@@ -134,7 +134,7 @@ def _node_launch_args() -> tuple[str, str]:
         node_root
         / "node_modules"
         / "@neo"
-        / "dsh-sdk-jsonrpc-demo"
+        / "sdk-jsonrpc-demo"
         / "lib"
         / "packaged-bin.js"
     )

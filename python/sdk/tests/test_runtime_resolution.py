@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import neo_runtime as runtime
@@ -13,6 +14,15 @@ from neo_runtime import (
     bundled_package_dir,
     resolve_bundled_launch_args,
 )
+
+_BUILD_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "build-exe-for-python-sdk.ts"
+
+
+def _build_script_constant(name: str) -> str:
+    """The string literal the runtime build script assigns to one of its constants."""
+    match = re.search(rf"^const {name} = '([^']+)'$", _BUILD_SCRIPT.read_text(), re.MULTILINE)
+    assert match is not None, f"{_BUILD_SCRIPT} no longer declares {name} as a string literal"
+    return match.group(1)
 
 
 def test_default_config_is_shipped_with_the_package() -> None:
@@ -59,3 +69,16 @@ def test_runtime_requires_spawn_helper_only_on_macos(
         runtime.bundled_runtime_path()
     monkeypatch.setattr(runtime, "_current_platform_tag", lambda: "linux-x64")
     assert runtime.bundled_runtime_path() == linux
+
+
+def test_node_mode_launches_the_entry_the_build_script_deploys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The build deploys its closure into runtime/node and names the entry inside it.
+    entry = tmp_path / "runtime" / "node" / _build_script_constant("ENTRY_BIN")
+    entry.parent.mkdir(parents=True)
+    entry.touch()
+    monkeypatch.setattr(runtime, "bundled_package_dir", lambda: tmp_path)
+    monkeypatch.setattr(runtime.shutil, "which", lambda _name: "/usr/bin/node")
+
+    assert resolve_bundled_launch_args("node") == ("/usr/bin/node", str(entry))
