@@ -11,8 +11,10 @@
  * composed by applying each bundle's patch list in `neo.profile.bundles` order over
  * an empty entry list, then the profile's own patches, then any launcher
  * layers (`--patch` files and flag-derived patches). Manifests written before
- * the NEO rename carry the same section under `dsh`; readers accept it when
- * `neo` is absent, and the launcher's manifest writes move it to `neo`.
+ * the NEO rename carry the same section under `dsh`; each role (`profile`,
+ * `bundle`, any other consumer's key) is read from `neo` and, where `neo` does
+ * not declare it, from `dsh`. The launcher's manifest writes store the resolved
+ * section under `neo` and drop `dsh`.
  *
  * Module resolution is two-anchor by construction: a bundle name resolves
  * first from the NEO installation (the launcher's own package), then from the
@@ -69,38 +71,85 @@ export interface ProfileManifest {
   dependencies?: Record<string, string>
   peerDependencies?: Record<string, string>
   neo?: NeoManifestSection
-  /** The pre-rename spelling of `neo`, read only when `neo` is absent; see {@link neoManifestSection}. */
+  /**
+   * The pre-rename spelling of `neo`. A role it declares is read when `neo`
+   * does not declare that role; see {@link neoManifestSection}.
+   */
   dsh?: NeoManifestSection
 }
 
 /**
- * The manifest's `neo` section, or the pre-rename `dsh` section a manifest
- * written before the NEO rename still carries.
- * @param manifest - a profile or bundle package.json.
- * @returns the section the launcher reads, or undefined when neither is declared.
+ * The roles one manifest section declares. The section is file data: anything
+ * but an object declares none, and a role set to null counts as not declared.
+ * The role values keep the trust of the manifest's own parse type: each reader
+ * checks the role it uses.
  */
-export function neoManifestSection(manifest: ProfileManifest): NeoManifestSection | undefined {
-  return manifest.neo ?? manifest.dsh
+function declaredRoles(section: unknown): NeoManifestSection {
+  if (section === null || typeof section !== 'object') return {}
+  return Object.fromEntries(Object.entries(section).filter(([, value]) => value !== undefined && value !== null))
 }
 
 /**
- * Copy a profile manifest with `section` as its `neo` section: the pre-rename
- * `dsh` section is dropped and the generated pre-rename package name
+ * The section the launcher reads. Roles resolve one by one,
+ * `neo.<role> ?? dsh.<role>`: a manifest written before the NEO rename carries
+ * the section under `dsh`, and a `neo` section that is empty or declares only
+ * another role must not hide what `dsh` still declares. Within one role `neo`
+ * wins whole; nothing is merged below it.
+ * @param manifest - a profile or bundle package.json.
+ * @returns the resolved section, or undefined when no role is declared.
+ */
+export function neoManifestSection(manifest: ProfileManifest): NeoManifestSection | undefined {
+  // The pre-rename section first, so the current one overrides it role by role.
+  const section = { ...declaredRoles(manifest.dsh), ...declaredRoles(manifest.neo) }
+  return Object.keys(section).length === 0 ? undefined : section
+}
+
+/** Whether a value read from a manifest is a list of package names. */
+function isPackageNameList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(entry => typeof entry === 'string')
+}
+
+/**
+ * A profile manifest's bundle layer list, checked as file data before use.
+ * @param binName - the diagnostic prefix on the thrown error.
+ * @param dir - the profile directory, to name the manifest in the error.
+ * @param manifest - the profile manifest.
+ * @returns a copy of the list; empty when the manifest declares none.
+ */
+export function profileBundles(binName: string, dir: string, manifest: ProfileManifest): string[] {
+  const bundles: unknown = neoManifestSection(manifest)?.profile?.bundles
+  if (bundles === undefined || bundles === null) return []
+  if (!isPackageNameList(bundles)) {
+    // Name the file and the key, never the content.
+    const key = declaredRoles(manifest.neo).profile === undefined ? 'dsh' : 'neo'
+    throw new Error(
+      `${binName}: profile manifest ${join(dir, 'package.json')} must hold an array of package names at ${key}.profile.bundles`,
+    )
+  }
+  return [...bundles]
+}
+
+/**
+ * Copy a profile manifest with `bundles` as its layer list, stored under
+ * `neo`. The stored section is the resolved one ({@link neoManifestSection}),
+ * so a role only the pre-rename `dsh` section declared moves to `neo` with it.
+ * `dsh` is then dropped, and the generated pre-rename package name
  * `dsh-profile-<dir>` becomes `neo-profile-<dir>`. Every other field,
  * including a user-chosen name, is kept.
  * @param dir - the profile directory, whose basename the generated name uses.
  * @param manifest - the manifest being rewritten.
- * @param section - the section to store under `neo`.
+ * @param bundles - the layer list to store.
  * @returns the rewritten manifest.
  */
-export function withNeoManifestSection(
-  dir: string, manifest: ProfileManifest, section: NeoManifestSection,
+export function withProfileBundles(
+  dir: string, manifest: ProfileManifest, bundles: readonly string[],
 ): ProfileManifest {
+  const section = neoManifestSection(manifest)
   const { dsh: _legacy, ...current } = manifest
   return {
     ...current,
     ...current.name === `dsh-profile-${basename(dir)}` ? { name: profilePackageName(dir) } : {},
-    neo: section,
+    neo: { ...section, profile: { ...section?.profile, bundles: [...bundles] } },
   }
 }
 
@@ -334,17 +383,12 @@ function sameBundles(left: readonly string[], right: readonly string[]): boolean
  * Normalize an exact installation-owned bundle tuple to its shipped template
  * while preserving every other manifest field. Any other list is user-owned.
  */
-function normalizeShippedProfile(name: string, dir: string, manifest: ProfileManifest): ProfileManifest {
+function normalizeShippedProfile(binName: string, name: string, dir: string, manifest: ProfileManifest): ProfileManifest {
   const installationOwned = INSTALLATION_OWNED_PROFILE_TUPLES[name]
   const current = PROFILE_TEMPLATES[name]
-  const section = neoManifestSection(manifest)
-  const bundles = section?.profile?.bundles
-  if (installationOwned === undefined || current === undefined || bundles === undefined
-    || !sameBundles(bundles, installationOwned)) return manifest
-  const normalized = withNeoManifestSection(dir, manifest, {
-    ...section,
-    profile: { ...section?.profile, bundles: [...current] },
-  })
+  if (installationOwned === undefined || current === undefined
+    || !sameBundles(profileBundles(binName, dir, manifest), installationOwned)) return manifest
+  const normalized = withProfileBundles(dir, manifest, current)
   writeProfileManifest(dir, normalized)
   return normalized
 }
@@ -420,10 +464,9 @@ export function loadProfile(
     }
     initProfile(dir, template)
   }
-  const manifest = normalizeShippedProfile(name, dir, readProfileManifest(binName, dir))
+  const manifest = normalizeShippedProfile(binName, name, dir, readProfileManifest(binName, dir))
   // A hand-written profile manifest may omit the neo section entirely.
-  const bundles = neoManifestSection(manifest)?.profile?.bundles ?? []
-  const layers = bundles.map((packageName): ProfileLayer => {
+  const layers = profileBundles(binName, dir, manifest).map((packageName): ProfileLayer => {
     const packageDir = resolveBundleDir(binName, packageName, installAnchor, dir)
     const bundleManifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as ProfileManifest
     const declared = neoManifestSection(bundleManifest)?.bundle?.patch

@@ -7,8 +7,8 @@
  * removed or bundle-less dependency leaves it). Reconciling by installed
  * state, not by dependency diff, means `update` activates a package that
  * gained its `neo.bundle` declaration in a newer version. A rewrite stores the
- * list under `neo` even when the profile still carried the pre-rename `dsh`
- * section.
+ * list under `neo`, together with every role the profile still carried under
+ * the pre-rename `dsh` section.
  * @module @neo/cli/plugin
  */
 
@@ -20,10 +20,11 @@ import {
   initProfile,
   neoManifestSection,
   PROFILE_TEMPLATES,
+  profileBundles,
   readProfileManifest,
   resolveBundleDir,
   resolveProfileDir,
-  withNeoManifestSection,
+  withProfileBundles,
   writeProfileManifest,
   type ProfileManifest,
 } from '@neo/app-boot'
@@ -58,14 +59,14 @@ function exportsPatch(packageName: string, profileDir: string): boolean {
  * version dropped the declaration — leaves it. In-box bundles from the
  * profile template are not dependencies and are never touched. Warns once
  * per newly-added bundle-less dependency (a plain library is fine; the
- * warning is orientation).
+ * warning is orientation). The layer list was checked before pnpm ran; it is
+ * read again here because only the manifest pnpm left behind is rewritten.
  */
 function reconcilePlugins(before: ProfileManifest, profileDir: string): void {
   const after = readProfileManifest(NAME, profileDir)
   const beforeDeps = new Set(Object.keys(before.dependencies ?? {}))
   const dependencies = Object.keys(after.dependencies ?? {})
-  const section = neoManifestSection(after)
-  const plugins = [...section?.profile?.bundles ?? []]
+  const plugins = profileBundles(NAME, profileDir, after)
   let changed = false
   for (const packageName of dependencies) {
     const isBundle = exportsPatch(packageName, profileDir)
@@ -91,10 +92,7 @@ function reconcilePlugins(before: ProfileManifest, profileDir: string): void {
     }
   }
   if (!changed) return
-  writeProfileManifest(profileDir, withNeoManifestSection(profileDir, after, {
-    ...section,
-    profile: { ...section?.profile, bundles: plugins },
-  }))
+  writeProfileManifest(profileDir, withProfileBundles(profileDir, after, plugins))
 }
 
 /**
@@ -131,6 +129,9 @@ export function runPlugin(profile: string, args: readonly string[]): number {
     process.stderr.write(`${NAME}: initialized profile ${profile} at ${dir}\n`)
   }
   const before = readProfileManifest(NAME, dir)
+  // A layer list this command could not reconcile afterwards fails here, so
+  // pnpm installs nothing and writes nothing for it.
+  profileBundles(NAME, dir, before)
   // Windows resolves pnpm through its .cmd shim, which spawn() refuses
   // without a shell since the CVE-2024-27980 hardening.
   const result = spawnSync('pnpm', args.map(argument => anchorPathSpec(argument, process.cwd())), {

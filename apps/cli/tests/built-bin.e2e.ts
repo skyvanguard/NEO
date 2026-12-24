@@ -724,6 +724,74 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
     }
   }, 30_000)
 
+  /**
+   * Stage a profile with one hand-placed installed dependency that declares a
+   * bundle, so the next successful pnpm run has a layer to add.
+   * @param sections - the manifest's `neo` / `dsh` sections, as file data.
+   * @returns the temp home and the profile manifest path.
+   */
+  function stageProfileWithInstalledBundle(sections: Record<string, unknown>): { home: string; manifestPath: string } {
+    const home = mkdtempSync(join(tmpdir(), 'neo-plugin-reconcile-'))
+    const profileDir = join(home, 'profiles', 'up')
+    const installed = join(profileDir, 'node_modules', 'late-bundle')
+    mkdirSync(installed, { recursive: true })
+    const manifestPath = join(profileDir, 'package.json')
+    writeFileSync(manifestPath, JSON.stringify({
+      name: 'up',
+      private: true,
+      dependencies: { 'late-bundle': 'file:./late-bundle' },
+      ...sections,
+    }))
+    writeFileSync(join(profileDir, 'cordis.patch.yml'), '[]\n')
+    writeFileSync(join(installed, 'package.json'), JSON.stringify({
+      name: 'late-bundle', version: '1.0.0', neo: { bundle: { patch: './cordis.patch.yml' } },
+    }))
+    writeFileSync(join(installed, 'cordis.patch.yml'), '[]\n')
+    return { home, manifestPath }
+  }
+
+  it('reconciles a profile whose neo and dsh sections each declare a different role', async () => {
+    // The layer list is still under `dsh` while `neo` declares another role:
+    // the list is read from where it is, and the rewrite keeps every role.
+    const { home, manifestPath } = stageProfileWithInstalledBundle({
+      neo: { bundle: { patch: './cordis.patch.yml' } },
+      dsh: { profile: { bundles: ['@neo/base'] }, client: { platform: 'web' } },
+    })
+    try {
+      const result = await runBuiltBin(['plugin', '--profile', 'up', 'root'], { NEO_HOME: home })
+      expect(result.code).toBe(0)
+      // `pnpm root` ran: it printed the profile's module directory.
+      expect(result.stdout).toContain('node_modules')
+      const rewritten = JSON.parse(readFileSync(manifestPath, 'utf8')) as { neo: unknown; dsh?: unknown }
+      expect(rewritten.neo).toEqual({
+        profile: { bundles: ['@neo/base', 'late-bundle'] },
+        client: { platform: 'web' },
+        bundle: { patch: './cordis.patch.yml' },
+      })
+      expect(rewritten.dsh).toBeUndefined()
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it('refuses a layer list that is not an array before pnpm runs, leaving the profile manifest as it was', async () => {
+    const { home, manifestPath } = stageProfileWithInstalledBundle({ neo: { profile: { bundles: '@@@' } } })
+    try {
+      const before = readFileSync(manifestPath, 'utf8')
+      const result = await runBuiltBin(['plugin', '--profile', 'up', 'root'], { NEO_HOME: home })
+      expect(result.code).not.toBe(0)
+      expect(result.stderr).toContain(
+        `neo: profile manifest ${manifestPath} must hold an array of package names at neo.profile.bundles`,
+      )
+      expect(result.stderr).not.toContain('@@@')
+      // pnpm never started: `root` printed nothing.
+      expect(result.stdout).toBe('')
+      expect(readFileSync(manifestPath, 'utf8')).toBe(before)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 30_000)
+
   describe('config dump', () => {
     let home: string
     beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'dsh-dump-bin-')) })

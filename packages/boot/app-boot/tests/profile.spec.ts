@@ -17,14 +17,28 @@ import {
   neoManifestSection,
   PROFILE_PATCH_FILENAME,
   PROFILE_TEMPLATES,
+  profileBundles,
   readProfileManifest,
   resolveBundleDir,
   resolveProfileDir,
-  withNeoManifestSection,
+  withProfileBundles,
   writeProfileManifest,
+  type ProfileManifest,
 } from '../src/index.ts'
 
 const tmp = (): string => mkdtempSync(join(tmpdir(), 'neo-profile-'))
+
+/**
+ * Stage a profile directory whose manifest holds `fields` exactly as written:
+ * file data, including shapes the manifest type does not admit.
+ */
+function stageProfile(name: string, fields: Record<string, unknown>): { home: string; dir: string } {
+  const home = tmp()
+  const dir = resolveProfileDir(name, home)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name, ...fields }))
+  return { home, dir }
+}
 
 /**
  * Stage a fake installed app: package.json with deps and a node_modules holding
@@ -242,23 +256,118 @@ describe('loadProfile', () => {
       neo: { profile: { bundles: ['@neo/base', '@neo/headless'] } },
     })
   })
+
+  it('reads each role from the dsh section when the neo section does not declare it', () => {
+    const anchor = stageInstallation({
+      'bundle-a': { patch: '- insert:\n    - id: a\n      name: pkg-a\n' },
+      'mixed-bundle': { patch: '- insert:\n    - id: mixed\n      name: pkg-mixed\n', legacy: true },
+    })
+    // A bundle whose own manifest carries an empty neo section beside dsh.bundle.
+    const mixedManifest = join(anchor, '..', 'node_modules', 'mixed-bundle', 'package.json')
+    writeFileSync(mixedManifest, JSON.stringify({
+      ...JSON.parse(readFileSync(mixedManifest, 'utf8')) as Record<string, unknown>,
+      neo: {},
+    }))
+    const layersOf = (sections: Record<string, unknown>): string[] => {
+      const { home } = stageProfile('demo', sections)
+      return loadProfile('t', 'demo', anchor, home).layers.map(layer => layer.packageName)
+    }
+    const legacy = { profile: { bundles: ['bundle-a', 'mixed-bundle'] } }
+    // A neo section that is empty, null, or declares another role hides nothing.
+    expect(layersOf({ neo: {}, dsh: legacy })).toEqual(['bundle-a', 'mixed-bundle'])
+    expect(layersOf({ neo: null, dsh: legacy })).toEqual(['bundle-a', 'mixed-bundle'])
+    expect(layersOf({ neo: { bundle: { patch: './own.yml' } }, dsh: legacy })).toEqual(['bundle-a', 'mixed-bundle'])
+    expect(layersOf({ neo: { profile: null }, dsh: legacy })).toEqual(['bundle-a', 'mixed-bundle'])
+    // Where both declare the role, neo wins whole: nothing is merged below it.
+    expect(layersOf({ neo: { profile: { bundles: ['bundle-a'] } }, dsh: legacy })).toEqual(['bundle-a'])
+    expect(layersOf({ neo: { profile: {} }, dsh: legacy })).toEqual([])
+  })
+
+  it('keeps the roles only the dsh section declared when normalizing moves the profile to neo', () => {
+    const anchor = stageInstallation({
+      '@neo/base': { patch: '[]\n' },
+      '@neo/headless': { patch: '[]\n' },
+    })
+    const { home, dir } = stageProfile('headless', {
+      neo: {},
+      dsh: {
+        profile: { bundles: ['@neo/base', '@neo/web-app', '@neo/headless'], note: 'kept' },
+        client: { platform: 'web' },
+      },
+    })
+    loadProfile('t', 'headless', anchor, home)
+    expect(readProfileManifest('t', dir)).toEqual({
+      name: 'headless',
+      neo: {
+        profile: { bundles: ['@neo/base', '@neo/headless'], note: 'kept' },
+        client: { platform: 'web' },
+      },
+    })
+  })
+
+  it('rejects a bundle list that is not an array of package names, naming the file and the key only', () => {
+    const anchor = stageInstallation({})
+    // Three characters: the length of the installation-owned headless tuple.
+    const asString = stageProfile('headless', { neo: { profile: { bundles: '@@@' } } })
+    const stringAttempt = (): unknown => loadProfile('t', 'headless', anchor, asString.home)
+    expect(stringAttempt).toThrow(
+      `t: profile manifest ${join(asString.dir, 'package.json')} must hold an array of package names at neo.profile.bundles`,
+    )
+    expect(stringAttempt).not.toThrow(/@@@/)
+    const mixedTypes = stageProfile('demo', { neo: {}, dsh: { profile: { bundles: ['bundle-a', 7] } } })
+    expect(() => loadProfile('t', 'demo', anchor, mixedTypes.home)).toThrow(
+      `t: profile manifest ${join(mixedTypes.dir, 'package.json')} must hold an array of package names at dsh.profile.bundles`,
+    )
+    // Rejected before anything is written.
+    expect(readProfileManifest('t', asString.dir)).toEqual({ name: 'headless', neo: { profile: { bundles: '@@@' } } })
+    // A null list reads as no list, as it did before the check.
+    const asNull = stageProfile('demo', { neo: { profile: { bundles: null } } })
+    expect(loadProfile('t', 'demo', anchor, asNull.home).layers).toEqual([])
+  })
 })
 
 describe('neo manifest section', () => {
-  it('prefers neo over the pre-rename dsh section', () => {
-    expect(neoManifestSection({ neo: { bundle: { patch: 'a' } }, dsh: { bundle: { patch: 'b' } } })?.bundle?.patch).toBe('a')
-    expect(neoManifestSection({ dsh: { bundle: { patch: 'b' } } })?.bundle?.patch).toBe('b')
+  it('resolves each role from neo, then from the pre-rename dsh section', () => {
+    expect(neoManifestSection({ neo: { bundle: { patch: 'a' } }, dsh: { bundle: { patch: 'b' } } })).toEqual({ bundle: { patch: 'a' } })
+    expect(neoManifestSection({ dsh: { bundle: { patch: 'b' } } })).toEqual({ bundle: { patch: 'b' } })
+    expect(neoManifestSection({ neo: {}, dsh: { profile: { bundles: ['x'] } } })).toEqual({ profile: { bundles: ['x'] } })
+    expect(neoManifestSection({ neo: { bundle: { patch: 'a' } }, dsh: { profile: { bundles: ['x'] } } }))
+      .toEqual({ bundle: { patch: 'a' }, profile: { bundles: ['x'] } })
     expect(neoManifestSection({ name: 'plain' })).toBeUndefined()
+    expect(neoManifestSection({ neo: {}, dsh: {} })).toBeUndefined()
   })
 
-  it('rewrites under neo, renaming only the generated pre-rename profile name', () => {
-    const section = { profile: { bundles: ['x'] } }
+  it('reads the bundle list as a copy, empty when no section declares one', () => {
+    const manifest: ProfileManifest = { dsh: { profile: { bundles: ['x'] } } }
+    const bundles = profileBundles('t', 'dir', manifest)
+    expect(bundles).toEqual(['x'])
+    expect(bundles).not.toBe(manifest.dsh?.profile?.bundles)
+    expect(profileBundles('t', 'dir', { name: 'plain' })).toEqual([])
+  })
+
+  it('stores the bundle list under neo, renaming only the generated pre-rename profile name', () => {
+    const neo = { profile: { bundles: ['x'] } }
     const dir = join('home', 'profiles', 'web')
-    expect(withNeoManifestSection(dir, { name: 'dsh-profile-web', dependencies: {}, dsh: { profile: { bundles: [] } } }, section))
-      .toEqual({ name: 'neo-profile-web', dependencies: {}, neo: section })
-    expect(withNeoManifestSection(dir, { name: 'my-profile', dsh: { profile: { bundles: [] } } }, section))
-      .toEqual({ name: 'my-profile', neo: section })
-    expect(withNeoManifestSection(dir, {}, section)).toEqual({ neo: section })
+    expect(withProfileBundles(dir, { name: 'dsh-profile-web', dependencies: {}, dsh: { profile: { bundles: [] } } }, ['x']))
+      .toEqual({ name: 'neo-profile-web', dependencies: {}, neo })
+    expect(withProfileBundles(dir, { name: 'my-profile', dsh: { profile: { bundles: [] } } }, ['x']))
+      .toEqual({ name: 'my-profile', neo })
+    expect(withProfileBundles(dir, {}, ['x'])).toEqual({ neo })
+  })
+
+  it('carries every role of the dsh section over to neo when it stores the bundle list', () => {
+    // File data: the section also holds roles other consumers own.
+    const manifest = JSON.parse(JSON.stringify({
+      neo: { bundle: { patch: './own.yml' } },
+      dsh: { profile: { bundles: ['a'], note: 'kept' }, client: { platform: 'web' }, bundle: { patch: './old.yml' } },
+    })) as ProfileManifest
+    expect(withProfileBundles(join('home', 'profiles', 'web'), manifest, ['a', 'b'])).toEqual({
+      neo: {
+        profile: { bundles: ['a', 'b'], note: 'kept' },
+        client: { platform: 'web' },
+        bundle: { patch: './own.yml' },
+      },
+    })
   })
 })
 
