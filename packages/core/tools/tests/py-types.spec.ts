@@ -238,6 +238,60 @@ describe('renderToolsSdkPy', () => {
     expect(jsonSchemaToPy({ $schema: 'http://json-schema.org/draft-07/schema#', type: 'integer' })).toBe('int')
   })
 
+  it('states the bounds of a field in a comment above it, after its description', () => {
+    const parameters = {
+      type: 'object',
+      properties: {
+        size: { type: 'integer', description: 'Rows per page', minimum: 1, maximum: 100 },
+        query: { type: 'string', minLength: 1 },
+        tags: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 16 } },
+        ratio: { type: 'number', exclusiveMinimum: 0, exclusiveMaximum: 1 },
+        plain: { type: 'boolean' },
+      },
+      required: ['size'],
+      additionalProperties: false,
+    }
+    const tool: ToolSdkSchema = {
+      name: 'page',
+      description: 'List one page.',
+      parameters,
+      output: {
+        type: 'object',
+        properties: { rows: { type: 'array', maxItems: 100, items: { type: 'string' } } },
+        required: ['rows'],
+        additionalProperties: false,
+      },
+    }
+    const text = renderToolsSdkPy([tool])
+    expect(text).toContain([
+      'class PageArgs(TypedDict):',
+      '    # Rows per page',
+      '    # Bounds: minimum 1, maximum 100',
+      '    size: int',
+      '    # Bounds: minLength 1',
+      '    query: NotRequired[str]',
+      '    # Bounds: maxItems 5, items: (maxLength 16)',
+      '    tags: NotRequired[list[str]]',
+      '    # Bounds: exclusiveMinimum 0, exclusiveMaximum 1',
+      '    ratio: NotRequired[float]',
+      '    plain: NotRequired[bool]',
+    ].join('\n'))
+    expect(text).toContain(['class PageOutput(TypedDict):', '    # Bounds: maxItems 100', '    rows: list[str]'].join('\n'))
+
+    // The comments are the whole difference from the same tool without bounds.
+    const bounds = new Set(['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'minLength', 'maxLength', 'minItems', 'maxItems'])
+    const unbounded = JSON.parse(JSON.stringify(tool, (key, value: unknown) => (bounds.has(key) ? undefined : value))) as ToolSdkSchema
+    expect(text.split('\n').filter(line => !line.includes('# Bounds: ')).join('\n')).toBe(renderToolsSdkPy([unbounded]))
+    expect(renderToolsSdkPy([unbounded])).not.toContain('Bounds')
+
+    // An annotation cannot express a bound: a bounded value keeps the one it had.
+    expect(jsonSchemaToPy({ type: 'integer', minimum: 1 })).toBe('int')
+    expect(jsonSchemaToPy({ type: 'string', maxLength: 4 })).toBe('str')
+    expect(jsonSchemaToPy({ type: 'array', minItems: 1, items: { type: 'number', exclusiveMinimum: 0 } })).toBe('list[float]')
+    // An object that has no class to carry comments states no bounds; they are enforced all the same.
+    expect(jsonSchemaToPy(parameters)).toBe('dict[str, Any]')
+  })
+
   it('prefixes Tool when a name CamelCases to a non-letter head, and degrades a malformed schema to Any', () => {
     const tool: ToolSdkSchema = {
       name: '1st-tool', // subscript path; CamelCases to "1stTool" → prefixed "Tool1stTool"

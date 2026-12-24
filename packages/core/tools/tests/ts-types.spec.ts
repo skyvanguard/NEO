@@ -60,6 +60,57 @@ describe('jsonSchemaToTs', () => {
     ].join('\n'))
   })
 
+  it('keeps the type a bounded value had and states the bounds above its property', () => {
+    // A type cannot express a bound: a bounded node renders as it did unbounded.
+    expect(jsonSchemaToTs({ type: 'integer', minimum: 1, maximum: 10 })).toBe('number')
+    expect(jsonSchemaToTs({ type: 'string', minLength: 1 })).toBe('string')
+    expect(jsonSchemaToTs({ type: 'array', maxItems: 3, items: { type: 'string', maxLength: 8 } })).toBe('string[]')
+    const schema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        count: { type: 'integer', description: 'How many to return', minimum: 1, maximum: 10 },
+        ratio: { type: 'number', exclusiveMinimum: 0, exclusiveMaximum: 1 },
+        name: { type: 'string', minLength: 1, maxLength: 64 },
+        tags: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 16 } },
+        nested: { type: 'object', additionalProperties: false, properties: { page: { type: 'integer', minimum: 1 } } },
+        either: { oneOf: [{ type: 'integer', minimum: 0 }, { type: 'null' }] },
+        plain: { type: 'string', description: 'No bounds' },
+        id: { type: 'integer', minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER },
+      },
+      required: ['count'],
+    }
+    const rendered = jsonSchemaToTs(schema)
+    expect(rendered).toBe([
+      '{',
+      '  /** How many to return */',
+      '  /** Bounds: minimum 1, maximum 10 */',
+      '  count: number;',
+      '  /** Bounds: exclusiveMinimum 0, exclusiveMaximum 1 */',
+      '  ratio?: number;',
+      '  /** Bounds: minLength 1, maxLength 64 */',
+      '  name?: string;',
+      '  /** Bounds: maxItems 5, items: (maxLength 16) */',
+      '  tags?: string[];',
+      '  nested?: {',
+      '    /** Bounds: minimum 1 */',
+      '    page?: number;',
+      '  };',
+      // A bound on a union branch is enforced and not described.
+      '  either?: number | null;',
+      '  /** No bounds */',
+      '  plain?: string;',
+      // The safe-integer range a generator writes on every integer is not stated.
+      '  id?: number;',
+      '}',
+    ].join('\n'))
+    // The comments are the whole difference from the same schema without bounds.
+    const bounds = new Set(['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'minLength', 'maxLength', 'minItems', 'maxItems'])
+    const unbounded = JSON.parse(JSON.stringify(schema, (key, value: unknown) => (bounds.has(key) ? undefined : value))) as unknown
+    expect(rendered.split('\n').filter(line => !line.includes('/** Bounds: ')).join('\n')).toBe(jsonSchemaToTs(unbounded))
+    expect(jsonSchemaToTs(unbounded)).not.toContain('Bounds')
+  })
+
   it('is total: unsupported or hostile constructs degrade to unknown, never throw', () => {
     const cases: unknown[] = [
       undefined,
@@ -212,5 +263,38 @@ describe('renderToolsSdk', () => {
     // A keyword the subset does not implement still costs the whole signature.
     const patterned = { ...declared, parameters: { ...declared.parameters, properties: { message: { type: 'string', pattern: '^a' } } } }
     expect(renderToolsSdk([patterned])).toContain('  echo: unknown;')
+  })
+
+  it('types a tool whose schemas carry bounds, and states them above each bounded property', () => {
+    const tool: ToolSdkSchema = {
+      name: 'page',
+      description: 'List one page.',
+      parameters: {
+        type: 'object',
+        properties: {
+          size: { type: 'integer', description: 'Rows per page', minimum: 1, maximum: 100 },
+          query: { type: 'string', minLength: 1 },
+        },
+        required: ['size'],
+      },
+      output: {
+        type: 'object',
+        properties: { rows: { type: 'array', maxItems: 100, items: { type: 'string' } } },
+        required: ['rows'],
+        additionalProperties: false,
+      },
+    }
+    const text = renderToolsSdk([tool])
+    expect(text).toContain([
+      '  /** List one page. */',
+      '  page: {',
+      '    /** Rows per page */',
+      '    /** Bounds: minimum 1, maximum 100 */',
+      '    size: number;',
+      '    /** Bounds: minLength 1 */',
+      '    query?: string;',
+      '  } & Record<string, JsonValue>;',
+    ].join('\n'))
+    expect(text).toContain(['  page: {', '    /** Bounds: maxItems 100 */', '    rows: string[];', '  };'].join('\n'))
   })
 })

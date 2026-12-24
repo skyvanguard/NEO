@@ -1,8 +1,9 @@
 /**
  * Value bounds of the enforced JSON Schema subset: the keyword tables, the
  * well-formedness checks `assertSupportedJsonSchema` runs on a bounded node,
- * and the checks `validateJsonSchemaValue` runs on a number, a string's
- * length, and an array's size.
+ * the checks `validateJsonSchemaValue` runs on a number, a string's length,
+ * and an array's size, and the description of a property's bounds that the
+ * generated Code Mode SDK prints.
  * @module dsh-tools/json-schema-bounds
  */
 
@@ -42,7 +43,7 @@ interface NumericBoundKind {
 type CountBounds = typeof LENGTH_BOUNDS | typeof ITEM_BOUNDS
 
 /** The fields this module reads from an asserted schema node. */
-type BoundedNode = { readonly [K in BoundKeyword]?: number }
+type BoundedNode = { readonly [K in BoundKeyword]?: number } & { readonly items?: BoundedNode }
 
 /** The own fields of a schema node that has not been asserted yet. */
 type UnassertedNode = Readonly<Record<string, unknown>>
@@ -212,4 +213,48 @@ export function lengthBoundViolations(node: BoundedNode, value: string, label: s
  */
 export function itemBoundViolations(node: BoundedNode, size: number, label: string): string[] {
   return countBoundViolations(node, size, label, ITEM_BOUNDS)
+}
+
+/**
+ * Whether a bound is the edge of the safe-integer range. A schema generator
+ * writes that pair on every integer field to say "any integer", so stating it
+ * above each one would tell the model nothing about the tool.
+ */
+function isSafeIntegerEdge(key: BoundKeyword, bound: number): boolean {
+  return (key === 'minimum' && bound === Number.MIN_SAFE_INTEGER) || (key === 'maximum' && bound === Number.MAX_SAFE_INTEGER)
+}
+
+/**
+ * Describe the bounds on a property's value for the comment the generated SDK
+ * puts above that property: the node's own, then those of its items in
+ * parentheses after `items:`, through any depth of nested arrays. Keywords
+ * keep their JSON Schema names, so the text matches the native schema. The
+ * safe-integer range is enforced like any bound and left out of the text. A
+ * bound on a union branch is not described: the walk follows `items` only,
+ * which keeps it a loop and its text linear in the nesting depth.
+ * @param schema - one node of an asserted schema.
+ * @returns the description, or `undefined` when neither the node nor its items declare a bound it states.
+ */
+export function describeJsonSchemaBounds(schema: BoundedNode): string | undefined {
+  const levels: string[] = []
+  let deepest = -1
+  for (let node: BoundedNode | undefined = schema; node !== undefined; node = Object.hasOwn(node, 'items') ? node.items : undefined) {
+    const own: string[] = []
+    for (const key of BOUND_KEYWORDS) {
+      const bound = ownBound(node, key)
+      if (bound !== undefined && !isSafeIntegerEdge(key, bound)) own.push(`${key} ${bound}`)
+    }
+    if (own.length > 0) deepest = levels.length
+    levels.push(own.join(', '))
+  }
+  if (deepest < 0) return undefined
+  const parts: string[] = []
+  let outer = ''
+  for (const [depth, own] of levels.slice(0, deepest + 1).entries()) {
+    if (depth > 0) parts.push(outer === '' ? 'items: (' : ', items: (')
+    parts.push(own)
+    outer = own
+  }
+  parts.push(')'.repeat(deepest))
+  return parts.join('')
 }

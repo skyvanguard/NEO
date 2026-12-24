@@ -6,7 +6,7 @@ import {
   type JsonSchemaNode,
   type JsonSchemaType,
 } from '../src/index.ts'
-import { codePointLength } from '../src/json-schema-bounds.ts'
+import { codePointLength, describeJsonSchemaBounds } from '../src/json-schema-bounds.ts'
 
 /**
  * Value bounds of the enforced subset: where each keyword may sit, what a
@@ -422,5 +422,82 @@ describe('item bounds on an array', () => {
       .toEqual(['"arguments" must have at least 1 character (got 0)'])
     expect(validateJsonSchemaValue(asserted({ type: 'integer', exclusiveMinimum: 0 }), 0, ''))
       .toEqual(['"arguments" must be greater than 0'])
+  })
+})
+
+describe('describeJsonSchemaBounds', () => {
+  it('describes nothing for a node without bounds', () => {
+    for (const schema of [
+      {},
+      { type: 'string', enum: ['a'], description: 'minimum 3' },
+      { type: 'integer', const: 5, default: 5 },
+      { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+      { type: 'object', properties: { inner: { type: 'integer', minimum: 1 } } },
+      { oneOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }] },
+    ]) {
+      expect(describeJsonSchemaBounds(asserted(schema)), JSON.stringify(schema)).toBeUndefined()
+    }
+  })
+
+  it('lists a node\'s bounds under their JSON Schema names, in a fixed order', () => {
+    expect(describeJsonSchemaBounds(asserted({ type: 'integer', maximum: 100, minimum: 1 }))).toBe('minimum 1, maximum 100')
+    const everyNumericBound = { type: 'number', exclusiveMaximum: 1, maximum: 2, exclusiveMinimum: -0.5, minimum: -1e21 }
+    expect(describeJsonSchemaBounds(asserted(everyNumericBound)))
+      .toBe('minimum -1e+21, exclusiveMinimum -0.5, maximum 2, exclusiveMaximum 1')
+    expect(describeJsonSchemaBounds(asserted({ type: 'string', maxLength: 64, minLength: 0 }))).toBe('minLength 0, maxLength 64')
+    expect(describeJsonSchemaBounds(asserted({ type: 'array', maxItems: 50 }))).toBe('maxItems 50')
+  })
+
+  it('follows items through nested arrays, each level in its own parentheses', () => {
+    expect(describeJsonSchemaBounds(asserted({ type: 'array', minItems: 1, maxItems: 50, items: { type: 'string', maxLength: 512 } })))
+      .toBe('minItems 1, maxItems 50, items: (maxLength 512)')
+    expect(describeJsonSchemaBounds(asserted({ type: 'array', items: { type: 'integer', minimum: 0, maximum: 9 } })))
+      .toBe('items: (minimum 0, maximum 9)')
+    expect(describeJsonSchemaBounds(asserted({ type: 'array', items: { type: 'array', items: { type: 'integer', minimum: 0 } } })))
+      .toBe('items: (items: (minimum 0))')
+    // Two array levels can carry the same keyword: the parentheses say which level each belongs to.
+    expect(describeJsonSchemaBounds(asserted({ type: 'array', items: { type: 'array', maxItems: 1, items: { type: 'string', maxLength: 4 } } })))
+      .toBe('items: (maxItems 1, items: (maxLength 4))')
+    expect(describeJsonSchemaBounds(asserted({
+      type: 'array',
+      maxItems: 2,
+      items: { type: 'array', items: { type: 'array', minItems: 3, items: { type: 'number', exclusiveMaximum: 1 } } },
+    }))).toBe('maxItems 2, items: (items: (minItems 3, items: (exclusiveMaximum 1)))')
+    // Levels below the deepest bounded one add nothing.
+    expect(describeJsonSchemaBounds(asserted({ type: 'array', maxItems: 2, items: { type: 'array', items: { type: 'string' } } })))
+      .toBe('maxItems 2')
+  })
+
+  it('leaves out the safe-integer range a generator writes on every integer, and still enforces it', () => {
+    const anyInteger = { type: 'integer', minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER }
+    expect(describeJsonSchemaBounds(asserted(anyInteger))).toBeUndefined()
+    expect(describeJsonSchemaBounds(asserted({ type: 'array', maxItems: 3, items: anyInteger }))).toBe('maxItems 3')
+    // Only that pair of values, each on its own keyword: any other bound is stated.
+    expect(describeJsonSchemaBounds(asserted({ type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER }))).toBe('minimum 1')
+    expect(describeJsonSchemaBounds(asserted({ type: 'integer', minimum: Number.MIN_SAFE_INTEGER, maximum: 10 }))).toBe('maximum 10')
+    expect(describeJsonSchemaBounds(asserted({ type: 'integer', minimum: Number.MAX_SAFE_INTEGER })))
+      .toBe(`minimum ${Number.MAX_SAFE_INTEGER}`)
+    expect(describeJsonSchemaBounds(asserted({ type: 'integer', exclusiveMaximum: Number.MAX_SAFE_INTEGER })))
+      .toBe(`exclusiveMaximum ${Number.MAX_SAFE_INTEGER}`)
+    expect(check(anyInteger, 2 ** 53)).toEqual([`"value" must be at most ${Number.MAX_SAFE_INTEGER}`])
+    expect(check(anyInteger, -(2 ** 53))).toEqual([`"value" must be at least ${Number.MIN_SAFE_INTEGER}`])
+    expect(check(anyInteger, Number.MAX_SAFE_INTEGER)).toEqual([])
+  })
+
+  it('reads own bounds only', () => {
+    const prototype = { minimum: 1, items: { type: 'string', maxLength: 1 } }
+    const inherited = Object.assign(Object.create(prototype) as JsonSchemaNode, { type: 'integer' })
+    expect(inherited.minimum).toBe(1)
+    expect(describeJsonSchemaBounds(inherited)).toBeUndefined()
+  })
+
+  it('walks a deeply nested array without recursion', () => {
+    const DEPTH = 50_000
+    let schema: JsonSchemaNode = { type: 'integer', minimum: 0 }
+    for (let level = 0; level < DEPTH; level++) schema = { type: 'array', items: schema }
+    const described = describeJsonSchemaBounds(schema)
+    expect(described).toHaveLength('items: ()'.length * DEPTH + 'minimum 0'.length)
+    expect(described?.startsWith('items: (items: (')).toBe(true)
+    expect(described?.endsWith(`items: (minimum 0${')'.repeat(DEPTH)}`)).toBe(true)
   })
 })
