@@ -10,7 +10,7 @@ This is an **implementation** package: it registers a provider into `ctx.web`, i
 
 The provider owns **safe resource retrieval**: URL validation, HTTP transport, redirect policy, a resource-backstop timeout, abort propagation, byte caps, charset decoding, content-type classification, and binary rejection, with one exception: a PDF is returned, as the bytes received. `@neo/tool-web` owns **presentation** (HTML→markdown, the text of a PDF, returning the text in parts). A non-2xx HTTP response is a *result* (status code + body), not an error; `WebError` is reserved for failures to safely retrieve or represent the resource.
 
-The provider's `timeoutMs` is a resource backstop for direct `ctx.web.fetch()` callers and misconfigured deployments, not the model-facing tool-call budget. [`dsh-tool-call-timeout-policy`](../../guard/timeout-policy/README.md) owns the `web_fetch` tool-call budget by arming `exec.signal`.
+The provider's `timeoutMs` is a resource backstop for direct `ctx.web.fetch()` callers and misconfigured deployments, not the model-facing tool-call budget. [`@neo/tool-call-timeout-policy`](../../guard/timeout-policy/README.md) owns the `web_fetch` tool-call budget by arming `exec.signal`.
 
 A shipping web-tool deployment sets the provider backstop above the tool budget, so model calls normally return `TOOL_TIMEOUT`. If the outer deadline reaches the provider first, the provider reports `WEB_ABORTED` and the outer policy replaces it with `TOOL_TIMEOUT`. `WEB_FETCH_TIMEOUT` therefore identifies a direct service caller whose provider budget elapsed.
 
@@ -67,7 +67,7 @@ Any other code is followed by the cause's own message. An error without a code i
 | `maxUrlLength` | `2048` | Maximum accepted request URL length. |
 | `maxResponseBytes` | `5_000_000` | Maximum size in bytes of a text or HTML body. A response that declares a longer `Content-Length` is refused with `WEB_FETCH_TOO_LARGE`; one that declares none and grows past the cap is cut there and the result says `truncated`. This is the only size limit on text: the whole decoded text of what was downloaded is returned. |
 | `maxPdfBytes` | `20_000_000` | Maximum size in bytes of a PDF. A larger one is refused with `WEB_FETCH_TOO_LARGE` whether or not it declares its length, and is never cut: a PDF keeps its cross-reference table at its end, so the first bytes of a larger file cannot be parsed. |
-| `timeoutMs` | `30_000` | Fetch timeout within Node's timer range — a resource backstop for direct `ctx.web.fetch()` callers, not the model-facing tool-call budget (that is `dsh-tool-call-timeout-policy`). |
+| `timeoutMs` | `30_000` | Fetch timeout within Node's timer range — a resource backstop for direct `ctx.web.fetch()` callers, not the model-facing tool-call budget (that is `@neo/tool-call-timeout-policy`). |
 | `maxRedirects` | `5` | Maximum same-host redirect hops (`0` follows none, the `http` to `https` upgrade included). |
 | `userAgent` | `NEO/0.1` | `User-Agent` header. |
 | `allowPrivateAddresses` | `false` | Skip the private-address guard, for a deployment authorized to target internal infrastructure or a loopback test server. |

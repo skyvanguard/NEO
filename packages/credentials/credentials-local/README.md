@@ -1,4 +1,4 @@
-# dsh-credentials-local
+# @neo/credentials-local
 
 English | [中文](README.zh.md)
 
@@ -11,7 +11,7 @@ File-backed [credentials](../credentials/README.md) provider: four layers, one h
 | `<invocation cwd>/.env` | `project-env` | not here | over the user `.env` |
 | `$NEO_HOME/.env` | `user-env` | not here | otherwise |
 
-The launching environment wins because a per-run override (`LLM_API_KEY=… dsh`, a CI secret, a container `-e`) is operator intent for this run — and because it cannot be edited from inside, it must be *visibly* read-only: `describe()` reports `source: 'env', writable: false`, and `set`/`unset` reject instead of writing a change the reader would never see.
+The launching environment wins because a per-run override (`LLM_API_KEY=… neo`, a CI secret, a container `-e`) is operator intent for this run — and because it cannot be edited from inside, it must be *visibly* read-only: `describe()` reports `source: 'env', writable: false`, and `set`/`unset` reject instead of writing a change the reader would never see.
 
 Everything below it loses to the managed store, so a key written by the Models page takes effect immediately even when an older key sits in a `.env`. Those two layers still resolve when nothing is stored, and `describe()` names them `project-env` or `user-env` with `writable: true` — storing a key replaces them as the effective source.
 
@@ -39,7 +39,7 @@ The document holds credentials only, so every deviation is a rejection rather th
 
 A rejection never repeats a value written where a value belongs. The YAML parser's own message quotes the offending source line, so a syntax error carries only the parser's error code and position. The parser also accepts an alias whose anchor is missing and fails only when the document is read, with a message that repeats the alias name; an unquoted value that starts with `*` is such an alias, so that failure is reported without the parser's message, as the likely cause rather than a certain one: reading can also fail on more aliases than the parser expands. Every other rejection repeats a key only after it passed the reference grammar. A key and a value written the wrong way round, or an alias written as a key, put a stored value where the name belongs, so a key outside the grammar is described by its line and column, and the parser's own warnings, which quote a collection written as a key, are turned off. A key that passes the grammar is still repeated, so a stored value shaped like an identifier, as many tokens are, and written where the name belongs is admitted as a name: it can appear in a rejection, among the names the store lists, and in logs. The parser's `LOG_TOKENS` and `LOG_STREAM` environment variables print the raw document and are outside this package's control; leave them unset.
 
-Writes patch the parsed document rather than rebuilding it, so comments and the formatting of every untouched entry survive. A comment directly above an entry is that entry's annotation and is removed with it. Every write first re-reads the document under the cross-process writer lock of [`dsh-atomic-write`](../../util/atomic-write/README.md) and publishes anything it had not observed, then commits atomically with mode `0600` under an owner-only (`0700`) directory — so a concurrent writer or an external edit inside the watcher's debounce window is folded in rather than overwritten. An on-disk document that no longer parses fails the write instead of overwriting content the provider could not understand.
+Writes patch the parsed document rather than rebuilding it, so comments and the formatting of every untouched entry survive. A comment directly above an entry is that entry's annotation and is removed with it. Every write first re-reads the document under the cross-process writer lock of [`@neo/atomic-write`](../../util/atomic-write/README.md) and publishes anything it had not observed, then commits atomically with mode `0600` under an owner-only (`0700`) directory — so a concurrent writer or an external edit inside the watcher's debounce window is folded in rather than overwritten. An on-disk document that no longer parses fails the write instead of overwriting content the provider could not understand.
 
 Any string value round-trips, multi-line values included, so no entry is unwritable for want of a quoting style. An empty stored value is absent, per the seam rule — which is why an empty string in the document is rejected outright: `unset` removes a key, it does not blank it.
 
@@ -70,4 +70,4 @@ No direct invalidation; credentials never enter a request prefix.
 - **Same-reference concurrent writes are last-write-wins** — the writer lock and the read-modify-write keep concurrent writers from dropping each other's entries, but two writers editing one reference still resolve to the later write; there is no revision check.
 - **A same-UID process can read the document** — see [Security boundary](#security-boundary): the file-effect sandbox modes do not deny reads, and an OS-keychain provider is deferred.
 - **Environment changes are invisible** — the snapshot is frozen at launch, so a variable exported after startup reaches neither resolution nor `describe`; changing an environment-sourced credential takes a restart.
-- **Atomic, not crash-durable** — inherited from `dsh-atomic-write`; the store re-reads on boot.
+- **Atomic, not crash-durable** — inherited from `@neo/atomic-write`; the store re-reads on boot.
