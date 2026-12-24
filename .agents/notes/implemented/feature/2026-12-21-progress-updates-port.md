@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-NEO is used for long, multi-step autonomous work (coding, pentest, research). Without an explicit instruction, the agent tends to work silently across many tool calls and only speak at the end, so the user cannot follow along or interrupt early. Upstream deepseek-harness added a `progress-updates` context plugin (commit `4ed4fe5b48`) for exactly this, but the fork shares no merge-base with upstream and its system-prompt API diverged, so the feature has to be reimplemented by hand.
+NEO is used for long, multi-step autonomous work (coding, pentest, research). Without an explicit instruction, the agent tends to work silently across many tool calls and only speak at the end, so the user cannot follow along or interrupt early. Upstream added a `progress-updates` context plugin (commit `4ed4fe5b48`) for exactly this, but the fork shares no merge-base with upstream and its system-prompt API diverged, so the feature has to be reimplemented by hand.
 
 ## Decision
 
