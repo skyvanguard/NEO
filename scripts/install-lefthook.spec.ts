@@ -543,13 +543,13 @@ describe('worktree-local Lefthook installer', { timeout: 15_000 }, () => {
   it('refuses dormant repository extensions before upgrading the repository format', async () => {
     const fixture = createFixture()
     const commonConfig = join(commonDirectory(fixture), 'config')
-    git(fixture, fixture.main, ['config', 'extensions.dshUnknown', 'true'])
+    git(fixture, fixture.main, ['config', 'extensions.neoUnknown', 'true'])
     expect(gitResult(fixture, fixture.main, ['status', '--porcelain']).status).toBe(0)
 
     const result = await runInstaller(fixture, fixture.main)
 
     expect(result.status).toBe(1)
-    expect(result.stderr).toContain('dormant repository extension extensions.dshunknown')
+    expect(result.stderr).toContain('dormant repository extension extensions.neounknown')
     expect(git(fixture, fixture.main, [
       'config', '--file', commonConfig, '--get', 'core.repositoryFormatVersion',
     ])).toBe('0')
@@ -751,7 +751,7 @@ describe('worktree-local Lefthook installer', { timeout: 15_000 }, () => {
   })
 
   for (const includeKey of ['include.path', 'includeIf.onbranch:conditional.path']) {
-    for (const key of ['core.worktree', 'core.bare', 'extensions.dshunknown']) {
+    for (const key of ['core.worktree', 'core.bare', 'extensions.neounknown']) {
       it(`ignores ${key} loaded through ${includeKey}`, async () => {
         const fixture = createFixture()
         const commonConfig = join(commonDirectory(fixture), 'config')
@@ -816,9 +816,9 @@ describe('worktree-local Lefthook installer', { timeout: 15_000 }, () => {
     const fixture = createFixture()
 
     const result = await runInstaller(fixture, fixture.main, {
-      NEO_TEST_FORBIDDEN_GIT_CONFIG_KEY: 'dsh.testSentinel',
+      NEO_TEST_FORBIDDEN_GIT_CONFIG_KEY: 'neo.testSentinel',
       GIT_CONFIG_COUNT: '1',
-      GIT_CONFIG_KEY_0: 'dsh.testSentinel',
+      GIT_CONFIG_KEY_0: 'neo.testSentinel',
       GIT_CONFIG_VALUE_0: 'must-not-reach-lefthook',
     })
 
