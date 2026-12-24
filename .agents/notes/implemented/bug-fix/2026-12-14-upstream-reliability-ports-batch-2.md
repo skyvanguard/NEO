@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-The fork shares no commit with upstream deepseek-harness, so every upstream fix is reimplemented against the fork's code; the [first batch](2026-11-28-upstream-reliability-ports.md) records why. A triage of the upstream commits up to `bb6cdc3826` (2026-12-12) found eight more defects that exist in this fork:
+The fork shares no commit with the upstream repository, so every upstream fix is reimplemented against the fork's code; the [first batch](2026-11-28-upstream-reliability-ports.md) records why. A triage of the upstream commits up to `bb6cdc3826` (2026-12-12) found eight more defects that exist in this fork:
 
 - A tool call whose streamed argument text was cut short or malformed reached its tool with whatever prefix pi-ai's truncating parser accepted: a shorter command, a missing field.
 - A tool body or wrapper that rethrew the aborted signal's reason, a cancellation cause without a message, produced the tool result `[object Object]`.

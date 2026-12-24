@@ -8,7 +8,7 @@ The `bash` and `pwsh` tools take a `description`: one line that labels the call 
 
 In Code Mode a shell call is a line of a `run_code` program, such as `await tools.bash({ command })`. The rejected call throws inside the program, the program ends on that error unless it catches it, and the model has to submit the whole program again with a label that the command does not use.
 
-Upstream deepseek-harness corrected the same defect in 8cf7820f06 for `bash` and in a4b3f48284 for `pwsh`. The fork shares no commit with upstream, so the fix is reimplemented here; the [first batch of ports](2026-11-28-upstream-reliability-ports.md) records why.
+The upstream repository corrected the same defect in 8cf7820f06 for `bash` and in a4b3f48284 for `pwsh`. The fork shares no commit with upstream, so the fix is reimplemented here; the [first batch of ports](2026-11-28-upstream-reliability-ports.md) records why.
 
 ## Decision
 

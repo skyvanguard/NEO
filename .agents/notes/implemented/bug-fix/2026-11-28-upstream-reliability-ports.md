@@ -4,7 +4,7 @@ Status: implemented
 
 ## Problem
 
-The public history no longer shares a commit with upstream deepseek-harness, so no upstream fix applies with `git apply`, even with fuzz. A triage of the upstream commits between 2026-10-17 and 2026-11-22 found five fixes whose defect exists in this fork and matters for a local OpenAI-compatible model on one slot:
+The public history no longer shares a commit with the upstream repository, so no upstream fix applies with `git apply`, even with fuzz. A triage of the upstream commits between 2026-10-17 and 2026-11-22 found five fixes whose defect exists in this fork and matters for a local OpenAI-compatible model on one slot:
 
 - A compaction whose own summary request exceeded the context window failed outright. The region ceiling (`maxRegionTokens`) bounds the span from the token meter's estimate, and that estimate can undercount what the provider bills, so a session could keep growing until every request was refused.
 - `classifyPiAiError` scanned the whole failure message. A gateway `500` whose body quotes its upstream's `401` matched `AUTH`, which the retry policy does not retry, and a `413` stayed the unclassified `PI_AI_ERROR`.
