@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@neo/cordis'
 import AgentRegistry, { agentEvents } from '@neo/agent'
 import type { Agent, AgentHandle, CreateAgentOptions } from '@neo/agent'
+import { PresetMountError, UnknownPresetError } from '@neo/agent-presets'
 import { createUserMessage, ReasoningEffortId } from '@neo/llm'
 import type { LlmCallConfig } from '@neo/llm'
 import SessionStore from '@neo/session'
@@ -55,7 +56,7 @@ function liveAgent(
   id: string,
   turns: number,
   tail: Tail = 'none',
-  lineage: { parentSession?: SessionId; origin?: 'subagent' } = {},
+  lineage: { parentSession?: SessionId; origin?: 'subagent'; agentPreset?: string } = {},
 ): Session {
   const session = ctx.sessions.create(sid(id), { meta: { cwd: '/proj', ...lineage } })
   for (let turn = 1; turn <= turns; turn++) {
@@ -87,6 +88,78 @@ const api = (ctx: Context) => createApiProxy(ctx, {
 })
 
 describe('sessions.fork', () => {
+  describe('when the source preset is refused', () => {
+    /** A roster double: `resolve` and `mount` are all a fork asks of it. */
+    function roster(overrides: { resolve?: () => Promise<never>; mount?: () => Promise<never> }): never {
+      return {
+        resolve: (id?: string) => Promise.resolve({ id: id ?? 'coding' }),
+        mount: () => Promise.resolve(),
+        ...overrides,
+      } as never
+    }
+
+    it('reports a preset the roster no longer declares with its own code and publishes no child', async () => {
+      const ctx = await composed()
+      ctx.provide('agentPresets', roster({
+        resolve: () => Promise.reject(new UnknownPresetError('removed', ['coding'])),
+      }))
+      const source = liveAgent(ctx, 'session-removed-preset', 1, 'none', { agentPreset: 'removed' })
+      const create = vi.spyOn(ctx.agents, 'create')
+
+      const response = await api(ctx).sessions.fork(request({ sessionId: source.id }))
+
+      expect(response.result).toEqual({
+        ok: false,
+        error: {
+          code: 'agent-preset-not-found',
+          message: 'agent-presets: preset "removed" not found (available: coding)',
+          details: { agentPreset: 'removed', available: ['coding'] },
+        },
+      })
+      expect(create).not.toHaveBeenCalled()
+      await ctx.fiber.dispose()
+    })
+
+    it('reports a preset that fails to mount with its own code', async () => {
+      const ctx = await composed()
+      ctx.provide('agentPresets', roster({
+        mount: () => Promise.reject(new PresetMountError('broken', 'agent.cordis.yml has no rows')),
+      }))
+      const source = liveAgent(ctx, 'session-broken-preset', 1, 'none', { agentPreset: 'broken' })
+
+      const response = await api(ctx).sessions.fork(request({ sessionId: source.id }))
+
+      expect(response.result).toMatchObject({
+        ok: false,
+        error: {
+          code: 'agent-preset-invalid',
+          details: { agentPreset: 'broken', reason: 'agent.cordis.yml has no rows' },
+        },
+      })
+      await ctx.fiber.dispose()
+    })
+
+    it('reports any other failure to resolve the preset as internal', async () => {
+      const ctx = await composed()
+      ctx.provide('agentPresets', roster({
+        resolve: () => Promise.reject(new Error('preset root unreadable')),
+      }))
+      const source = liveAgent(ctx, 'session-unreadable-roster', 1)
+
+      const response = await api(ctx).sessions.fork(request({ sessionId: source.id }))
+
+      expect(response.result).toEqual({
+        ok: false,
+        error: {
+          code: 'internal',
+          message: 'failed to resolve the agent preset of session "session-unreadable-roster": Error: preset root unreadable',
+          details: {},
+        },
+      })
+      await ctx.fiber.dispose()
+    })
+  })
+
   it('cuts at the anchored completed turn and records lineage and cwd', async () => {
     const ctx = await composed()
     const source = liveAgent(ctx, 'session-source', 2)
