@@ -151,7 +151,7 @@ describe('WorkerThreadCodeRuntime — programs and bindings (real workers)', () 
     ])
     expect(result.error?.message).toContain('The program did not run.')
     // The strip wrapper is the runtime's own text: no line of it is shown.
-    expect(result.error?.message).not.toContain('__dsh_program__')
+    expect(result.error?.message).not.toContain('__neo_program__')
   })
 
   it('reports a program cut short by where it stops, not by the wrapper that closes it', async () => {
@@ -926,7 +926,7 @@ describe('WorkerThreadCodeRuntime — seam misuse and lifecycle', () => {
     await expect(run([namespace('tools', 'CallError', '__dict__')])).rejects.toThrow(/member property.*not usable/)
     // The Python backend's owned globals are refused here too (shared
     // RESERVED_BINDING_GLOBALS), keeping namespace lists backend-portable.
-    await expect(runtime.run({ program: 'return 1', bindings: [{ global: '__dsh_main__', functions: {} }] }))
+    await expect(runtime.run({ program: 'return 1', bindings: [{ global: '__neo_main__', functions: {} }] }))
       .rejects.toThrow(/reserved binding global/)
   })
 

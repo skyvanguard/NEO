@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { describeStripFailure } from '../src/syntax-failure.ts'
 
 /** The wrapper `run()` strips a program in; the line the parser reports counts its first line. */
-const WRAPPER = { prefix: 'async function __dsh_program__() {\n', suffix: '\n}' }
+const WRAPPER = { prefix: 'async function __neo_program__() {\n', suffix: '\n}' }
 
 const NOT_RUN = 'The program did not run. Fix this and send the whole program again.'
 
@@ -49,7 +49,7 @@ describe('describeStripFailure — where the parser stopped', () => {
       '  |                                            ^^^^^^^^^^^',
       `${NOT_RUN}${HINT_STRING}`,
     ])
-    expect(description).not.toContain('__dsh_program__')
+    expect(description).not.toContain('__neo_program__')
   })
 
   it('shows no line before the first one: the wrapper is not part of the program', () => {
