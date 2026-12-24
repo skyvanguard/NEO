@@ -134,11 +134,27 @@ function legacyPersistName(name: string): string | undefined {
 }
 
 /**
+ * Write one entry.
+ * @param key - the storage key.
+ * @param value - the raw value.
+ * @returns false when the storage refuses the write (quota, private mode).
+ */
+function tryStore(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * Read a persisted value, adopting its pre-rename entry once: when `name`
  * (`neo.*`) is absent and its `dsh.*` spelling holds a value, that value moves
- * under `name` and the old entry is removed. When the move cannot be written
- * the value is still returned and the old entry stays, so the next load
- * retries. Keys outside the namespace have no legacy spelling.
+ * under `name` and the old entry is removed. The value is returned whether or
+ * not the move could be written, and a move that could not be written leaves
+ * the old entry in place, so the next load retries. Keys outside the namespace
+ * have no legacy spelling.
  * @param name - the store's persist key.
  * @returns the raw stored JSON, or null when neither spelling holds one.
  */
@@ -148,14 +164,21 @@ function readPersisted(name: string): string | null {
   if (raw !== null || legacyName === undefined) return raw
   const legacy = localStorage.getItem(legacyName)
   if (legacy === null) return null
-  try {
-    localStorage.setItem(name, legacy)
-  } catch {
-    // A refused write (quota: the move briefly holds the value twice) must not
-    // cost the saved state; reads above already succeeded, so nothing else throws here.
+  if (tryStore(name, legacy)) {
+    localStorage.removeItem(legacyName)
     return legacy
   }
+  // The copy was refused. Near the quota that is because it does not fit
+  // beside the original, and an original left in place would keep taking the
+  // room every later write of this store needs: persistence would stay stuck
+  // and each load would bring the old state back. Writing the original over
+  // itself needs no extra room, so a refusal of that means the storage takes
+  // no write at all and nothing can be moved now.
+  if (!tryStore(legacyName, legacy)) return legacy
+  // Both keys are the same length: with the original out of the way the value
+  // fits where it did. If it is refused all the same, the original goes back.
   localStorage.removeItem(legacyName)
+  if (!tryStore(name, legacy)) tryStore(legacyName, legacy)
   return legacy
 }
 

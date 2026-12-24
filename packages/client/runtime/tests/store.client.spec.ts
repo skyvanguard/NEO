@@ -12,6 +12,33 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+/**
+ * A localStorage double that refuses a write taking the stored characters
+ * (keys plus values) past `quota`, the way a browser refuses one past its
+ * origin quota. Overwriting an entry is charged only for the difference.
+ */
+function quotaStorage(quota: number, entries: [string, string][]): {
+  backing: Map<string, string>
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+} {
+  const backing = new Map(entries)
+  const sizeOf = (key: string, value: string | undefined): number => value === undefined ? 0 : key.length + value.length
+  const used = (): number => [...backing].reduce((sum, [key, value]) => sum + sizeOf(key, value), 0)
+  return {
+    backing,
+    storage: {
+      getItem: key => backing.get(key) ?? null,
+      setItem: (key, value) => {
+        if (used() - sizeOf(key, backing.get(key)) + sizeOf(key, value) > quota) {
+          throw new DOMException('quota', 'QuotaExceededError')
+        }
+        backing.set(key, value)
+      },
+      removeItem: (key) => { backing.delete(key) },
+    },
+  }
+}
+
 describe('createSnapshotStore', () => {
   it('applies update through a draft and preserves untouched branch references', () => {
     const store = createSnapshotStore(init())
@@ -165,6 +192,48 @@ describe('createSnapshotStore', () => {
     expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('flat')
     expect([...backing.entries()]).toEqual([['dsh.spec.view', JSON.stringify('flat')]])
     writable = true
+    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('flat')
+    expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify('flat')]])
+  })
+
+  it('moves the pre-rename value when the storage has no room for a second copy, and keeps persisting', () => {
+    const saved = 'a saved view that nearly fills the storage'
+    const { backing, storage } = quotaStorage(
+      'dsh.spec.view'.length + JSON.stringify(saved).length + 8,
+      [['dsh.spec.view', JSON.stringify(saved)]],
+    )
+    vi.stubGlobal('localStorage', storage)
+    const store = createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } })
+    expect(store.getSnapshot()).toBe(saved)
+    expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify(saved)]])
+    // With the old entry left in place this write would be refused for lack of
+    // room, and the next load would bring the old value back.
+    const persistenceError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    store.set(`${saved}!`)
+    expect(persistenceError).not.toHaveBeenCalled()
+    expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify(`${saved}!`)]])
+    expect(createSnapshotStore<string>('', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe(`${saved}!`)
+    persistenceError.mockRestore()
+  })
+
+  it('puts the pre-rename entry back when the new key is refused although there is room', () => {
+    const backing = new Map<string, string>([['dsh.spec.view', JSON.stringify('flat')]])
+    const writes: string[] = []
+    let refuseNewKey = true
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        writes.push(k)
+        if (refuseNewKey && k.startsWith('neo.')) throw new DOMException('refused', 'SecurityError')
+        backing.set(k, v)
+      },
+      removeItem: (k: string) => { backing.delete(k) },
+    })
+    expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('flat')
+    expect([...backing.entries()]).toEqual([['dsh.spec.view', JSON.stringify('flat')]])
+    // Copy refused, the storage proved writable, retry refused, original put back.
+    expect(writes).toEqual(['neo.spec.view', 'dsh.spec.view', 'neo.spec.view', 'dsh.spec.view'])
+    refuseNewKey = false
     expect(createSnapshotStore<string>('tree', { persist: { name: 'neo.spec.view' } }).getSnapshot()).toBe('flat')
     expect([...backing.entries()]).toEqual([['neo.spec.view', JSON.stringify('flat')]])
   })
