@@ -11,7 +11,7 @@
   overflow: hidden;
 }
 
-/* Running sweep (deepsuite ShimmerText pattern): a fixed-width glare band —
+/* Running sweep (upstream ShimmerText pattern): a fixed-width glare band —
    theme background at 60% — glides over the row content from off-left to
    off-right, washing glyphs and icon toward the background as it passes.
    ease-out with a 10% end hold gives each pass a beat before the next. */

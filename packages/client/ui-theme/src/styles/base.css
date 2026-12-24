@@ -1,5 +1,5 @@
 /* Base variables referenced by the token sheets and component CSS but defined
- * upstream (deepsuite theme/global.css) — supplied here so the composite
+ * upstream (theme/global.css) — supplied here so the composite
  * --neo-font-* variables resolve and motion rides the upstream curve. Code
  * font stack deliberately omits a bare `monospace` tail (Windows CJK falls
  * back to SimSun otherwise). */
