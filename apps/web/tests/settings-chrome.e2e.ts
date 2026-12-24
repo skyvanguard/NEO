@@ -26,6 +26,17 @@ const DIALOG_EXPECTED = join(SNAPSHOT_DIR, 'dialog.expected.md')
 const PLUGINS_EXPECTED = join(SNAPSHOT_DIR, 'plugins.expected.md')
 const PLUGIN_ROW_SELECTOR = '[data-plugin-entry$="ui-settings"]'
 const MODE = webSnapshotMode()
+const NO_BROWSER_ENTRIES = [null, null]
+
+/**
+ * The `localStorage` entries a browser-persisted store named `store` holds:
+ * the `dsh.` key a build from before the Host-backed preferences wrote, and
+ * the `neo.` key a persisted store writes today. A Host-backed preference
+ * keeps both empty: its only home is the Host's `settings.yaml`.
+ */
+async function browserEntries(target: Page, store: string): Promise<(string | null)[]> {
+  return await target.evaluate(name => [`dsh.${name}`, `neo.${name}`].map(key => localStorage.getItem(key)), store)
+}
 
 describe('web e2e: settings modal and General preferences', () => {
   let scaffold: WebScaffold
@@ -244,8 +255,8 @@ describe('web e2e: settings modal and General preferences', () => {
     interface ThemeState {
       attr: boolean
       background: string
-      /** Pre-migration localStorage key; the Host-backed world never writes it. */
-      legacy: string | null
+      /** Browser-store entries of the theme, old and current spelling; the Host-backed world writes neither. */
+      browserEntries: (string | null)[]
       themeColor: string | null
       themeColorCount: number
       token: string
@@ -256,7 +267,7 @@ describe('web e2e: settings modal and General preferences', () => {
       return {
         attr: document.body.hasAttribute('data-ds-dark-theme'),
         background: computed.backgroundColor,
-        legacy: localStorage.getItem('neo.theme'),
+        browserEntries: [localStorage.getItem('dsh.theme'), localStorage.getItem('neo.theme')],
         themeColor: metas[0]?.content ?? null,
         themeColorCount: metas.length,
         token: computed.getPropertyValue('--neo-alias-bg-base').trim(),
@@ -285,7 +296,7 @@ describe('web e2e: settings modal and General preferences', () => {
     await expect.poll(() => darkCube.getAttribute('aria-pressed'), { timeout: 5_000 }).toBe('true')
     const dark = await readState()
     expect(dark.attr).toBe(true)
-    expect(dark.legacy).toBeNull()
+    expect(dark.browserEntries).toEqual(NO_BROWSER_ENTRIES)
     expect(dark.token).not.toBe(light.token)
     expectThemeColorSynchronized(dark)
     await expect.poll(async () => readFile(join(scaffold.harnessHome, 'settings.yaml'), 'utf8'), { timeout: 5_000 })
@@ -300,7 +311,7 @@ describe('web e2e: settings modal and General preferences', () => {
     await page.emulateMedia({ colorScheme: 'light' })
     await expect.poll(async () => (await readState()).attr, { timeout: 5_000 }).toBe(true)
     const reloaded = await readState()
-    expect(reloaded.legacy).toBeNull()
+    expect(reloaded.browserEntries).toEqual(NO_BROWSER_ENTRIES)
     expectThemeColorSynchronized(reloaded)
 
     // A second live Host binds another ephemeral port but shares the same
@@ -316,7 +327,7 @@ describe('web e2e: settings modal and General preferences', () => {
       await secondPage.waitForSelector('[class*="frame"]', { timeout: 30_000 })
       await expect.poll(async () => (await readState(secondPage)).attr, { timeout: 5_000 }).toBe(true)
       const secondState = await readState(secondPage)
-      expect(secondState.legacy).toBeNull()
+      expect(secondState.browserEntries).toEqual(NO_BROWSER_ENTRIES)
       expectThemeColorSynchronized(secondState)
       expect(secondTripwire.pageErrors).toEqual([])
       expect(secondTripwire.warnings).toEqual([])
@@ -352,7 +363,7 @@ describe('web e2e: settings modal and General preferences', () => {
     await dialog.getByRole('button', { name: '排队发送' }).click()
     await page.getByRole('menuitem', { name: '插话发送' }).click()
     await dialog.getByRole('button', { name: '插话发送' }).waitFor({ timeout: 10_000 })
-    expect(await page.evaluate(() => localStorage.getItem('neo.conversation.busyEnter'))).toBeNull()
+    expect(await browserEntries(page, 'conversation.busyEnter')).toEqual(NO_BROWSER_ENTRIES)
     await expect.poll(async () => readFile(join(scaffold.harnessHome, 'settings.yaml'), 'utf8'), { timeout: 5_000 })
       .toMatch(/ui-conversation:\n\s+busyEnter: steer/)
     await page.keyboard.press('Escape')
@@ -375,7 +386,7 @@ describe('web e2e: settings modal and General preferences', () => {
       await secondPage.getByRole('button', { name: '设置', exact: true }).click()
       await secondPage.getByRole('dialog', { name: '设置' })
         .getByRole('button', { name: '插话发送' }).waitFor({ timeout: 10_000 })
-      expect(await secondPage.evaluate(() => localStorage.getItem('neo.conversation.busyEnter'))).toBeNull()
+      expect(await browserEntries(secondPage, 'conversation.busyEnter')).toEqual(NO_BROWSER_ENTRIES)
       expect(secondTripwire.pageErrors).toEqual([])
       expect(secondTripwire.warnings).toEqual([])
     } finally {
@@ -386,7 +397,7 @@ describe('web e2e: settings modal and General preferences', () => {
     await reloaded.getByRole('button', { name: '插话发送' }).click()
     await page.getByRole('menuitem', { name: '排队发送' }).click()
     await reloaded.getByRole('button', { name: '排队发送' }).waitFor({ timeout: 10_000 })
-    expect(await page.evaluate(() => localStorage.getItem('neo.conversation.busyEnter'))).toBeNull()
+    expect(await browserEntries(page, 'conversation.busyEnter')).toEqual(NO_BROWSER_ENTRIES)
     await expect.poll(async () => readFile(join(scaffold.harnessHome, 'settings.yaml'), 'utf8'), { timeout: 5_000 })
       .toMatch(/ui-conversation:\n\s+busyEnter: queue/)
     await page.keyboard.press('Escape')
@@ -410,7 +421,7 @@ describe('web e2e: settings modal and General preferences', () => {
     await enDialog.waitFor({ timeout: 10_000 })
     expect(await enDialog.getByRole('button', { name: 'General' }).getAttribute('aria-current')).toBe('true')
     await expect.poll(() => enDialog.getByText('Appearance', { exact: true }).count(), { timeout: 5_000 }).toBe(1)
-    expect(await page.evaluate(() => localStorage.getItem('neo.locale'))).toBeNull()
+    expect(await browserEntries(page, 'locale')).toEqual(NO_BROWSER_ENTRIES)
     await expect.poll(async () => readFile(join(scaffold.harnessHome, 'settings.yaml'), 'utf8'), { timeout: 5_000 })
       .toMatch(/locale:\n\s+preference: en/)
     // Reload keeps English; then restore zh so shared page state (and the
@@ -434,7 +445,7 @@ describe('web e2e: settings modal and General preferences', () => {
       await secondPage.getByRole('button', { name: 'Settings', exact: true }).click()
       await secondPage.getByRole('dialog', { name: 'Settings' })
         .getByRole('button', { name: 'English' }).waitFor({ timeout: 10_000 })
-      expect(await secondPage.evaluate(() => localStorage.getItem('neo.locale'))).toBeNull()
+      expect(await browserEntries(secondPage, 'locale')).toEqual(NO_BROWSER_ENTRIES)
       expect(secondTripwire.pageErrors).toEqual([])
       expect(secondTripwire.warnings).toEqual([])
     } finally {
@@ -446,7 +457,7 @@ describe('web e2e: settings modal and General preferences', () => {
     await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'English' }).click()
     await page.getByRole('menuitem', { name: '中文' }).click()
     await page.getByRole('dialog', { name: '设置' }).waitFor({ timeout: 10_000 })
-    expect(await page.evaluate(() => localStorage.getItem('neo.locale'))).toBeNull()
+    expect(await browserEntries(page, 'locale')).toEqual(NO_BROWSER_ENTRIES)
     await expect.poll(async () => readFile(join(scaffold.harnessHome, 'settings.yaml'), 'utf8'), { timeout: 5_000 })
       .toMatch(/locale:\n\s+preference: zh/)
     await page.keyboard.press('Escape')
@@ -463,7 +474,7 @@ describe('web e2e: settings modal and General preferences', () => {
     try {
       await enPage.goto(fresh.baseUrl, { waitUntil: 'load' })
       await enPage.waitForSelector('[class*="frame"]', { timeout: 30_000 })
-      expect(await enPage.evaluate(() => localStorage.getItem('neo.locale'))).toBeNull()
+      expect(await browserEntries(enPage, 'locale')).toEqual(NO_BROWSER_ENTRIES)
       await enPage.getByRole('button', { name: 'Settings', exact: true }).click()
       const dialog = enPage.getByRole('dialog', { name: 'Settings' })
       await dialog.waitFor({ timeout: 10_000 })
