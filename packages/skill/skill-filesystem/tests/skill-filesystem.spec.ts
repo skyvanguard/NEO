@@ -8,7 +8,7 @@ import { FileSystem, FsError, FsVersion, type FsDirEntry, type FsEditOutcome, ty
 import * as SkillFileSystem from '../src/index.ts'
 
 async function tempDir(name: string): Promise<string> {
-  return await import('node:fs/promises').then(fs => fs.mkdtemp(join(tmpdir(), `dsh-${name}-`)))
+  return await import('node:fs/promises').then(fs => fs.mkdtemp(join(tmpdir(), `neo-${name}-`)))
 }
 
 async function writeSkill(root: string, name: string, description: string, body = 'Use the skill.'): Promise<void> {
@@ -160,7 +160,7 @@ async function waitFor<T>(read: () => Promise<T>, accept: (value: T) => boolean)
   }
 }
 
-describe('dsh-skill-filesystem plugin exports', () => {
+describe('@neo/skill-filesystem plugin exports', () => {
   it('declares stable plugin metadata', () => {
     expect(SkillFileSystem.name).toBe('skill-filesystem')
     expect(SkillFileSystem.inject).toEqual(['skills'])
@@ -175,10 +175,10 @@ describe('FileSystemSkillProvider', () => {
     await mkdir(join(project, '.git'), { recursive: true })
 
     await writeSkill(join(home, '.agents/skills'), 'same', 'user agents skill')
-    await writeSkill(join(home, '.neo/skills'), 'same', 'user dsh skill')
+    await writeSkill(join(home, '.neo/skills'), 'same', 'user neo skill')
     await writeSkill(custom, 'same', 'custom skill')
     await writeSkill(join(project, '.agents/skills'), 'same', 'project agents skill')
-    await writeSkill(join(project, '.neo/skills'), 'same', 'project dsh skill')
+    await writeSkill(join(project, '.neo/skills'), 'same', 'project neo skill')
     await writeSkill(custom, 'custom-only', 'custom only')
     await writeSkill(join(home, '.neo/skills/.system'), 'hidden-system', 'hidden system')
 
@@ -194,7 +194,7 @@ describe('FileSystemSkillProvider', () => {
       'same',
     ])
     expect(skills.find(skill => skill.name === 'custom-only')?.description).toBe('custom only')
-    expect(skills.find(skill => skill.name === 'same')?.description).toBe('project dsh skill')
+    expect(skills.find(skill => skill.name === 'same')?.description).toBe('project neo skill')
     expect(skills.find(skill => skill.name === 'same')?.source).toBe('project-neo')
     expect(skills.find(skill => skill.name === 'hidden-system')).toBeUndefined()
     expect(skills.find(skill => skill.name === 'bundled-only')).toMatchObject({ source: 'bundled' })
@@ -816,7 +816,7 @@ describe('FileSystemSkillProvider', () => {
   })
 
   it('uses default home root resolution without exposing builtin skills', async () => {
-    const previousDshHome = process.env.NEO_HOME
+    const previousNeoHome = process.env.NEO_HOME
     const previousAgentsHome = process.env.NEO_AGENTS_HOME
     const previousBundledSkillDir = process.env.NEO_BUNDLED_SKILL_DIR
     const envHome = await tempDir('skill-env-home')
@@ -848,7 +848,7 @@ describe('FileSystemSkillProvider', () => {
       expect((await isolated.skills.list()).map(skill => skill.name)).toEqual(['custom-isolated-skill'])
       await isolated.fiber.dispose()
 
-      process.env.NEO_HOME = join(envHome, 'empty-dsh')
+      process.env.NEO_HOME = join(envHome, 'empty-neo')
       delete process.env.NEO_BUNDLED_SKILL_DIR
       process.env.NEO_AGENTS_HOME = join(envHome, 'empty-agents')
       const empty = new Context()
@@ -860,12 +860,12 @@ describe('FileSystemSkillProvider', () => {
       expect(new SkillFileSystem.FileSystemSkillProvider(empty, {
         signal: new AbortController().signal,
         invalidate() {},
-      }, { neoHome: join(envHome, 'empty-dsh') }).name).toBe('filesystem')
+      }, { neoHome: join(envHome, 'empty-neo') }).name).toBe('filesystem')
     } finally {
-      if (previousDshHome === undefined) {
+      if (previousNeoHome === undefined) {
         delete process.env.NEO_HOME
       } else {
-        process.env.NEO_HOME = previousDshHome
+        process.env.NEO_HOME = previousNeoHome
       }
       if (previousAgentsHome === undefined) {
         delete process.env.NEO_AGENTS_HOME

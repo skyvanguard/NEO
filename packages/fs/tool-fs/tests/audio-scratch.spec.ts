@@ -52,7 +52,7 @@ function useTempDir(dir: string): void {
 
 beforeAll(async () => {
   for (const name of TEMP_VARIABLES) former.set(name, process.env[name])
-  scratchDir = await mkdtemp(join(tmpdir(), 'dsh-audio-scratch-'))
+  scratchDir = await mkdtemp(join(tmpdir(), 'neo-audio-scratch-'))
 })
 
 afterEach(async () => {

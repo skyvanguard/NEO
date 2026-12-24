@@ -13,7 +13,7 @@ import ToolRuntime from '@neo/tools'
 import WebRuntime from '@neo/web'
 import * as toolWeb from '@neo/tool-web'
 
-describe('dsh-tool-web real-load-path guard', () => {
+describe('@neo/tool-web real-load-path guard', () => {
   it('has no default export and keeps name/inject/Config through unwrapExports', () => {
     expect('default' in toolWeb).toBe(false)
 

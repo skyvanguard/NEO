@@ -70,8 +70,8 @@ function colour(name: string): string[] {
 
 beforeAll(async () => {
   if (!HAS_FFMPEG) return
-  dir = await mkdtemp(join(tmpdir(), 'dsh-read-video-e2e-'))
-  home = await mkdtemp(join(tmpdir(), 'dsh-read-video-e2e-home-'))
+  dir = await mkdtemp(join(tmpdir(), 'neo-read-video-e2e-'))
+  home = await mkdtemp(join(tmpdir(), 'neo-read-video-e2e-home-'))
   // Red, green, blue, two seconds each, with a silent audio track.
   ffmpeg(
     ...colour('red'), ...colour('green'), ...colour('blue'), '-f', 'lavfi', '-i', 'anullsrc=r=8000:cl=mono',

@@ -22,7 +22,7 @@ import ToolRuntime from '@neo/tools'
 import LocalSubprocessRuntime from '@neo/subprocess-local'
 import * as toolFsSearch from '@neo/tool-fs-search'
 
-describe('dsh-tool-fs-search real-load-path guard', () => {
+describe('@neo/tool-fs-search real-load-path guard', () => {
   it('has no default export and keeps name/inject/Config through unwrapExports', () => {
     expect('default' in toolFsSearch).toBe(false)
 

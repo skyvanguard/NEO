@@ -41,8 +41,8 @@ let dir: string
 let home: string
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'dsh-attach-file-'))
-  home = await mkdtemp(join(tmpdir(), 'dsh-attach-file-home-'))
+  dir = await mkdtemp(join(tmpdir(), 'neo-attach-file-'))
+  home = await mkdtemp(join(tmpdir(), 'neo-attach-file-home-'))
 })
 afterEach(async () => {
   vi.restoreAllMocks()

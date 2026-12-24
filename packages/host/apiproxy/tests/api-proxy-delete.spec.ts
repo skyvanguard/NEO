@@ -87,7 +87,7 @@ interface DeleteHarness {
 async function harness(
   initial: { meta: SessionHeader; events: SessionEvent[] }[] = [],
 ): Promise<DeleteHarness> {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-apiproxy-delete-')))
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'neo-apiproxy-delete-')))
   const ctx = new Context()
   await ctx.plugin(SessionStore)
   await ctx.plugin(AgentRegistry)
@@ -195,7 +195,7 @@ function stageDir(root: string, name: string): string {
 
 describe('session.delete', () => {
   it('deletes a persisted session that is not attached, dropping its log and every registry reference', async () => {
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-apiproxy-delete-cold-')))
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'neo-apiproxy-delete-cold-')))
     const dir = stageDir(root, 'project')
     const sessionId = sid('session-cold-delete')
     const { api, removed, disposals } = await harness([
@@ -273,7 +273,7 @@ describe('session.delete', () => {
   })
 
   it('resumes a cold session through the resolver, tracks its handle, and disposes it on delete', async () => {
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-apiproxy-delete-resume-')))
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'neo-apiproxy-delete-resume-')))
     const dir = stageDir(root, 'resume')
     const sessionId = sid('session-resume-delete')
     const { api, ctx, removed, disposals } = await harness([
@@ -338,7 +338,7 @@ describe('session.delete', () => {
   })
 
   it('folds a persistence-removal failure into internal without claiming the delete', async () => {
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-apiproxy-delete-fail-')))
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'neo-apiproxy-delete-fail-')))
     const dir = stageDir(root, 'fail')
     const sessionId = sid('session-remove-fails')
     const h = await harness([
@@ -364,7 +364,7 @@ describe('session.delete', () => {
   })
 
   it('a delete racing an in-flight creation disposes the built agent instead of orphaning it', async () => {
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-apiproxy-delete-race-')))
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'neo-apiproxy-delete-race-')))
     const dir = stageDir(root, 'race')
     const sessionId = sid('session-create-delete-race')
     const h = await harness()
@@ -387,7 +387,7 @@ describe('session.delete', () => {
   })
 
   it('a delete waiting on a creation that fails still settles cleanly as not-found', async () => {
-    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-apiproxy-delete-race-fail-')))
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'neo-apiproxy-delete-race-fail-')))
     const dir = stageDir(root, 'race-fail')
     const sessionId = sid('session-create-fails-race')
     const h = await harness()
