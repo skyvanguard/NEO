@@ -88,6 +88,7 @@ Every read failure degrades to no metadata — absent, malformed, wrongly typed,
 | `default` | required | Preset id mounted when a caller names none |
 | `roots` | `[]` | Scanned directories in precedence order; each supplies `path` (a leading `~` expands) and `trust` (defaults to `user`) |
 | `includeUserRoot` | `true` | Append `<neoHome>/.agent-presets` as a `user` root, after every configured root |
+| `rowConfig` | `{}` | Config keys this deployment states for preset rows, by row id; see [below](#a-deployment-states-config-for-the-rows-of-its-presets) |
 
 An absent root supplies no presets rather than failing: the user root does not exist until the first locally authored preset, and naming a default no root supplies already fails loud at resolution.
 
@@ -112,6 +113,34 @@ agent-presets:
 
 The value is read per resolution rather than snapshotted, so a hot-reloaded document takes effect on the next session created and every running session stays on the preset it was composed from. Clearing the user field re-inherits the composition default. A default naming a preset no root supplies is stored without complaint and fails at the next `resolve()` — the roster is a live directory, so a name absent now may exist by the time a session asks for it.
 
+### A deployment states config for the rows of its presets
+
+A preset is one file for every machine it ships to, and its rows are out of reach of a profile's `cordis.patch.yml`. That file patches the host composition, and a surface that composes each session from a preset keeps its own copies of the per-session rows switched off (the Web bundle does so for `tool-fs`, `tool-web`, `compaction-basic` and the rest). A patch written there for one of those rows lands on the row that is off: it is accepted and it changes nothing.
+
+`rowConfig` is where one machine states what only it knows about a row, such as where a program is installed or how long its network deserves:
+
+```yaml
+# in the profile's cordis.patch.yml
+- id: agent-presets
+  config:
+    default: standard
+    rowConfig:
+      tool-web:
+        fetchTimeoutMs: 60000
+      tool-fs:
+        speechModel: /opt/speech/model
+        speechVadModel: /opt/speech/vad.onnx
+```
+
+- **A stated key is laid over the row, and the rest stays the preset's.** With the config above every preset keeps what it says about `tool-web` beyond the timeout: `cordis` ships the row with `fetch: false` and still has it. This is not the rule of a profile's patch file, which replaces a row's config whole. That rule suits one composition its author can read; over every preset at once it would erase what the presets say differently about a row, and freeze the rest at whatever the machine restated. Keys are laid one level deep: a stated key that holds a map or a list takes the place of the row's value for that key whole. A key stated without a value (left empty, or an expression that resolved to nothing) is not stated, and the preset's value for it stays.
+- **It reaches every preset that has the row**, shipped or locally authored, and a row inside a group declared `group: true`, which is as far as the loader's own patches reach. A preset without the row is left as it is, so one config serves presets that differ in their rows.
+- **A stated row that holds rows and not keys refuses the session.** A group, or a row whose whole config is an expression, cannot take keys; the mount fails with a message naming the row. So does a stated value the row's schema refuses, when a session first mounts the preset and not when the roster loads.
+- **The file is never touched.** The keys are laid over the rows as they are read, with the stated values copied for each preset, so the same preset mounts as it ships on a machine that states nothing. Learning a row's own keys takes one read of the composition beyond the include's own.
+- **An expression is resolved for the roster, not for the row.** A `!!js` value under `rowConfig` is evaluated once, when the roster's own row activates, in the host composition. The row receives the value, and none of what only the preset provides is in sight of the expression.
+- **It is read when the roster loads.** The `neo` launcher composes the roster's row once, at boot, so an edit to `rowConfig` reaches the sessions created after a restart.
+- **The roster's own row is patched as any host row is.** Its config is replaced whole: `default` is restated beside `rowConfig`, and a later layer (the home patch file, a `--patch` overlay) that restates the roster's config without `rowConfig` drops it.
+- **It is not a user setting.** The settings document carries `default` alone; what the rows of every session are told comes from the composition, with the trust of every other host row.
+
 ## What a mount rejects
 
 A directly-plugged subtree is absent from `ctx.loader.entries()`, so no boot audit covers it. `mount()` therefore proves the result usable itself, and rejects three things.
@@ -132,6 +161,8 @@ The mounted subtree therefore overrides `write()` as a no-op. Nothing in this pa
 
 ## Trust
 
+A deployment's `rowConfig` is part of the host composition and carries its trust: neither the settings document nor the authoring RPCs reach it. It configures rows and guards nothing. A key goes to whichever row carries the id, in any preset a person or an agent authored on the machine, so it is no place for a secret; and a preset that names its row differently never receives it.
+
 Presets are compositions, so a preset is exactly as privileged as the plugins it names. A `user` preset — authored by a person or by an agent — carries the same trust as shell access; the `trust` field exists so consumers can present that difference, not to enforce it.
 
 ## Model Experience
@@ -140,7 +171,7 @@ Indirectly, through the plugins a standing composition registers, which own ever
 
 #### KV Cache effect
 
-Prefix-stable for the life of an agent: a composition is installed once, before the agent is published and therefore before its first request, and is never re-read while the agent runs. Choosing a different preset for a new session establishes a different prefix for that session alone and cannot invalidate reuse for any session already running.
+Prefix-stable for the life of an agent: a composition is installed once, before the agent is published and therefore before its first request, and is never re-read while the agent runs. Choosing a different preset for a new session establishes a different prefix for that session alone and cannot invalidate reuse for any session already running. A deployment's `rowConfig` is laid over the rows when a composition is installed, so what it changes in a tool's description or schema is as stable as the composition.
 
 ## Known Limitations and Deferred Work
 
@@ -150,5 +181,8 @@ Prefix-stable for the life of an agent: a composition is installed once, before 
 - **A superseded generation is never reclaimed** — sessions already joined keep the generation they run on, and the roster holds no join count that could tell when the last one left, so the whole subtree stays mounted until the process ends. The cost is per generation rather than per session, but it is not free: `dsh-skill-filesystem` watches its roots by default, so each edit-then-create cycle adds a live watcher set. Bounded by how often compositions are edited — which the settings-page authoring flow makes a per-save event rather than a per-deploy one. Reclaiming one needs a joined-agent count on the standing mount; see the `TODO` at `ensureStanding`.
 - **A copy is never mounted to validate** — it is byte-identical to its source, so a source broken on disk yields a copy exactly as broken as the source; discovery's health check marks both rows on the next roster read rather than deferring the failure to a session start.
 - **Health is a shape check, not a mount** — discovery proves the composition parses in the loader dialect and holds named rows, not that every row's module resolves or activates; a row naming an absent package still fails at the first session, which rolls the creation back.
-- **A copy is a snapshot that drifts** — upgrading the deployment does not update copies of shipped presets, and there is no patch semantics at this layer to express "standard plus one change" (that is the bundle layer's `cordis.patch.yml`); the shipped set itself accepts the same cost — `cordis` and `code` are full copies of `standard` — so the whole assembly stays readable in one file.
+- **Row config cannot be aimed at one preset** — `rowConfig` reaches every preset that has the row.
+- **A stated row id no preset has is not reported** — a preset without the row is the ordinary case, so a mistyped id changes nothing and says nothing. Neither is a stated key the row does not know: a row's schema drops it as it drops one in the preset file.
+- **Row config neither adds a row nor switches one off** — it states keys for rows a preset already has. A different set of rows is a preset of its own.
+- **A copy is a snapshot that drifts** — upgrading the deployment does not update copies of shipped presets, and nothing expresses "standard plus one row" (`rowConfig` states keys for the rows a preset has, and the bundle layer's `cordis.patch.yml` patches the host composition, not a preset); the shipped set itself accepts the same cost — `cordis` and `code` are full copies of `standard` — so the whole assembly stays readable in one file.
 - **Root scans are not watched** — every read hits the filesystem instead, which keeps the roster fresh but puts one `readdir` per root on each `list()`.
