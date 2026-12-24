@@ -72,7 +72,7 @@ async function mountPlugin(
           api: 'openai-completions',
           baseURL: options.llmBaseURL,
           apiKeyEnv: 'LOCAL_API_KEY',
-          models: [{ id: 'apply-model' }, { id: 'dsagent-model' }],
+          models: [{ id: 'apply-model' }, { id: 'neoagent-model' }],
         },
       },
     })
@@ -189,7 +189,7 @@ describe('@neo/sdk-jsonrpc-server plugin apply', () => {
     const llmServer = await mockCompletionServer()
     const harness = await mountPlugin(storageDir, { llmBaseURL: llmServer.url })
     try {
-      harness.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { cwd: storageDir, provider: 'local', model: 'dsagent-model' } })
+      harness.send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { cwd: storageDir, provider: 'local', model: 'neoagent-model' } })
       await harness.waitForFrame(frame => frame.id === 1, 'initialize response')
 
       harness.send({
@@ -208,7 +208,7 @@ describe('@neo/sdk-jsonrpc-server plugin apply', () => {
 
       expect(llmServer.requests).toHaveLength(1)
       const body = llmServer.requests[0] as { model: string; messages: { role: string }[] }
-      expect(body.model).toBe('dsagent-model')
+      expect(body.model).toBe('neoagent-model')
       expect(body.messages.at(-1)?.role).toBe('user')
 
       // Notifications use the same transport and arrive as id-less frames.

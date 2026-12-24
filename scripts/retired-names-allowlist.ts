@@ -123,9 +123,5 @@ export const RETIRED_NAME_ALLOWLIST: RetiredNameAllowlist = {
     { file: 'scripts/install-lefthook.mjs', count: 4, reason: HOOK_INSTALL },
     { file: 'scripts/install-lefthook.spec.ts', count: 10, reason: `test: ${HOOK_INSTALL}` },
     { file: 'scripts/wine-windows-gates.sh', count: 4, reason: 'pre-rename environment variables, read when the current ones are unset' },
-
-    // Not legitimate: sample data the rename missed because the file holds a NUL
-    // byte and text tools skip it. Rename the label, then delete this entry.
-    { file: 'packages/client/runtime/tests/context-provenance.client.spec.ts', count: 4, reason: 'pending rename: sample plugin label in test data' },
   ],
 }
