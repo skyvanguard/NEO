@@ -34,7 +34,7 @@ function fixture(options: {
   invariantReference?: boolean
   buildEntry?: boolean
 } = {}): string {
-  const root = mkdtempSync(join(tmpdir(), 'dsh-package-invariants-'))
+  const root = mkdtempSync(join(tmpdir(), 'neo-package-invariants-'))
   roots.push(root)
   const dir = join(root, 'packages/core/probe')
   mkdirSync(join(dir, 'src'), { recursive: true })
