@@ -869,7 +869,7 @@ describe('WorkspaceAnalyzer', { timeout: 60_000 }, () => {
       .toEqual(['@fixture/host'])
   })
 
-  it('keeps both runtime faces for an ordinary neo.client project', () => {
+  it('keeps both runtime faces for an ordinary project that declares its client under dsh beside a neo section', () => {
     const root = copyFixture('typert-dual-runtime-')
     configureDualRuntimeClient(root, false)
 
@@ -1227,11 +1227,16 @@ function configureDualRuntimeClient(root: string, splitProjects: boolean): void 
   const packageRoot = join(root, 'packages/client')
   const manifestPath = join(packageRoot, 'package.json')
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+    neo?: { bundle?: object }
     dsh?: { client?: object }
     exports: Record<string, unknown>
   }
-  // The pre-rename `dsh` section still marks a dual-face package (`neo` is covered by remote-model).
+  // The pre-rename `dsh` section still marks a dual-face package (`neo.client`
+  // is covered by remote-model), also beside a `neo` section that declares
+  // another role only. The single-project case depends on it: without the
+  // dual-face mark the client aggregate yields the client face alone.
   manifest.dsh = { client: {} }
+  manifest.neo = { bundle: { patch: './cordis.patch.yml' } }
   manifest.exports['./client'] = {
     types: './lib/types/client.d.ts',
     default: './lib/client.js',
