@@ -35,23 +35,23 @@ function execution(sessionId?: string): ToolExecution {
 describe('ShellEnvRegistry', () => {
   it('collects unconditional shell facts and the current agent session id', () => {
     const ctx = new Context()
-    const registry = new ShellEnvRegistry(ctx, { neoHome: './test-dsh-home' })
+    const registry = new ShellEnvRegistry(ctx, { neoHome: './test-neo-home' })
 
     expect(registry.collect(execution())).toEqual({
-      NEO_HOME: resolve('./test-dsh-home'),
+      NEO_HOME: resolve('./test-neo-home'),
       NEO_SHELL: '1',
     })
     expect(registry.collect(execution('session-a'))).toEqual({
-      NEO_HOME: resolve('./test-dsh-home'),
+      NEO_HOME: resolve('./test-neo-home'),
       NEO_SESSION_ID: 'session-a',
       NEO_SHELL: '1',
     })
   })
 
   it('resolves NEO_HOME from the ambient override or the user-home default', () => {
-    vi.stubEnv('NEO_HOME', './ambient-dsh-home')
+    vi.stubEnv('NEO_HOME', './ambient-neo-home')
     const fromEnvironment = new ShellEnvRegistry(new Context())
-    expect(fromEnvironment.collect(execution()).NEO_HOME).toBe(resolve('./ambient-dsh-home'))
+    expect(fromEnvironment.collect(execution()).NEO_HOME).toBe(resolve('./ambient-neo-home'))
 
     vi.stubEnv('NEO_HOME', undefined)
     const fromDefault = new ShellEnvRegistry(new Context())
@@ -60,7 +60,7 @@ describe('ShellEnvRegistry', () => {
 
   it('collects declared contributor variables and omits unavailable values', () => {
     const ctx = new Context()
-    const registry = new ShellEnvRegistry(ctx, { neoHome: './test-dsh-home' })
+    const registry = new ShellEnvRegistry(ctx, { neoHome: './test-neo-home' })
     registry.register({
       name: 'optional-session-fact',
       variables: {
@@ -95,7 +95,7 @@ describe('ShellEnvRegistry', () => {
 
   it('rejects duplicate variable ownership at registration time', () => {
     const ctx = new Context()
-    const registry = new ShellEnvRegistry(ctx, { neoHome: './test-dsh-home' })
+    const registry = new ShellEnvRegistry(ctx, { neoHome: './test-neo-home' })
     registry.register({
       name: 'first',
       variables: { NEO_SHARED: { description: 'First owner.' } },
@@ -110,7 +110,7 @@ describe('ShellEnvRegistry', () => {
   })
 
   it('rejects duplicate contributor names and malformed declarations', () => {
-    const registry = new ShellEnvRegistry(new Context(), { neoHome: './test-dsh-home' })
+    const registry = new ShellEnvRegistry(new Context(), { neoHome: './test-neo-home' })
     registry.register({
       name: 'declared',
       variables: { NEO_DECLARED: { description: 'Declared fact.' } },
@@ -129,7 +129,7 @@ describe('ShellEnvRegistry', () => {
     })).toThrow(/name must be non-empty/)
     expect(() => registry.register({
       name: 'invalid-key',
-      variables: { dsh_invalid: { description: 'Invalid key.' } } as unknown as Record<'NEO_INVALID', { description: string }>,
+      variables: { neo_invalid: { description: 'Invalid key.' } } as unknown as Record<'NEO_INVALID', { description: string }>,
       resolve: () => ({}),
     })).toThrow(/invalid key/)
     expect(() => registry.register({
@@ -146,7 +146,7 @@ describe('ShellEnvRegistry', () => {
 
   it('rejects undeclared variables returned by a contributor', () => {
     const ctx = new Context()
-    const registry = new ShellEnvRegistry(ctx, { neoHome: './test-dsh-home' })
+    const registry = new ShellEnvRegistry(ctx, { neoHome: './test-neo-home' })
     registry.register({
       name: 'drifted-provider',
       variables: { NEO_DECLARED: { description: 'Declared fact.' } },
@@ -157,7 +157,7 @@ describe('ShellEnvRegistry', () => {
   })
 
   it('rejects non-string values returned by a contributor', () => {
-    const registry = new ShellEnvRegistry(new Context(), { neoHome: './test-dsh-home' })
+    const registry = new ShellEnvRegistry(new Context(), { neoHome: './test-neo-home' })
     registry.register({
       name: 'wrong-value-type',
       variables: { NEO_STRING: { description: 'String fact.' } },
@@ -169,7 +169,7 @@ describe('ShellEnvRegistry', () => {
 
   it('removes an effect-scoped contributor when its plugin is disposed', async () => {
     const ctx = new Context()
-    const registry = new ShellEnvRegistry(ctx, { neoHome: './test-dsh-home' })
+    const registry = new ShellEnvRegistry(ctx, { neoHome: './test-neo-home' })
     const fiber = await ctx.plugin({
       inject: ['shellEnv'],
       apply(inner: Context) {
@@ -187,7 +187,7 @@ describe('ShellEnvRegistry', () => {
   })
 
   it('returns an explicit contributor disposer', () => {
-    const registry = new ShellEnvRegistry(new Context(), { neoHome: './test-dsh-home' })
+    const registry = new ShellEnvRegistry(new Context(), { neoHome: './test-neo-home' })
     const dispose = registry.register({
       name: 'explicit-disposal',
       variables: { NEO_EXPLICIT_DISPOSAL: { description: 'Explicitly disposed fact.' } },
