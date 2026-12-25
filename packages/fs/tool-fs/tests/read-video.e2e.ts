@@ -130,6 +130,8 @@ beforeAll(async () => {
   ffmpeg('-i', 'uneven.mp4', '-c', 'copy', '-output_ts_offset', '100', 'late-uneven.mkv')
   // A picture narrower than the time written above it.
   ffmpeg('-f', 'lavfi', '-i', 'color=c=green:s=32x32:r=10:d=2', '-c:v', 'mpeg4', '-q:v', '2', 'narrow.mkv')
+  // One picture as tall as a JPEG can be: the band above it has no row left.
+  ffmpeg('-f', 'lavfi', '-i', 'color=c=red:s=16x65500:r=1:d=1', '-frames:v', '1', '-c:v', 'mjpeg', 'tall.mkv')
   // The pattern clip again, in a container whose clock starts at 100 s.
   ffmpeg('-i', 'pattern.mkv', '-c', 'copy', '-output_ts_offset', '100', 'late.mkv')
   // And once more as a browser's recorder would leave it: written to a pipe, so it states no duration.
@@ -225,6 +227,20 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
       const single = await readVideo(ctx, { file_path: 'colours.mp4', start: at, end: at })
       expect(single.frames.map(frame => frame.attachmentId)).toEqual([frames[index]!.attachmentId])
     }
+    await ctx.fiber.dispose()
+  })
+
+  it('narrows a picture as tall as a JPEG can be by the least that leaves room for the band above it', async () => {
+    const ctx = await toolStack()
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'tall.mkv', frames: 1 })
+    expect(isError).toBe(false)
+    expect(text).toContain('mjpeg video, 16x65500 px, 1 fps, 1 s, no audio track')
+    // Fifteen pixels wide the picture has 61406 rows; the image is as wide as the time written on it.
+    expect(frames).toEqual([expect.objectContaining({ mediaType: 'image/jpeg', width: 36, height: 61428 })])
+    // The search for picture changes compares it at a small fixed size, whatever its shape.
+    const searched = await readVideo(ctx, { file_path: 'tall.mkv', frames: 2 })
+    expect(searched.isError).toBe(false)
+    expect(searched.text).toContain(NO_CHANGE)
     await ctx.fiber.dispose()
   })
 

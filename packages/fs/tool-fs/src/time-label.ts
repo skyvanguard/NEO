@@ -8,6 +8,10 @@
  * picture (`pad`), both of which every ffmpeg build has. ffmpeg's `drawtext`
  * needs a font file on the host that runs it, and a build without fontconfig,
  * as the common Windows ones are, has no default to fall back on.
+ *
+ * The band makes the image larger than the picture, so the module also says
+ * how wide a frame can be for the two together to stay within what an image
+ * may measure.
  * @module @neo/tool-fs/src/time-label
  */
 
@@ -48,19 +52,59 @@ const TOP_CELLS = 1
  */
 const CANVAS_GRID_PIXELS = 4
 
-/** The filters that write a time above a frame, and the room they take. */
-export interface TimeLabel {
-  /** ffmpeg video filters, joined with commas, for after the filter that scales the frame. */
-  filters: string
+/** The room a time takes above a frame. */
+interface LabelRoom {
   /** Height in pixels of the band added above the picture. */
   bandHeight: number
   /** Narrowest the image comes out, in pixels: a narrower picture gets black to its right so the text is whole. */
   minWidth: number
 }
 
+/** The filters that write a time above a frame, and the room they take. */
+export interface TimeLabel extends LabelRoom {
+  /** ffmpeg video filters, joined with commas, for after the filter that scales the frame. */
+  filters: string
+}
+
+/** A size in pixels. */
+export interface PictureSize {
+  width: number
+  height: number
+}
+
+/** The most an image may measure. */
+export interface ImageBounds {
+  /** The most pixels it may have in all. */
+  maxPixels: number
+  /** The most pixels it may have along either side. */
+  maxSide: number
+}
+
 /** Round a size up to the grid the canvas is laid on. */
 function onGrid(pixels: number): number {
   return Math.ceil(pixels / CANVAS_GRID_PIXELS) * CANVAS_GRID_PIXELS
+}
+
+/** The size of a cell in pixels, for a picture of the given width. */
+function cellFor(pictureWidth: number): number {
+  return Math.max(CELL_MIN_PIXELS, Math.round(pictureWidth / WIDTH_PER_CELL_PIXEL))
+}
+
+/**
+ * The room a time takes above a picture of a given width.
+ * @param text - the time; a character without a glyph takes no room.
+ * @param pictureWidth - the width in pixels the frame is scaled to.
+ * @returns the height of the band and the narrowest the image comes out.
+ */
+function labelRoom(text: string, pictureWidth: number): LabelRoom {
+  const cell = cellFor(pictureWidth)
+  // Each glyph is followed by one empty cell, which stands in for one of the cells at the right edge.
+  let cells = 2 * SIDE_CELLS - 1
+  for (const character of text) {
+    const rows = GLYPHS[character]
+    if (rows !== undefined) cells += (rows[0] as string).length + 1
+  }
+  return { bandHeight: onGrid(BAND_CELLS * cell), minWidth: onGrid(cells * cell) }
 }
 
 /**
@@ -86,8 +130,8 @@ function glyphBoxes(rows: readonly string[], left: number, cell: number): string
  * @returns the filters and the room they take.
  */
 export function timeLabel(text: string, pictureWidth: number): TimeLabel {
-  const cell = Math.max(CELL_MIN_PIXELS, Math.round(pictureWidth / WIDTH_PER_CELL_PIXEL))
-  const bandHeight = onGrid(BAND_CELLS * cell)
+  const cell = cellFor(pictureWidth)
+  const { bandHeight, minWidth } = labelRoom(text, pictureWidth)
   const boxes: string[] = []
   let left = SIDE_CELLS * cell
   for (const character of text) {
@@ -97,7 +141,42 @@ export function timeLabel(text: string, pictureWidth: number): TimeLabel {
     // A glyph is followed by one empty cell.
     left += ((rows[0] as string).length + 1) * cell
   }
-  const minWidth = onGrid(left + (SIDE_CELLS - 1) * cell)
   const canvas = `pad=w='${CANVAS_GRID_PIXELS}*ceil(max(iw,${minWidth})/${CANVAS_GRID_PIXELS})':h='${CANVAS_GRID_PIXELS}*ceil((ih+${bandHeight})/${CANVAS_GRID_PIXELS})':x=0:y=${bandHeight}:color=black`
   return { filters: [canvas, ...boxes].join(','), bandHeight, minWidth }
+}
+
+/**
+ * The size of the image a frame comes out as, once it is scaled to a width
+ * with ffmpeg's `scale=w=<width>:h=-2` and passed through the filters of
+ * {@link timeLabel} for that width.
+ * @param text - the time written above the frame.
+ * @param picture - the size of the video's picture.
+ * @param width - the width in pixels the frame is scaled to.
+ * @returns the size of the image, band included.
+ */
+export function labelledSize(text: string, picture: PictureSize, width: number): PictureSize {
+  const { bandHeight, minWidth } = labelRoom(text, width)
+  // `-2` keeps the shape of the picture and rounds its height to an even number of rows.
+  const height = 2 * Math.round(width * picture.height / (2 * picture.width))
+  return { width: onGrid(Math.max(width, minWidth)), height: onGrid(height + bandHeight) }
+}
+
+/**
+ * The widest a frame can be scaled to for the picture and the band above it
+ * to stay, together, within what an image may measure. A picture that fits by
+ * itself can be pushed past a bound by its band; a slightly smaller picture
+ * then fits with it.
+ * @param text - the time written above the frame.
+ * @param picture - the size of the video's picture.
+ * @param maxWidth - the widest the frame may be, in pixels; at least 1.
+ * @param bounds - what the image may measure.
+ * @returns the width, at most `maxWidth`; `maxWidth` itself when no width fits, so that whoever takes the image
+ *   refuses it in its own words.
+ */
+export function fitLabelledWidth(text: string, picture: PictureSize, maxWidth: number, bounds: ImageBounds): number {
+  for (let width = maxWidth; width >= 1; width -= 1) {
+    const image = labelledSize(text, picture, width)
+    if (Math.max(image.width, image.height) <= bounds.maxSide && image.width * image.height <= bounds.maxPixels) return width
+  }
+  return maxWidth
 }

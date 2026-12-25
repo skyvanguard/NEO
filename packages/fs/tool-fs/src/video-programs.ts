@@ -8,7 +8,8 @@
 
 import { runMediaProgram, statedLength, unreadableError } from './media-programs.ts'
 import type { MediaJob } from './media-programs.ts'
-import { timeLabel } from './time-label.ts'
+import { fitLabelledWidth, timeLabel } from './time-label.ts'
+import type { PictureSize } from './time-label.ts'
 import { createFrameIndex, createTimestampReader, formatSeconds, parseVideoProbe, secondsText } from './video-frames.ts'
 import type { FrameSample, ReadCaution, VideoProbe } from './video-frames.ts'
 import { createCutList, createSceneReader } from './video-shots.ts'
@@ -27,12 +28,17 @@ const CUT_SEARCH_SIDE = 160
 /** Lowest `scene` score, on ffmpeg's scale of 0 to 1, that counts as a cut. */
 const CUT_MIN_SCORE = 0.1
 
-/** The size a frame is given. */
+/** The most pixels a JPEG image has along either side, as ffmpeg's encoder takes it. */
+const JPEG_MAX_SIDE = 65500
+
+/** What bounds the image of a frame. */
 export interface FrameSize {
   /** The widest the picture may be, in pixels; a narrower video is not enlarged. */
   width: number
-  /** The width of the video as displayed, in pixels. */
-  videoWidth: number
+  /** The size of the video's picture as displayed, in pixels. */
+  video: PictureSize
+  /** The most pixels the image may have, the band above the picture included. */
+  maxPixels: number
 }
 
 /** What a search for the picture changes of a range found. */
@@ -184,22 +190,27 @@ export async function findCuts(job: MediaJob, start: number, end: number, maxMs:
 
 /**
  * Decode one frame as a JPEG, with the instant it answers for written in a
- * band above the picture.
+ * band above the picture. The picture is as wide as asked for, and narrower
+ * by as much as it takes for the image, band included, to be one a JPEG can
+ * hold and the deployment accepts.
  * @param job - the programs, guards and refusal wording of this call.
  * @param sample - the frame to decode, by its own timestamp.
- * @param size - how wide the picture may be, and how wide the video is.
+ * @param size - what bounds the image.
  * @param maxBytes - the most bytes one image may have; a larger frame is refused.
  * @returns the JPEG bytes; empty when the decoder produced no picture at that timestamp.
  */
 export async function grabFrame(job: MediaJob, sample: FrameSample, size: FrameSize, maxBytes: number): Promise<Uint8Array> {
   const chunks: Uint8Array[] = []
   let bytes = 0
-  const label = timeLabel(secondsText(sample.atSeconds), Math.min(size.width, size.videoWidth))
+  const text = secondsText(sample.atSeconds)
+  const bounds = { maxPixels: size.maxPixels, maxSide: JPEG_MAX_SIDE }
+  const width = fitLabelledWidth(text, size.video, Math.min(size.width, size.video.width), bounds)
+  const label = timeLabel(text, width)
   // Seeking to a frame's own timestamp decodes up to that frame and returns it. One thread each for the filters and the encoder.
   const grab = await runMediaProgram(job, job.ffmpeg, [
     '-nostdin', '-filter_threads', '1', ...job.guards, '-ss', Math.max(0, sample.frameSeconds).toFixed(6), '-i', job.input,
     '-map', '0:v:0', '-an', '-sn', '-dn', '-frames:v', '1',
-    '-vf', `scale=w='min(${size.width},iw)':h=-2,${label.filters}`,
+    '-vf', `scale=w='min(${width},iw)':h=-2,${label.filters}`,
     '-threads', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1',
   ], {
     sink: (chunk) => {

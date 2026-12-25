@@ -287,7 +287,7 @@ function parseVideoArgs(args: VideoArgs, maxImages: number): VideoRequest {
  * deployment accepts for one image and for one message.
  * @param job - the programs, guards and refusal wording of this call.
  * @param samples - the frames to decode, in ascending order.
- * @param size - how wide a frame may be, and how wide the video is.
+ * @param size - what bounds the image of a frame.
  * @param attachments - where the frames are stored, and the limits they must fit.
  * @returns the stored frames, in order; a frame the decoder gives no picture for is left out.
  */
@@ -392,7 +392,8 @@ async function readFrames(
   const end = Math.min(request.end ?? video.durationSeconds, video.durationSeconds)
   const { instants, ...placed } = await placeFrames(job, video, request, end, bounds)
   const { samples, caution } = await sampleFrames(job, probe.startSeconds, instants)
-  const frames = await storeFrames(job, samples, { width: request.width, videoWidth: video.width }, attachments)
+  const size = { width: request.width, video, maxPixels: attachments.imageLimits.maxImagePixels }
+  const frames = await storeFrames(job, samples, size, attachments)
   if (frames.length === 0) {
     throw new Error(`${job.refusal}: no frame could be decoded between ${formatSeconds(request.start)} and ${formatSeconds(end)}`)
   }

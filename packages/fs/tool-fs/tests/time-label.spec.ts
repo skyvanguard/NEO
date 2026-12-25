@@ -1,11 +1,12 @@
 /**
  * The time `read_video` writes above a frame: the ffmpeg filters that add the
- * band and draw the digits, and the room they take. `read-video.e2e.ts` runs
- * them through the host's ffmpeg.
+ * band and draw the digits, the room they take, and how wide a frame can be
+ * for the picture and the band to fit an image. `read-video.e2e.ts` runs the
+ * filters through the host's ffmpeg.
  */
 
 import { describe, expect, it } from 'vitest'
-import { timeLabel } from '../src/time-label.ts'
+import { fitLabelledWidth, labelledSize, timeLabel } from '../src/time-label.ts'
 
 /** The `drawbox` filters of a label, as their `x:y:w:h`. */
 function boxes(filters: string): string[] {
@@ -76,5 +77,58 @@ describe('timeLabel', () => {
   it('gives no room to a character it has no glyph for', () => {
     expect(timeLabel('1 s', 600)).toEqual(timeLabel('1', 600))
     expect(boxes(timeLabel('', 600).filters)).toEqual([])
+  })
+})
+
+describe('labelledSize', () => {
+  it('is the picture at that width with its shape kept, under the band, rounded up to the grid of the canvas', () => {
+    // 504 rows under a band of 28.
+    expect(labelledSize('30', { width: 1920, height: 1080 }, 896)).toEqual({ width: 896, height: 532 })
+    // An odd width: 252 rows under a band of 20, and the width rounded up to the grid.
+    expect(labelledSize('30', { width: 896, height: 504 }, 449)).toEqual({ width: 452, height: 272 })
+    // A height that is not even is rounded to the nearest even one: 15 * 65500 / 16 is 61406.25.
+    expect(labelledSize('1', { width: 16, height: 65500 }, 15).height).toBe(61428)
+  })
+
+  it('is as wide as the text when the picture is narrower', () => {
+    expect(labelledSize('86399.999', { width: 96, height: 54 }, 96)).toEqual({ width: 108, height: 76 })
+    expect(labelledSize('86399.999', { width: 96, height: 54 }, 96).width).toBe(timeLabel('86399.999', 96).minWidth)
+  })
+})
+
+describe('fitLabelledWidth', () => {
+  const JPEG = 65500
+  const roomy = { maxPixels: 4096 * 2304, maxSide: JPEG }
+
+  it('leaves a frame as wide as asked when the picture and its band fit', () => {
+    expect(fitLabelledWidth('30', { width: 640, height: 360 }, 640, roomy)).toBe(640)
+    expect(fitLabelledWidth('30', { width: 1920, height: 1080 }, 896, roomy)).toBe(896)
+  })
+
+  it('narrows a picture as tall as a JPEG can be until the band fits above it', () => {
+    const tall = { width: 16, height: JPEG }
+    expect(labelledSize('30', tall, 16).height).toBe(65520)
+    expect(fitLabelledWidth('30', tall, 16, roomy)).toBe(15)
+    expect(labelledSize('30', tall, 15)).toEqual({ width: 32, height: 61428 })
+  })
+
+  it('narrows a picture that has every pixel an image may have, by the least that makes room for the band', () => {
+    const full = { width: 1920, height: 1080 }
+    const bounds = { maxPixels: 1920 * 1080, maxSide: JPEG }
+    // 1920 wide the image would be 1920x1136.
+    expect(fitLabelledWidth('30', full, 1920, bounds)).toBe(1868)
+    const fitted = labelledSize('30', full, 1868)
+    expect(fitted).toEqual({ width: 1868, height: 1108 })
+    expect(fitted.width * fitted.height).toBeLessThanOrEqual(bounds.maxPixels)
+    const wider = labelledSize('30', full, 1869)
+    expect(wider.width * wider.height).toBeGreaterThan(bounds.maxPixels)
+  })
+
+  it('holds the width of the image to the longest side as well', () => {
+    expect(fitLabelledWidth('1', { width: 640, height: 360 }, 640, { maxPixels: 4096 * 2304, maxSide: 200 })).toBe(200)
+  })
+
+  it('gives the width asked for when no width fits', () => {
+    expect(fitLabelledWidth('30', { width: 1920, height: 1080 }, 1920, { maxPixels: 100, maxSide: JPEG })).toBe(1920)
   })
 })

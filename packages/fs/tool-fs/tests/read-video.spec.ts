@@ -228,11 +228,39 @@ describe('read_video happy path', () => {
     // The deployment accepts larger still images than a video frame may be.
     expect(ctx.attachments.imageLimits.maxImagePixels).toBeGreaterThan(VIDEO_MAX_PIXELS)
     expect(grab[grab.indexOf('-max_pixels') + 1]).toBe(String(VIDEO_MAX_PIXELS))
-    // The video is narrower than the default width, so the digits are sized for the video.
-    expect(grab[grab.indexOf('-vf') + 1]).toBe(`scale=w='min(${VIDEO_DEFAULT_WIDTH},iw)':h=-2,${timeLabel('3.75', 640).filters}`)
+    // The video is narrower than the default width, so it is not enlarged and the digits are sized for the video.
+    expect(VIDEO_DEFAULT_WIDTH).toBeGreaterThan(640)
+    expect(grab[grab.indexOf('-vf') + 1]).toBe(`scale=w='min(640,iw)':h=-2,${timeLabel('3.75', 640).filters}`)
     // Every frame carries its own instant.
     const last = subprocess.spawns.findLast(isGrab)!.argv
-    expect(last[last.indexOf('-vf') + 1]).toBe(`scale=w='min(${VIDEO_DEFAULT_WIDTH},iw)':h=-2,${timeLabel('56.25', 640).filters}`)
+    expect(last[last.indexOf('-vf') + 1]).toBe(`scale=w='min(640,iw)':h=-2,${timeLabel('56.25', 640).filters}`)
+  })
+
+  it('narrows a frame by the least it takes for the picture and its band to fit a JPEG and the deployment', async () => {
+    await clip()
+    const probeOf = (width: number, height: number) => JSON.stringify({
+      streams: [{ codec_name: 'h264', codec_type: 'video', width, height, avg_frame_rate: '25/1' }],
+      format: { start_time: '0.000000', duration: '60.000000' },
+    })
+    const filtersOf = (subprocess: FakeSubprocess) => {
+      const grab = subprocess.spawns.find(isGrab)!.argv
+      return grab[grab.indexOf('-vf') + 1]
+    }
+    // A picture with every pixel this deployment accepts in an image: its band would put the image over.
+    const strict = await setup({ storeConfig: { maxImagePixels: 1920 * 1080 } })
+    strict.subprocess.handler = clipWith(STEADY, 0, probeOf(1920, 1080))
+    expect((await readVideo(strict.ctx, { file_path: 'clip.mp4', frames: 1, width: 1920 })).isError).toBe(false)
+    expect(filtersOf(strict.subprocess)).toBe(`scale=w='min(1868,iw)':h=-2,${timeLabel('30', 1868).filters}`)
+    // The same picture where it has room is not narrowed.
+    const roomy = await setup()
+    roomy.subprocess.handler = clipWith(STEADY, 0, probeOf(1920, 1080))
+    await readVideo(roomy.ctx, { file_path: 'clip.mp4', frames: 1, width: 1920 })
+    expect(filtersOf(roomy.subprocess)).toBe(`scale=w='min(1920,iw)':h=-2,${timeLabel('30', 1920).filters}`)
+    // A picture as tall as a JPEG can be: the band has no row left above it.
+    roomy.subprocess.spawns = []
+    roomy.subprocess.handler = clipWith(STEADY, 0, probeOf(16, 65500))
+    expect((await readVideo(roomy.ctx, { file_path: 'clip.mp4', frames: 1 })).isError).toBe(false)
+    expect(filtersOf(roomy.subprocess)).toBe(`scale=w='min(15,iw)':h=-2,${timeLabel('30', 15).filters}`)
   })
 
   it('samples a time range, clamps its end to the video and takes one frame at an instant', async () => {
