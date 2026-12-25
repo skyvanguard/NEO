@@ -69,8 +69,8 @@ export interface FrameIndex {
   samples: () => FrameSample[]
 }
 
-/** Turns ffprobe's timestamp listing into frame timestamps; built by {@link createTimestampReader}. */
-export interface TimestampReader {
+/** Reads a program's stdout line by line as it arrives; built by {@link createLineReader}. */
+export interface LineReader {
   /** Take the next piece of the program's stdout. */
   push: (chunk: Uint8Array) => void
   /** Read whatever the last piece left unfinished. */
@@ -78,12 +78,22 @@ export interface TimestampReader {
 }
 
 /**
- * Render seconds for the model: milliseconds at most, no trailing zeros.
+ * The digits seconds are written with wherever the model reads them:
+ * milliseconds at most, no trailing zeros.
+ * @param value - a time or a length in seconds, zero or more.
+ * @returns the number as text, such as `31.25`.
+ */
+export function secondsText(value: number): string {
+  return String(Number(value.toFixed(3)))
+}
+
+/**
+ * Render seconds for the model, with their unit.
  * @param value - a time or a length in seconds.
  * @returns the value with its unit, such as `31.25 s`.
  */
 export function formatSeconds(value: number): string {
-  return `${Number(value.toFixed(3))} s`
+  return `${secondsText(value)} s`
 }
 
 /**
@@ -137,28 +147,23 @@ export function createFrameIndex(instants: readonly number[]): FrameIndex {
 }
 
 /**
- * Read frame timestamps out of ffprobe's `packet=pts_time,dts_time` CSV as it
- * arrives. A frame without a presentation time counts by its decode time; a
- * line with neither is skipped.
- * @param startSeconds - the container's first timestamp, subtracted from every frame's.
- * @param onFrame - receives each frame timestamp, in seconds from the start of the video.
+ * Hand over the lines of a program's stdout as its chunks arrive. A line
+ * longer than `maxChars` is skipped, and no more than that is ever held, so
+ * output without a line break in it does not pile up.
+ * @param maxChars - the longest line handed over.
+ * @param onLine - receives each line, without its line feed.
  * @returns the reader: push each stdout chunk, then end it once the program is done.
  */
-export function createTimestampReader(startSeconds: number, onFrame: (frameSeconds: number) => void): TimestampReader {
+export function createLineReader(maxChars: number, onLine: (line: string) => void): LineReader {
   let pending = ''
   const readLine = (line: string): void => {
-    if (line.length > TIMESTAMP_LINE_MAX_CHARS) return
-    const [presented, decoded] = line.split(',')
-    const presentedAt = Number.parseFloat(presented as string)
-    const at = Number.isFinite(presentedAt) ? presentedAt : Number.parseFloat(decoded ?? '')
-    // Microseconds are what ffprobe prints; rounding keeps the subtraction from inventing digits.
-    if (Number.isFinite(at)) onFrame(Math.round((at - startSeconds) * 1e6) / 1e6)
+    if (line.length <= maxChars) onLine(line)
   }
   return {
     push(chunk: Uint8Array): void {
       const lines = (pending + Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('latin1')).split('\n')
-      // Output with no line break in it must not pile up here: one character past the limit already marks a line as no timestamp.
-      pending = (lines.pop() as string).slice(0, TIMESTAMP_LINE_MAX_CHARS + 1)
+      // One character past the limit already marks the unfinished line as one to skip.
+      pending = (lines.pop() as string).slice(0, maxChars + 1)
       for (const line of lines) readLine(line)
     },
     end(): void {
@@ -166,6 +171,24 @@ export function createTimestampReader(startSeconds: number, onFrame: (frameSecon
       pending = ''
     },
   }
+}
+
+/**
+ * Read frame timestamps out of ffprobe's `packet=pts_time,dts_time` CSV as it
+ * arrives. A frame without a presentation time counts by its decode time; a
+ * line with neither is skipped.
+ * @param startSeconds - the container's first timestamp, subtracted from every frame's.
+ * @param onFrame - receives each frame timestamp, in seconds from the start of the video.
+ * @returns the reader: push each stdout chunk, then end it once the program is done.
+ */
+export function createTimestampReader(startSeconds: number, onFrame: (frameSeconds: number) => void): LineReader {
+  return createLineReader(TIMESTAMP_LINE_MAX_CHARS, (line) => {
+    const [presented, decoded] = line.split(',')
+    const presentedAt = Number.parseFloat(presented as string)
+    const at = Number.isFinite(presentedAt) ? presentedAt : Number.parseFloat(decoded ?? '')
+    // Microseconds are what ffprobe prints; rounding keeps the subtraction from inventing digits.
+    if (Number.isFinite(at)) onFrame(Math.round((at - startSeconds) * 1e6) / 1e6)
+  })
 }
 
 /**
