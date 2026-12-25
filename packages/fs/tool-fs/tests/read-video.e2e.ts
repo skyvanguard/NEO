@@ -68,7 +68,7 @@ function colour(name: string, seconds = 2): string[] {
   return ['-f', 'lavfi', '-i', `color=c=${name}:s=320x240:r=10:d=${seconds}`]
 }
 
-/** How long each shot of `uneven.mp4` lasts: red, a bright green and blue in turn, 25.2 seconds in all. */
+/** How long each shot of `uneven.mp4` lasts: red, green and blue in turn, 25.2 seconds in all. */
 const UNEVEN_SHOTS = [5, 0.6, 0.6, 6, 0.8, 0.6, 5, 0.6, 6]
 
 /** The line that announces `count` frames. */
@@ -120,10 +120,9 @@ beforeAll(async () => {
     // ffmpeg before 5.1 has no -fps_mode; the held-picture test skips itself.
   }
   ffmpeg('-f', 'lavfi', '-i', 'color=c=red:s=320x240:r=1:d=1', '-frames:v', '1', '-c:v', 'mpeg4', '-q:v', '2', 'single.mkv')
-  // Nine shots of very different lengths: evenly spaced frames land in the long ones. The green is `lime`, which
-  // is brighter than the red; the `green` of the clips above is as bright as their red.
+  // Nine shots of very different lengths: evenly spaced frames land in the long ones.
   ffmpeg(
-    ...UNEVEN_SHOTS.flatMap((seconds, shot) => colour(['red', 'lime', 'blue'][shot % 3] as string, seconds)),
+    ...UNEVEN_SHOTS.flatMap((seconds, shot) => colour(['red', 'green', 'blue'][shot % 3] as string, seconds)),
     '-filter_complex', `${UNEVEN_SHOTS.map((_, shot) => `[${shot}:v]`).join('')}concat=n=${UNEVEN_SHOTS.length}:v=1:a=0[v]`, '-map', '[v]',
     '-c:v', 'mpeg4', '-q:v', '2', 'uneven.mp4',
   )
@@ -214,9 +213,8 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
     const { isError, text, frames } = await readVideo(ctx, { file_path: 'colours.mp4', frames: 6 })
     expect(isError).toBe(false)
     expect(text).toContain('mpeg4 video, 320x240 px, 10 fps, 6 s, with an audio track (not included)')
-    // The search compares brightness. This red and this green are equally bright all over, so of the two changes
-    // it finds the one to blue; the shot of four seconds then gets four of the six frames.
-    expect(text).toContain(`Picture change found at 4 s; ${PER_SHOT}\n${framesFollow(6)}\n1. 0.5 s\n2. 1.5 s\n3. 2.5 s\n4. 3.5 s\n5. 4.5 s\n6. 5.5 s\n</content>`)
+    // This red and this green are equally bright all over: the change between them shows in their colour only.
+    expect(text).toContain(`Picture changes found at 2 s, 4 s (2 in all); ${PER_SHOT}\n${framesFollow(6)}\n1. 0.5 s\n2. 1.5 s\n3. 2.5 s\n4. 3.5 s\n5. 4.5 s\n6. 5.5 s\n</content>`)
     expect(frames).toHaveLength(6)
     // The 240 rows of the picture, under a band of 20.
     for (const frame of frames) expect(frame).toMatchObject({ mediaType: 'image/jpeg', width: 320, height: 260 })

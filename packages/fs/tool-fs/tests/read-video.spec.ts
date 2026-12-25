@@ -477,7 +477,7 @@ describe('where the frames of a read are placed', () => {
     return JSON.parse(text(result).slice(text(result).indexOf('{'))) as { cuts?: number[]; cutCount?: number; cutSearchLimitSeconds?: number }
   }
 
-  it('looks for picture changes over the range before it lists the frames, at a small size and under the same guards', async () => {
+  it('looks for picture changes over the range before it lists the frames, in colour, at a small fixed size and under the same guards', async () => {
     const path = await clip()
     const { ctx, subprocess } = await setup()
     const result = await readVideo(ctx, { file_path: 'clip.mp4', start: 20, end: 30, frames: 2 })
@@ -490,7 +490,7 @@ describe('where the frames of a read are placed', () => {
       '-enable_drefs', '0', '-use_absolute_path', '0', '-f', 'mov',
       '-skip_frame', 'noref', '-ss', '20.000000', '-t', '10.000000', '-i', `file:${path}`,
       '-map', '0:v:0', '-an', '-sn', '-dn',
-      '-vf', 'scale=160:-2,select=\'gte(scene,0.1)\',metadata=print:key=lavfi.scene_score:file=-',
+      '-vf', 'scale=160:160,format=rgb24,select=\'gte(scene,0.1)\',metadata=print:key=lavfi.scene_score:file=-',
       '-f', 'null', '-',
     ])
     expect(search.stdio).toEqual({ stdin: 'ignore', stdout: 'pipe', stderr: { maxBytes: 4 * 1024 } })

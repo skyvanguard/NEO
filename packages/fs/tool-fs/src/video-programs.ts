@@ -17,8 +17,12 @@ import type { SceneCut } from './video-shots.ts'
 /** How long the last frame counts as on screen when the file states neither a duration nor a frame rate. */
 const UNRATED_FRAME_SECONDS = 0.001
 
-/** Width in pixels the pictures are compared at when cuts are looked for; a cut shows at any size. */
-const CUT_SEARCH_WIDTH = 160
+/**
+ * Side in pixels of the square every picture is scaled to before it is compared with the one before it. A cut shows
+ * at any size and in any shape, and a size that does not follow the picture's own keeps a very tall or very wide
+ * one from being enlarged: scaled to 160 wide at its own shape, a picture of 8x65500 took 504 MB.
+ */
+const CUT_SEARCH_SIDE = 160
 
 /** Lowest `scene` score, on ffmpeg's scale of 0 to 1, that counts as a cut. */
 const CUT_MIN_SCORE = 0.1
@@ -130,10 +134,11 @@ export async function sampleFrames(job: MediaJob, startSeconds: number, instants
 
 /**
  * Find where the picture changes abruptly in a range, by decoding it at a
- * small size and comparing each picture with the one before it. Frames no
- * other frame is built from are not decoded (`-skip_frame noref`): a cut still
- * shows at the next frame that is. A pass that ends with an error still gives
- * the cuts it printed before that.
+ * small fixed size and comparing each picture with the one before it, in
+ * colour: on brightness alone, a cut between two pictures that are equally
+ * bright is not seen. Frames no other frame is built from are not decoded
+ * (`-skip_frame noref`): a cut still shows at the next frame that is. A pass
+ * that ends with an error still gives the cuts it printed before that.
  * @param job - the programs, guards and refusal wording of this call.
  * @param start - where the range starts, in seconds from the start of the video.
  * @param end - where the range ends, in seconds from the start of the video.
@@ -147,7 +152,7 @@ export async function findCuts(job: MediaJob, start: number, end: number): Promi
     '-nostdin', '-filter_threads', '1', ...job.guards, '-skip_frame', 'noref',
     '-ss', start.toFixed(6), '-t', (end - start).toFixed(6), '-i', job.input,
     '-map', '0:v:0', '-an', '-sn', '-dn',
-    '-vf', `scale=${CUT_SEARCH_WIDTH}:-2,select='gte(scene,${CUT_MIN_SCORE})',metadata=print:key=lavfi.scene_score:file=-`,
+    '-vf', `scale=${CUT_SEARCH_SIDE}:${CUT_SEARCH_SIDE},format=rgb24,select='gte(scene,${CUT_MIN_SCORE})',metadata=print:key=lavfi.scene_score:file=-`,
     '-f', 'null', '-',
   ], {
     sink: (chunk) => {
