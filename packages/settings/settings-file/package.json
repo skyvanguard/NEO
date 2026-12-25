@@ -39,7 +39,7 @@
     "@neo/cordis": "workspace:^"
   },
   "dependencies": {
-    "chokidar": "^4.0.3",
+    "chokidar": "^6.0.0",
     "@neo/schemastery": "workspace:^",
     "yaml": "^2.9.0"
   },
