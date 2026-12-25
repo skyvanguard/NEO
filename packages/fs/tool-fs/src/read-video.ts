@@ -92,6 +92,13 @@ export const VIDEO_DEFAULT_CUT_SEARCH_SECONDS = 300
 /** Most picture changes one result lists: the strongest ones. */
 export const VIDEO_LISTED_CUTS = 40
 
+/**
+ * The share of the time a call has left that its search for picture changes may take. The rest is for listing the
+ * frames and decoding them, so a search that outruns its share costs the read its placement by shot and not its
+ * frames.
+ */
+const CUT_SEARCH_TIME_SHARE = 0.5
+
 /** What a read found out about the video besides its frames. */
 export interface VideoFindings {
   /** Set when the file was not read cleanly, so that it may be incomplete. */
@@ -99,11 +106,17 @@ export interface VideoFindings {
   /**
    * Where the picture changes abruptly within the range, in seconds from the start of the video, ascending: the
    * strongest {@link VIDEO_LISTED_CUTS} at most. Set when the range was searched; its frames are then placed by
-   * these changes, and evenly when it lists none.
+   * these changes, and evenly when it lists none or the search did not finish.
    */
   cuts?: number[]
-  /** How many picture changes the range holds in all; set when that is more than `cuts` lists. */
+  /** How many picture changes were found in all; set when that is more than `cuts` lists. */
   cutCount?: number
+  /**
+   * False when the search for picture changes stopped before the end of the range, because the program failed or
+   * ran out of the time it had. The frames are then evenly spaced, and `cuts` holds what was found until then.
+   * Absent when the search reached the end of the range, and when the range was not searched.
+   */
+  isCutSearchComplete?: boolean
   /**
    * The longest range of this video that is searched for picture changes, in seconds. Set when the range asked
    * for is longer than that, so that its frames are evenly spaced.
@@ -160,9 +173,14 @@ function placementLine(findings: VideoFindings, frameCount: number): string {
       + 'searched in this video. Over a range that short, frames follow the picture changes.'
   }
   if (cuts === undefined) return ''
-  if (cuts.length === 0) return '\nNo abrupt picture change was found; frames are evenly spaced.'
   const found = findings.cutCount ?? cuts.length
   const times = cuts.map(formatSeconds).join(', ')
+  if (findings.isCutSearchComplete === false) {
+    const stopped = '\nThe search for picture changes stopped before the end of the range, so frames are evenly spaced.'
+    if (cuts.length === 0) return stopped
+    return `${stopped} Found before it stopped: ${times}${found > cuts.length ? ` (the ${cuts.length} strongest of ${found})` : ''}.`
+  }
+  if (cuts.length === 0) return '\nNo abrupt picture change was found; frames are evenly spaced.'
   const counted = found > cuts.length ? ` (the ${cuts.length} strongest of ${found})` : ` (${found} in all)`
   const changes = found === 1 ? `Picture change found at ${times}` : `Picture changes found at ${times}${counted}`
   return found < frameCount
@@ -305,36 +323,44 @@ interface FramePlacement extends Omit<VideoFindings, 'caution'> {
   instants: number[]
 }
 
+/** What bounds the search for picture changes of one call. */
+interface CutSearchBounds {
+  /** The deployment's budget, in seconds of 1280x720 video at 30 frames a second; 0 turns the search off. */
+  budgetSeconds: number
+  /** When the call runs out of its own time, on the clock of `performance.now()`. */
+  deadlineAt: number
+}
+
 /**
  * Choose the instants of a read: one per shot when the range is searched for
  * picture changes and has some, the midpoints of equal slices otherwise. A
  * range is searched when it has more than one frame to place, is long enough
  * to hold a change away from both of its ends, and is no longer than the
  * deployment's budget allows for this video, give or take a fraction of a
- * second.
+ * second. The search may take {@link CUT_SEARCH_TIME_SHARE} of the time the
+ * call has left when it starts; one that does not reach the end of the range
+ * says nothing of the rest of it, so the frames are then spaced evenly.
  * @param job - the programs, guards and refusal wording of this call.
  * @param video - the probed facts; the size and the rate of the picture set how long a range is searched.
  * @param request - the validated arguments.
  * @param end - where the range ends, in seconds.
- * @param cutSearchSeconds - the deployment's search budget; 0 turns the search off.
+ * @param bounds - the deployment's search budget, and when the call runs out of time.
  * @returns the instants, with the changes found or the limit that kept the range from being searched.
  */
 async function placeFrames(
-  job: MediaJob, video: VideoFacts, request: VideoRequest, end: number, cutSearchSeconds: number,
+  job: MediaJob, video: VideoFacts, request: VideoRequest, end: number, bounds: CutSearchBounds,
 ): Promise<FramePlacement> {
   const { start, frames } = request
   const even = frameTimes(start, end, frames)
-  if (frames === 1 || end - start < 2 * CUT_MIN_GAP_SECONDS || cutSearchSeconds === 0) return { instants: even }
-  const limit = cutSearchLimit(video, cutSearchSeconds)
+  if (frames === 1 || end - start < 2 * CUT_MIN_GAP_SECONDS || bounds.budgetSeconds === 0) return { instants: even }
+  const limit = cutSearchLimit(video, bounds.budgetSeconds)
   // Whole seconds: a video said to run five minutes usually runs a few frames more.
   if (Math.floor(end - start) > limit) return { instants: even, cutSearchLimitSeconds: limit }
-  const found = await findCuts(job, start, end)
-  if (found === undefined) return { instants: even }
-  return {
-    instants: shotTimes(found.cuts, start, end, frames),
-    cuts: strongestCuts(found.cuts, VIDEO_LISTED_CUTS).map(cut => cut.atSeconds),
-    ...found.count > VIDEO_LISTED_CUTS ? { cutCount: found.count } : {},
-  }
+  const search = await findCuts(job, start, end, Math.max(0, (bounds.deadlineAt - performance.now()) * CUT_SEARCH_TIME_SHARE))
+  const cuts = strongestCuts(search.cuts, VIDEO_LISTED_CUTS).map(cut => cut.atSeconds)
+  const found = { cuts, ...search.count > cuts.length ? { cutCount: search.count } : {} }
+  if (!search.isComplete) return { instants: even, ...found, isCutSearchComplete: false }
+  return { instants: shotTimes(search.cuts, start, end, frames), ...found }
 }
 
 /**
@@ -343,11 +369,11 @@ async function placeFrames(
  * @param job - the programs, guards and refusal wording of this call.
  * @param request - the validated arguments.
  * @param attachments - where the frames are stored, and the limits they must fit.
- * @param cutSearchSeconds - the deployment's budget for the search for picture changes.
+ * @param bounds - what bounds the search for picture changes.
  * @returns the facts, the stored frames and what else the read found out.
  */
 async function readFrames(
-  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, cutSearchSeconds: number,
+  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: CutSearchBounds,
 ): Promise<Omit<VideoReadValue, 'path'>> {
   const probe = await probeVideo(job)
   const video: VideoFacts = { durationSeconds: await videoLength(job, probe), ...probe.stream }
@@ -355,7 +381,7 @@ async function readFrames(
     throw new Error(`${job.refusal}: start (${formatSeconds(request.start)}) is at or past its end (${formatSeconds(video.durationSeconds)})`)
   }
   const end = Math.min(request.end ?? video.durationSeconds, video.durationSeconds)
-  const { instants, ...placed } = await placeFrames(job, video, request, end, cutSearchSeconds)
+  const { instants, ...placed } = await placeFrames(job, video, request, end, bounds)
   const { samples, caution } = await sampleFrames(job, probe.startSeconds, instants)
   const frames = await storeFrames(job, samples, { width: request.width, videoWidth: video.width }, attachments)
   if (frames.length === 0) {
@@ -444,6 +470,7 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
           },
           cuts: { type: 'array', items: { type: 'number' } },
           cutCount: { type: 'integer' },
+          isCutSearchComplete: { type: 'boolean' },
           cutSearchLimitSeconds: { type: 'number' },
         },
       },
@@ -452,6 +479,7 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
     timeoutMs: VIDEO_TIMEOUT_MS,
     // Not declared concurrency-safe: sibling calls would only wait for each other inside `takeMediaTurn`.
     async execute(args, exec) {
+      const bounds: CutSearchBounds = { budgetSeconds: cutSearchSeconds, deadlineAt: performance.now() + VIDEO_TIMEOUT_MS }
       // Every gate runs before any filesystem or process I/O.
       const attachments = ctx.get('attachments')
       if (attachments === undefined) {
@@ -473,7 +501,7 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
         maxPixels: Math.min(maxImagePixels, VIDEO_MAX_PIXELS),
       })
       // One read at a time in the whole process, whoever asked: what a decoder takes is up to the file.
-      const read = await takeMediaTurn('video', exec.signal, () => readFrames(job, request, attachments, cutSearchSeconds))
+      const read = await takeMediaTurn('video', exec.signal, () => readFrames(job, request, attachments, bounds))
       const value: VideoReadValue = { path: target.displayPath, ...read }
       if (exec.parent !== undefined) {
         exec.deferContext(createUserMessage({

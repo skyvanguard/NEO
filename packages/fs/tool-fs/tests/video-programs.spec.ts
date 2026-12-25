@@ -8,11 +8,12 @@
 import { getEventListeners } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import type { SubprocessSpawnSpec } from '@neo/subprocess'
+import { VIDEO_TIMEOUT_MS } from '../src/read-video.ts'
 import {
   ABORTED, agentOn, clip, clipWith, defaultRun, grabbedAt, grabs, isCutSearch, isGrab, isListing, JPEG_16X16, readVideo, scenes, searches,
   setup, text, useVideoWorkspace,
 } from './read-video-kit.ts'
-import type { FakeSubprocess } from './read-video-kit.ts'
+import type { FakeSubprocess, ScriptedRun } from './read-video-kit.ts'
 
 useVideoWorkspace()
 
@@ -229,13 +230,37 @@ describe('refusals from the programs', () => {
   })
 })
 
-describe('a search for picture changes that does not go well', () => {
+describe('a search for picture changes that does not reach the end of the range', () => {
+  const STOPPED = 'The search for picture changes stopped before the end of the range, so frames are evenly spaced.'
+  const STOP_LOG = 'read_video: the search for picture changes in "%s" stopped after %d were found: %s'
+
   /** Watch what the harness logs as a warning, and keep it out of the test output. */
   function warnings(ctx: Awaited<ReturnType<typeof setup>>['ctx']) {
     return vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
   }
 
-  it('places the frames by the changes it found before it failed, and logs the failure', async () => {
+  /**
+   * Run `read` in a call that is 40 ms short of its two minutes by the time its first program starts, so that
+   * its search for picture changes is given 20 ms.
+   */
+  async function nearItsEnd<T>(subprocess: FakeSubprocess, search: ScriptedRun, read: () => Promise<T>): Promise<T> {
+    let now = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    subprocess.handler = (spec) => {
+      now = VIDEO_TIMEOUT_MS - 40
+      return isCutSearch(spec) ? search : defaultRun(spec)
+    }
+    try {
+      return await read()
+    } finally {
+      clock.mockRestore()
+    }
+  }
+
+  /** A search that printed one change and then never ends by itself. */
+  const endless = (): ScriptedRun => ({ stdout: [scenes([[6, 0.6]])], holds: new Promise(() => undefined), exitCode: null })
+
+  it('spaces the frames evenly and says what it found before it failed, and logs the failure', async () => {
     const path = await clip()
     const { ctx, subprocess } = await setup()
     const warn = warnings(ctx)
@@ -244,15 +269,26 @@ describe('a search for picture changes that does not go well', () => {
     subprocess.handler = searches({ stdout: [scenes([[6, 0.6], [7, 0.7]])], exitCode: 187, stderr: `${complaint}\n` })
     const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 4 })
     expect(result.isError).toBe(false)
-    expect(text(result)).toContain('Picture changes found at 6 s, 7 s (2 in all); frames are placed one per shot, more in the longer shots.')
-    expect(grabbedAt(subprocess)).toHaveLength(4)
-    expect(warn).toHaveBeenCalledExactlyOnceWith(
-      'read_video: looking for picture changes in "%s" failed after %d were found: %s',
-      path, 2, complaint,
-    )
+    expect(text(result)).toContain(`no audio track\n${STOPPED} Found before it stopped: 6 s, 7 s.\n4 frames follow as images, `)
+    // Nothing is known of the range past where the search stopped, so the frames do not follow the two changes.
+    expect(grabbedAt(subprocess)).toEqual(['7.480000', '22.480000', '37.480000', '52.480000'])
+    expect(warn).toHaveBeenCalledExactlyOnceWith(STOP_LOG, path, 2, complaint)
   })
 
-  it('spaces the frames evenly, and says nothing of picture changes, when the search failed without finding any', async () => {
+  it('lists the strongest of what it found before it stopped, and how many that was, when it found more than a result lists', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    warnings(ctx)
+    // A change every second for fifty seconds, the first forty of them the strongest.
+    const many = Array.from({ length: 50 }, (_, index): [number, number] => [index + 1, index < 40 ? 0.6 : 0.3])
+    subprocess.handler = searches({ stdout: [scenes(many)], exitCode: 187 })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+    const listed = Array.from({ length: 40 }, (_, index) => `${index + 1} s`).join(', ')
+    expect(text(result)).toContain(`${STOPPED} Found before it stopped: ${listed} (the 40 strongest of 50).\n2 frames follow as images, `)
+    expect(grabbedAt(subprocess)).toEqual(['15.000000', '45.000000'])
+  })
+
+  it('says only that the search stopped when it had found nothing', async () => {
     const path = await clip()
     const { ctx, subprocess } = await setup()
     const warn = warnings(ctx)
@@ -265,17 +301,72 @@ describe('a search for picture changes that does not go well', () => {
       subprocess.handler = searches(run)
       const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
       expect(result.isError).toBe(false)
-      // The line of facts is followed at once by the frames: no word of picture changes.
-      expect(text(result)).toMatch(/no audio track\n2 frames follow as images, [^\n]+\n1\. 15 s\n2\. 45 s\n<\/content>/)
-      expect(warn).toHaveBeenCalledExactlyOnceWith('read_video: looking for picture changes in "%s" failed after %d were found: %s', path, 0, reason)
+      expect(text(result)).toMatch(new RegExp(`no audio track\\n${STOPPED}\\n2 frames follow as images, [^\\n]+\\n1\\. 15 s\\n2\\. 45 s\\n</content>`))
+      expect(warn).toHaveBeenCalledExactlyOnceWith(STOP_LOG, path, 0, reason)
     }
   })
 
-  it('logs nothing when the search goes well', async () => {
+  it('reads the last line of a search that ended by itself, and not that of one that was stopped half way through it', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    warnings(ctx)
+    const unfinished = `${scenes([[6, 0.6]])}frame:1    pts:1   pts_time:20\nlavfi.scene_score=0.`
+    subprocess.handler = searches({ stdout: [unfinished], exitCode: 187 })
+    expect(text(await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }))).toContain(`${STOPPED} Found before it stopped: 6 s.\n`)
+    subprocess.handler = searches({ stdout: [scenes([[6, 0.6]]).trimEnd()] })
+    expect(text(await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }))).toContain('Picture change found at 6 s; ')
+  })
+
+  it('stops a search still running when half of the time the call had left has gone by, and still returns frames', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    const warn = warnings(ctx)
+    const result = await nearItsEnd(subprocess, endless(), () => readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }))
+    expect(result.isError).toBe(false)
+    expect(text(result)).toMatch(new RegExp(`no audio track\\n${STOPPED} Found before it stopped: 6 s\\.\\n2 frames follow as images, [^\\n]+\\n1\\. 15 s\\n2\\. 45 s\\n</content>`))
+    expect(subprocess.terminated).toBe(1)
+    // The frames were listed and decoded after the search was gone.
+    expect(subprocess.spawns.map(spec => [isCutSearch(spec), isListing(spec), isGrab(spec)].indexOf(true))).toEqual([-1, 0, 1, 2, 2])
+    expect(subprocess.mostAlive).toBe(1)
+    expect(warn).toHaveBeenCalledExactlyOnceWith(STOP_LOG, path, 1, 'it was still running after the 20 ms it was given')
+  })
+
+  it('takes a pipe the provider closes under the search it stopped as that stop, not as a failure', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    warnings(ctx)
+    subprocess.closesPipeOnTerminate = true
+    const result = await nearItsEnd(subprocess, endless(), () => readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }))
+    expect(result.isError).toBe(false)
+    expect(text(result)).toContain(`${STOPPED} Found before it stopped: 6 s.\n`)
+  })
+
+  it('reports the call as cancelled when it is cancelled while a search over its time is being stopped', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    const warn = warnings(ctx)
+    const controller = new AbortController()
+    const result = await nearItsEnd(
+      subprocess, { ...endless(), beforeExit: () => { controller.abort() } },
+      () => readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }, agentOn('vision-model'), controller.signal),
+    )
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(ABORTED)
+    expect(subprocess.spawns.filter(isListing)).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('gives a search that starts early in the call half of the two minutes, and logs nothing when it goes well', async () => {
     await clip()
     const { ctx } = await setup()
     const warn = warnings(ctx)
+    const timers = vi.spyOn(globalThis, 'setTimeout')
     expect((await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })).isError).toBe(false)
+    const given = timers.mock.calls.map(([, ms]) => ms).filter((ms): ms is number => typeof ms === 'number' && ms > 1000)
+    timers.mockRestore()
+    expect(given).toHaveLength(1)
+    expect(given[0]).toBeGreaterThan(VIDEO_TIMEOUT_MS / 2 - 5000)
+    expect(given[0]).toBeLessThanOrEqual(VIDEO_TIMEOUT_MS / 2)
     expect(warn).not.toHaveBeenCalled()
   })
 

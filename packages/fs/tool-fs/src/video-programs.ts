@@ -41,6 +41,11 @@ export interface CutSearch {
   cuts: SceneCut[]
   /** How many cuts the range showed, those the bounded list no longer holds included. */
   count: number
+  /**
+   * False when the pass stopped before the end of the range, because the program failed or was still running
+   * after the time it was given: nothing is then known of the rest of the range.
+   */
+  isComplete: boolean
 }
 
 /** The frames to decode for a read, and whether listing them went cleanly. */
@@ -138,13 +143,15 @@ export async function sampleFrames(job: MediaJob, startSeconds: number, instants
  * colour: on brightness alone, a cut between two pictures that are equally
  * bright is not seen. Frames no other frame is built from are not decoded
  * (`-skip_frame noref`): a cut still shows at the next frame that is. A pass
- * that ends with an error still gives the cuts it printed before that.
+ * that fails, or that is still running after `maxMs`, does not fail the read:
+ * it gives the cuts it printed until then and says that it did not finish.
  * @param job - the programs, guards and refusal wording of this call.
  * @param start - where the range starts, in seconds from the start of the video.
  * @param end - where the range ends, in seconds from the start of the video.
- * @returns the cuts of the range; undefined when the pass failed without finding any.
+ * @param maxMs - how long the pass may run, in milliseconds.
+ * @returns the cuts found, and whether the pass reached the end of the range.
  */
-export async function findCuts(job: MediaJob, start: number, end: number): Promise<CutSearch | undefined> {
+export async function findCuts(job: MediaJob, start: number, end: number, maxMs: number): Promise<CutSearch> {
   const list = createCutList(start, end)
   const reader = createSceneReader(start, list.add)
   // Seeking ahead of the input makes the printed times count from `start`.
@@ -159,17 +166,20 @@ export async function findCuts(job: MediaJob, start: number, end: number): Promi
       reader.push(chunk)
       return true
     },
+    maxMs,
   })
   if (pass.isOverPixelLimit) throw new Error(job.pixelRefusal)
-  reader.end()
-  const search: CutSearch = { cuts: list.cuts(), count: list.count() }
-  if (pass.exitCode === 0) return search
-  // The frames are placed without the cuts this pass did not reach; the read itself goes on.
+  const isComplete = pass.exitCode === 0 && !pass.isOverTime
+  // A program that was stopped may have been half way through a line.
+  if (isComplete) reader.end()
+  const search: CutSearch = { cuts: list.cuts(), count: list.count(), isComplete }
+  if (isComplete) return search
+  const failure = pass.diagnostic === '' ? 'the program gave no reason' : pass.diagnostic
   job.ctx.logger.warn(
-    'read_video: looking for picture changes in "%s" failed after %d were found: %s',
-    job.displayPath, search.count, pass.diagnostic === '' ? 'the program gave no reason' : pass.diagnostic,
+    'read_video: the search for picture changes in "%s" stopped after %d were found: %s',
+    job.displayPath, search.count, pass.isOverTime ? `it was still running after the ${Math.round(maxMs)} ms it was given` : failure,
   )
-  return search.count === 0 ? undefined : search
+  return search
 }
 
 /**

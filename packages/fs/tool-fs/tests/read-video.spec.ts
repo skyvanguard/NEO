@@ -9,7 +9,7 @@
  * pure helpers.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Context } from '@neo/cordis'
@@ -33,10 +33,11 @@ import {
   VIDEO_MAX_PIXELS,
   VIDEO_TIMEOUT_MS,
 } from '../src/read-video.ts'
+import type { VideoReadValue } from '../src/read-video.ts'
 import { timeLabel } from '../src/time-label.ts'
 import {
   agentOn, call, clip, clipWith, CONFINED, cutsAt, FakeRuntime, FakeSubprocess, grabbedAt, grabs, homeDir, isCutSearch, isGrab, isListing,
-  JPEG_16X16, PROBE_JSON, PROBED, readVideo, scenes, setup, STEADY, testToolSignal, text, useVideoWorkspace, workDir,
+  JPEG_16X16, PROBE_JSON, PROBED, readVideo, scenes, searches, setup, STEADY, testToolSignal, text, useVideoWorkspace, workDir,
 } from './read-video-kit.ts'
 import type { ScriptedCut } from './read-video-kit.ts'
 
@@ -467,14 +468,16 @@ describe('read_video happy path', () => {
 
 describe('where the frames of a read are placed', () => {
   /** The structured value of a read, as a program in Code Mode receives it. */
-  async function valueOf(args: object, toolFs: ToolFs.Config = {}, cuts: readonly ScriptedCut[] = []) {
+  async function valueOf(args: object, toolFs: ToolFs.Config = {}, cuts: readonly ScriptedCut[] | FakeSubprocess['handler'] = []) {
     const { ctx, subprocess } = await setup({ toolMode: 'code', toolFs })
-    subprocess.handler = cutsAt(cuts)
+    // A search that stops is logged; the log is not what these tests look at.
+    vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+    subprocess.handler = typeof cuts === 'function' ? cuts : cutsAt(cuts)
     const runtime = ctx.codeRuntime as FakeRuntime
     runtime.behavior = async request => ({ logs: [], value: await request.bindings[0]!.functions.read_video!(args) })
     const result = await call(ctx, RUN_CODE_NAME, { code: 'return await tools.read_video(args)', description: 'Watch a clip' }, agentOn('vision-model'))
     expect(result.isError).toBe(false)
-    return JSON.parse(text(result).slice(text(result).indexOf('{'))) as { cuts?: number[]; cutCount?: number; cutSearchLimitSeconds?: number }
+    return JSON.parse(text(result).slice(text(result).indexOf('{'))) as Partial<VideoReadValue>
   }
 
   it('looks for picture changes over the range before it lists the frames, in colour, at a small fixed size and under the same guards', async () => {
@@ -561,6 +564,13 @@ describe('where the frames of a read are placed', () => {
     expect(told).toContain('Picture changes found at 6 s, 7 s, 8 s, ')
     expect(told).toContain(', 48 s, 49 s (the 40 strongest of 45); with more shots than frames, ')
     expect(told).not.toContain(' 15 s,')
+  })
+
+  it('tells a program that the search stopped before the end of the range, with what it had found', async () => {
+    await clip()
+    const stopped = searches({ stdout: [scenes([[6, 0.6]])], exitCode: 187 })
+    expect(await valueOf({ file_path: 'clip.mp4', frames: 2 }, {}, stopped)).toMatchObject({ cuts: [6], isCutSearchComplete: false })
+    expect(await valueOf({ file_path: 'clip.mp4', frames: 2 }, {}, [[6, 0.6]])).not.toHaveProperty('isCutSearchComplete')
   })
 
   it('counts every change of a range that holds more of them than a read keeps', async () => {
