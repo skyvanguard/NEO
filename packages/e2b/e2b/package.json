@@ -36,7 +36,7 @@
     "@neo/cordis": "workspace:^"
   },
   "dependencies": {
-    "e2b": "2.29.1",
+    "e2b": "2.64.0",
     "@neo/schemastery": "workspace:^"
   },
   "devDependencies": {
