@@ -36,7 +36,7 @@ import {
 import { timeLabel } from '../src/time-label.ts'
 import {
   agentOn, call, clip, clipWith, CONFINED, cutsAt, FakeRuntime, FakeSubprocess, grabbedAt, grabs, homeDir, isCutSearch, isGrab, isListing,
-  JPEG_16X16, PROBE_JSON, PROBED, readVideo, setup, STEADY, testToolSignal, text, useVideoWorkspace, workDir,
+  JPEG_16X16, PROBE_JSON, PROBED, readVideo, scenes, setup, STEADY, testToolSignal, text, useVideoWorkspace, workDir,
 } from './read-video-kit.ts'
 import type { ScriptedCut } from './read-video-kit.ts'
 
@@ -561,6 +561,22 @@ describe('where the frames of a read are placed', () => {
     expect(told).toContain('Picture changes found at 6 s, 7 s, 8 s, ')
     expect(told).toContain(', 48 s, 49 s (the 40 strongest of 45); with more shots than frames, ')
     expect(told).not.toContain(' 15 s,')
+  })
+
+  it('counts every change of a range that holds more of them than a read keeps', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    // Seven minutes, with a change every 0.6 s for six of them: 600 changes, where a read keeps 512.
+    const probe = JSON.stringify({
+      streams: [{ codec_name: 'h264', codec_type: 'video', width: 640, height: 360, avg_frame_rate: '25/1' }],
+      format: { start_time: '0.000000', duration: '420.000000' },
+    })
+    const healthy = clipWith(Array.from({ length: 420 }, (_, second) => second), 0, probe)
+    const many = Array.from({ length: 600 }, (_, index): ScriptedCut => [1 + index * 0.6, 0.5])
+    subprocess.handler = spec => (isCutSearch(spec) ? { stdout: [scenes(many)] } : healthy(spec))
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+    expect(result.isError).toBe(false)
+    expect(text(result)).toContain(' (the 40 strongest of 600); with more shots than frames, ')
   })
 
   it('leaves a range longer than the budget allows for the video evenly spaced, and says how long a range it searches', async () => {

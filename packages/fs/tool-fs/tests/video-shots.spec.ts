@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import { frameTimes } from '../src/video-frames.ts'
 import {
-  createCutList, createSceneReader, CUT_LIST_MAX, cutSearchLimit, interiorCuts, shotTimes, strongestCuts,
+  createCutList, createSceneReader, CUT_LIST_MAX, cutSearchLimit, shotTimes, strongestCuts,
 } from '../src/video-shots.ts'
 import type { SceneCut } from '../src/video-shots.ts'
 
@@ -31,22 +31,41 @@ function shotsSeen(instants: readonly number[]): number {
 }
 
 describe('createCutList', () => {
-  const held = (...pairs: [number, number][]) => {
-    const list = createCutList()
+  /** What a list over a range holds once it was fed the changes, and how many cuts it counted. */
+  const listed = (range: [number, number], ...pairs: [number, number][]) => {
+    const list = createCutList(...range)
     for (const cut of cutsOf(...pairs)) list.add(cut)
-    return list.cuts()
+    return { cuts: list.cuts(), count: list.count() }
   }
+  const held = (...pairs: [number, number][]) => listed([0, 10_000], ...pairs).cuts
 
-  it('keeps the stronger of two cuts less than half a second apart', () => {
-    // A flash: three changes in 0.6 s. The middle one loses to the first, and the third is far enough from it to stay.
+  it('counts the changes that follow one within half a second as that cut, at its time and with the score of the strongest', () => {
+    // A flash: three changes in 0.6 s. The second belongs to the first, and the third is half a second past it.
     expect(held([10, 0.9], [10.3, 0.5], [10.6, 0.8])).toEqual(cutsOf([10, 0.9], [10.6, 0.8]))
-    expect(held([20, 0.5], [20.3, 0.8])).toEqual(cutsOf([20.3, 0.8]))
+    expect(held([20, 0.5], [20.3, 0.8])).toEqual(cutsOf([20, 0.8]))
     expect(held([30, 0.5], [30.3, 0.5])).toEqual(cutsOf([30, 0.5]))
     expect(held([40, 0.5], [40.5, 0.4])).toEqual(cutsOf([40, 0.5], [40.5, 0.4]))
+    expect(listed([0, 100], [20, 0.5], [20.3, 0.8], [20.4, 0.6])).toEqual({ cuts: cutsOf([20, 0.8]), count: 1 })
   })
 
-  it('drops the weakest cut once it holds its bound', () => {
-    const list = createCutList()
+  it('makes one cut of each half second of a run of changes, not one of the whole run', () => {
+    // Each change is stronger than the one before and 0.4 s after it.
+    expect(listed([0, 100], [10, 0.1], [10.4, 0.2], [10.8, 0.3], [11.2, 0.4], [11.6, 0.5]))
+      .toEqual({ cuts: cutsOf([10, 0.2], [10.8, 0.4], [11.6, 0.5]), count: 3 })
+    // A change on every frame for two seconds.
+    const run = Array.from({ length: 50 }, (_, frame): [number, number] => [30 + frame / 25, 0.3])
+    expect(listed([0, 100], ...run).cuts.map(cut => Math.round(cut.atSeconds * 100) / 100)).toEqual([30, 30.52, 31.04, 31.56])
+  })
+
+  it('takes no change closer than half a second to either end of the range, and lets none stand in the way of the next', () => {
+    expect(listed([10, 20], [5, 0.9], [10.2, 0.9], [10.5, 0.5], [15, 0.5], [19.5, 0.5], [19.8, 0.9], [25, 0.9]))
+      .toEqual({ cuts: cutsOf([10.5, 0.5], [15, 0.5], [19.5, 0.5]), count: 3 })
+    // The strong change at the very start is no cut, so the one 0.4 s after it is not merged into it.
+    expect(listed([10, 20], [10.2, 0.9], [10.6, 0.3])).toEqual({ cuts: cutsOf([10.6, 0.3]), count: 1 })
+  })
+
+  it('drops the weakest cut once it holds its bound, and goes on counting', () => {
+    const list = createCutList(-1, 10_000)
     for (let index = 0; index < CUT_LIST_MAX; index += 1) list.add({ atSeconds: index, score: index === 100 ? 0.2 : 0.5 })
     expect(list.cuts()).toHaveLength(CUT_LIST_MAX)
     // One more, stronger than the weakest held: the weakest goes.
@@ -58,11 +77,18 @@ describe('createCutList', () => {
     list.add({ atSeconds: 2000, score: 0.1 })
     expect(list.cuts()).toHaveLength(CUT_LIST_MAX)
     expect(list.cuts().at(-1)).toEqual({ atSeconds: 1000, score: 0.3 })
+    expect(list.count()).toBe(CUT_LIST_MAX + 2)
+    // A stronger change right after the one that did not stay brings that cut back, in place of the weakest held.
+    list.add({ atSeconds: 2000.2, score: 0.9 })
+    expect(list.cuts()).toHaveLength(CUT_LIST_MAX)
+    expect(list.cuts().at(-1)).toEqual({ atSeconds: 2000, score: 0.9 })
+    expect(list.cuts().some(cut => cut.atSeconds === 1000)).toBe(false)
+    expect(list.count()).toBe(CUT_LIST_MAX + 2)
   })
 
   it('returns the cuts in order of time, whatever order they came in', () => {
     expect(held([30, 0.5], [10, 0.6], [20, 0.7])).toEqual(cutsOf([10, 0.6], [20, 0.7], [30, 0.5]))
-    expect(held()).toEqual([])
+    expect(listed([0, 100])).toEqual({ cuts: [], count: 0 })
   })
 })
 
@@ -125,13 +151,6 @@ describe('cutSearchLimit', () => {
   })
 })
 
-describe('interiorCuts', () => {
-  it('leaves out the cuts closer than half a second to either end of the range', () => {
-    expect(interiorCuts(cutsAtTimes(10.2, 10.5, 15, 19.5, 19.8), 10, 20).map(cut => cut.atSeconds)).toEqual([10.5, 15, 19.5])
-    expect(interiorCuts(cutsAtTimes(5, 25), 10, 20)).toEqual([])
-  })
-})
-
 describe('strongestCuts', () => {
   const cuts = cutsOf([1, 0.3], [2, 0.9], [3, 0.5], [4, 0.9], [5, 0.2])
 
@@ -180,10 +199,6 @@ describe('shotTimes', () => {
     // Eight frames over the uneven clip land in eight different shots; evenly spaced they land in seven.
     expect(shotsSeen(shotTimes(UNEVEN, 0, 69.1, 8))).toBe(8)
     expect(shotsSeen(frameTimes(0, 69.1, 8))).toBe(7)
-  })
-
-  it('takes no shot from a cut closer than half a second to an end of the range, or outside it', () => {
-    expect(shotTimes(cutsAtTimes(5, 10.3, 15, 19.7, 25), 10, 20, 2)).toEqual([12.5, 17.5])
   })
 
   it('drops instants that round to the same millisecond', () => {

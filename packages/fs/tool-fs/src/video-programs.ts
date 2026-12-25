@@ -31,6 +31,14 @@ export interface FrameSize {
   videoWidth: number
 }
 
+/** What a search for the picture changes of a range found. */
+export interface CutSearch {
+  /** The cuts held, in ascending order of time: merged, inside the range and bounded, as a `CutList` holds them. */
+  cuts: SceneCut[]
+  /** How many cuts the range showed, those the bounded list no longer holds included. */
+  count: number
+}
+
 /** The frames to decode for a read, and whether listing them went cleanly. */
 export interface FrameSampling {
   /** The distinct frames on screen at the sampled instants, in ascending order; empty when the video lists none. */
@@ -128,17 +136,16 @@ export async function sampleFrames(job: MediaJob, startSeconds: number, instants
  * the cuts it printed before that.
  * @param job - the programs, guards and refusal wording of this call.
  * @param start - where the range starts, in seconds from the start of the video.
- * @param seconds - how long the range is.
- * @returns the cuts in ascending order, merged and bounded as `createCutList` holds them; undefined when the
- *   pass failed without finding any.
+ * @param end - where the range ends, in seconds from the start of the video.
+ * @returns the cuts of the range; undefined when the pass failed without finding any.
  */
-export async function findCuts(job: MediaJob, start: number, seconds: number): Promise<SceneCut[] | undefined> {
-  const list = createCutList()
+export async function findCuts(job: MediaJob, start: number, end: number): Promise<CutSearch | undefined> {
+  const list = createCutList(start, end)
   const reader = createSceneReader(start, list.add)
   // Seeking ahead of the input makes the printed times count from `start`.
   const pass = await runMediaProgram(job, job.ffmpeg, [
     '-nostdin', '-filter_threads', '1', ...job.guards, '-skip_frame', 'noref',
-    '-ss', start.toFixed(6), '-t', seconds.toFixed(6), '-i', job.input,
+    '-ss', start.toFixed(6), '-t', (end - start).toFixed(6), '-i', job.input,
     '-map', '0:v:0', '-an', '-sn', '-dn',
     '-vf', `scale=${CUT_SEARCH_WIDTH}:-2,select='gte(scene,${CUT_MIN_SCORE})',metadata=print:key=lavfi.scene_score:file=-`,
     '-f', 'null', '-',
@@ -150,14 +157,14 @@ export async function findCuts(job: MediaJob, start: number, seconds: number): P
   })
   if (pass.isOverPixelLimit) throw new Error(job.pixelRefusal)
   reader.end()
-  const cuts = list.cuts()
-  if (pass.exitCode === 0) return cuts
+  const search: CutSearch = { cuts: list.cuts(), count: list.count() }
+  if (pass.exitCode === 0) return search
   // The frames are placed without the cuts this pass did not reach; the read itself goes on.
   job.ctx.logger.warn(
     'read_video: looking for picture changes in "%s" failed after %d were found: %s',
-    job.displayPath, cuts.length, pass.diagnostic === '' ? 'the program gave no reason' : pass.diagnostic,
+    job.displayPath, search.count, pass.diagnostic === '' ? 'the program gave no reason' : pass.diagnostic,
   )
-  return cuts.length === 0 ? undefined : cuts
+  return search.count === 0 ? undefined : search
 }
 
 /**

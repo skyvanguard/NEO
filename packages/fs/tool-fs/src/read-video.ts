@@ -34,7 +34,7 @@ import type { ImageReadValue } from './read-image.ts'
 import { resolveRegularReadTarget } from './read-target.ts'
 import { formatSeconds, frameTimes } from './video-frames.ts'
 import type { FrameSample, FrameSpan, ReadCaution, VideoFacts } from './video-frames.ts'
-import { CUT_MIN_GAP_SECONDS, cutSearchLimit, interiorCuts, shotTimes, strongestCuts } from './video-shots.ts'
+import { CUT_MIN_GAP_SECONDS, cutSearchLimit, shotTimes, strongestCuts } from './video-shots.ts'
 import { openMediaJob, takeMediaTurn } from './media-programs.ts'
 import type { MediaJob } from './media-programs.ts'
 import { findCuts, grabFrame, probeVideo, sampleFrames, videoLength } from './video-programs.ts'
@@ -328,13 +328,12 @@ async function placeFrames(
   const limit = cutSearchLimit(video, cutSearchSeconds)
   // Whole seconds: a video said to run five minutes usually runs a few frames more.
   if (Math.floor(end - start) > limit) return { instants: even, cutSearchLimitSeconds: limit }
-  const found = await findCuts(job, start, end - start)
+  const found = await findCuts(job, start, end)
   if (found === undefined) return { instants: even }
-  const cuts = interiorCuts(found, start, end)
   return {
-    instants: shotTimes(cuts, start, end, frames),
-    cuts: strongestCuts(cuts, VIDEO_LISTED_CUTS).map(cut => cut.atSeconds),
-    ...cuts.length > VIDEO_LISTED_CUTS ? { cutCount: cuts.length } : {},
+    instants: shotTimes(found.cuts, start, end, frames),
+    cuts: strongestCuts(found.cuts, VIDEO_LISTED_CUTS).map(cut => cut.atSeconds),
+    ...found.count > VIDEO_LISTED_CUTS ? { cutCount: found.count } : {},
   }
 }
 

@@ -17,7 +17,10 @@ import type { LineReader, VideoFacts } from './video-frames.ts'
 /** Longest line of the scene listing that is read; a real one is under 60 characters. */
 const SCENE_LINE_MAX_CHARS = 96
 
-/** Cuts closer together than this are one cut, and a cut this close to an end of the range starts no shot of its own. */
+/**
+ * Changes of picture that follow one within this many seconds are the same cut, and a change this close to an end of
+ * the range is no cut: no shot is shorter than this.
+ */
 export const CUT_MIN_GAP_SECONDS = 0.5
 
 /** Most cuts held for one read. */
@@ -44,37 +47,57 @@ export interface SceneCut {
   score: number
 }
 
-/** Holds the cuts of one read within a fixed bound; built by {@link createCutList}. */
+/** Holds the cuts of one range within a fixed bound; built by {@link createCutList}. */
 export interface CutList {
-  /** Note one cut. Cuts arrive in the order their pictures are shown. */
+  /** Note one change of picture. Changes arrive in the order their pictures are shown. */
   add: (cut: SceneCut) => void
   /** The cuts held, in ascending order of time. */
   cuts: () => SceneCut[]
+  /** How many cuts the range has shown so far, those no longer held included. */
+  count: () => number
 }
 
 /**
- * Hold the cuts of one read. A cut closer than {@link CUT_MIN_GAP_SECONDS} to
- * the one held before it does not add to the list: the stronger of the two
- * stays. Past {@link CUT_LIST_MAX} cuts the weakest one held is dropped, so
- * memory does not grow with the video.
- * @returns the list: feed it every cut, then read what it holds.
+ * Hold the cuts of one range. A change closer than {@link CUT_MIN_GAP_SECONDS}
+ * to either end of the range is not taken, and does not stand in the way of
+ * the next one. The changes that follow a cut within that gap are the same
+ * cut: it keeps the time of the first and takes the score of the strongest,
+ * so a run of changes, however long, gives one cut for each gap it lasts and
+ * no two cuts are closer than the gap. Past {@link CUT_LIST_MAX} cuts the
+ * weakest one held is dropped, so memory does not grow with the video; the
+ * count goes on.
+ * @param start - range start in seconds.
+ * @param end - range end in seconds, at or after `start`.
+ * @returns the list: feed it every change, then read what it holds.
  */
-export function createCutList(): CutList {
+export function createCutList(start: number, end: number): CutList {
   const held: SceneCut[] = []
+  let latest: SceneCut | undefined
+  let count = 0
   return {
     add(cut: SceneCut): void {
-      const last = held.at(-1)
-      if (last !== undefined && Math.abs(cut.atSeconds - last.atSeconds) < CUT_MIN_GAP_SECONDS) {
-        if (cut.score > last.score) held[held.length - 1] = cut
-        return
+      if (cut.atSeconds - start < CUT_MIN_GAP_SECONDS || end - cut.atSeconds < CUT_MIN_GAP_SECONDS) return
+      const same = latest !== undefined && Math.abs(cut.atSeconds - latest.atSeconds) < CUT_MIN_GAP_SECONDS ? latest : undefined
+      if (same === undefined) {
+        latest = cut
+        count += 1
+      } else {
+        if (cut.score <= same.score) return
+        latest = { atSeconds: same.atSeconds, score: cut.score }
+        // The cut it strengthens is no longer held when it was the weakest of a full list.
+        const index = held.indexOf(same)
+        if (index !== -1) held.splice(index, 1)
       }
-      held.push(cut)
+      held.push(latest)
       if (held.length <= CUT_LIST_MAX) return
       const weakest = held.reduce((lowest, candidate, index) => (candidate.score < (held[lowest] as SceneCut).score ? index : lowest), 0)
       held.splice(weakest, 1)
     },
     cuts(): SceneCut[] {
       return [...held].sort((first, second) => first.atSeconds - second.atSeconds)
+    },
+    count(): number {
+      return count
     },
   }
 }
@@ -125,18 +148,6 @@ export function cutSearchLimit(video: Pick<VideoFacts, 'width' | 'height' | 'fra
 }
 
 /**
- * The cuts that start a shot of their own within a range: those at least
- * {@link CUT_MIN_GAP_SECONDS} away from both of its ends.
- * @param cuts - cuts in ascending order of time.
- * @param start - range start in seconds.
- * @param end - range end in seconds, at or after `start`.
- * @returns the cuts kept, in the same order.
- */
-export function interiorCuts(cuts: readonly SceneCut[], start: number, end: number): SceneCut[] {
-  return cuts.filter(cut => cut.atSeconds - start >= CUT_MIN_GAP_SECONDS && end - cut.atSeconds >= CUT_MIN_GAP_SECONDS)
-}
-
-/**
  * The strongest of a list of cuts. Between cuts of equal score the earlier one counts as stronger.
  * @param cuts - cuts in ascending order of time.
  * @param most - how many to keep at most; zero or more.
@@ -156,15 +167,15 @@ export function strongestCuts(cuts: readonly SceneCut[], most: number): SceneCut
  * shots than instants the strongest cuts keep their shots and every other
  * shot is joined to the one before it. Without cuts the result is that of
  * `frameTimes`.
- * @param cuts - the cuts found, in ascending order of time; those closer than {@link CUT_MIN_GAP_SECONDS} to an
- *   end of the range are not counted.
+ * @param cuts - the cuts of the range as a {@link CutList} holds them: in ascending order of time and inside
+ *   the range.
  * @param start - range start in seconds.
  * @param end - range end in seconds, at or after `start`.
  * @param count - how many frames were asked for.
  * @returns the distinct instants in ascending order, rounded to milliseconds.
  */
 export function shotTimes(cuts: readonly SceneCut[], start: number, end: number, count: number): number[] {
-  const kept = strongestCuts(interiorCuts(cuts, start, end), count - 1)
+  const kept = strongestCuts(cuts, count - 1)
   const edges = [start, ...kept.map(cut => cut.atSeconds), end]
   const shots = edges.slice(0, -1).map((begin, index) => ({ begin, end: edges[index + 1] as number }))
   const shares = shots.map(() => 1)
