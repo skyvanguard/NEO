@@ -77,7 +77,7 @@ function framesFollow(count: number): string {
 }
 
 const ONE_FRAME = '1 frame follows as an image, with its time in seconds in a band above the picture:'
-const NO_CHANGE = 'No abrupt picture change was found; frames are evenly spaced.'
+const NO_CHANGE = 'No abrupt picture change was found away from the ends of the range; frames are evenly spaced.'
 const PER_SHOT = 'frames are placed one per shot, more in the longer shots.'
 
 /** The cells of a band that reads `0.5`, as `bandOf` returns them. */

@@ -118,8 +118,14 @@ export interface VideoFindings {
    */
   isCutSearchComplete?: boolean
   /**
+   * True when the range held at least as many picture changes as the read was asked for frames, and so more shots
+   * than frames: the frames then follow the strongest changes and some shots have none. Absent otherwise.
+   */
+  hasMoreShotsThanFrames?: boolean
+  /**
    * The longest range of this video that is searched for picture changes, in seconds. Set when the range asked
-   * for is longer than that, so that its frames are evenly spaced.
+   * for is longer than that, so that its frames are evenly spaced; only a read that places more than one frame
+   * reports it, since one frame is placed without a search.
    */
   cutSearchLimitSeconds?: number
 }
@@ -163,14 +169,15 @@ export function videoDemuxerForPath(filePath: string): string | undefined {
 /**
  * The line of the envelope that says how the frames were placed.
  * @param findings - what the read found out about the picture changes of the range.
- * @param frameCount - how many frames the read returns.
  * @returns the line, led by a line feed; empty for a read that looked for no change and had no reason to say so.
  */
-function placementLine(findings: VideoFindings, frameCount: number): string {
+function placementLine(findings: VideoFindings): string {
   const { cuts, cutSearchLimitSeconds } = findings
   if (cutSearchLimitSeconds !== undefined) {
+    // No range shorter than two gaps is searched, so a limit under that is nothing to narrow the range to.
+    const offer = cutSearchLimitSeconds < 2 * CUT_MIN_GAP_SECONDS ? '' : ' Over a range that short, frames follow the picture changes.'
     return `\nPicture changes were not looked for, so frames are evenly spaced: the range is longer than the ${formatSeconds(cutSearchLimitSeconds)} `
-      + 'searched in this video. Over a range that short, frames follow the picture changes.'
+      + `searched in this video.${offer}`
   }
   if (cuts === undefined) return ''
   const found = findings.cutCount ?? cuts.length
@@ -180,12 +187,12 @@ function placementLine(findings: VideoFindings, frameCount: number): string {
     if (cuts.length === 0) return stopped
     return `${stopped} Found before it stopped: ${times}${found > cuts.length ? ` (the ${cuts.length} strongest of ${found})` : ''}.`
   }
-  if (cuts.length === 0) return '\nNo abrupt picture change was found; frames are evenly spaced.'
+  if (cuts.length === 0) return '\nNo abrupt picture change was found away from the ends of the range; frames are evenly spaced.'
   const counted = found > cuts.length ? ` (the ${cuts.length} strongest of ${found})` : ` (${found} in all)`
   const changes = found === 1 ? `Picture change found at ${times}` : `Picture changes found at ${times}${counted}`
-  return found < frameCount
-    ? `\n${changes}; frames are placed one per shot, more in the longer shots.`
-    : `\n${changes}; with more shots than frames, the frames follow the strongest changes and some shots have none.`
+  return findings.hasMoreShotsThanFrames === true
+    ? `\n${changes}; with more shots than frames, the frames follow the strongest changes and some shots have none.`
+    : `\n${changes}; frames are placed one per shot, more in the longer shots.`
 }
 
 /**
@@ -217,7 +224,7 @@ export function formatVideoReadOutput(
   return `<path>${displayPath}</path>
 <type>video</type>
 <content>
-${video.codec} video, ${video.width}x${video.height} px${rate}, ${formatSeconds(video.durationSeconds)}, ${audio}${warning}${placementLine(findings, frames.length)}
+${video.codec} video, ${video.width}x${video.height} px${rate}, ${formatSeconds(video.durationSeconds)}, ${audio}${warning}${placementLine(findings)}
 ${following}
 ${listed.join('\n')}
 </content>`
@@ -360,7 +367,9 @@ async function placeFrames(
   const cuts = strongestCuts(search.cuts, VIDEO_LISTED_CUTS).map(cut => cut.atSeconds)
   const found = { cuts, ...search.count > cuts.length ? { cutCount: search.count } : {} }
   if (!search.isComplete) return { instants: even, ...found, isCutSearchComplete: false }
-  return { instants: shotTimes(search.cuts, start, end, frames), ...found }
+  // As many changes as frames asked for are one shot more than there are frames, whatever comes of each frame later.
+  const crowded = search.count >= frames ? { hasMoreShotsThanFrames: true } : {}
+  return { instants: shotTimes(search.cuts, start, end, frames), ...found, ...crowded }
 }
 
 /**
@@ -471,6 +480,7 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
           cuts: { type: 'array', items: { type: 'number' } },
           cutCount: { type: 'integer' },
           isCutSearchComplete: { type: 'boolean' },
+          hasMoreShotsThanFrames: { type: 'boolean' },
           cutSearchLimitSeconds: { type: 'number' },
         },
       },

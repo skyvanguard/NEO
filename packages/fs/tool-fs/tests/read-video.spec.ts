@@ -52,7 +52,7 @@ function framesFollow(count: number): string {
 }
 
 /** What the envelope says of a range that was searched and holds no picture change. */
-const NO_CHANGE = 'No abrupt picture change was found; frames are evenly spaced.'
+const NO_CHANGE = 'No abrupt picture change was found away from the ends of the range; frames are evenly spaced.'
 
 /** What the envelope says of frames that each got a shot. */
 const PER_SHOT = 'frames are placed one per shot, more in the longer shots.'
@@ -113,14 +113,24 @@ describe('formatVideoReadOutput', () => {
       framesFollow(4),
     ])
     expect(said({ cuts: [6] })[1]).toBe(`Picture change found at 6 s; ${PER_SHOT}`)
-    // Four frames cannot show five shots.
-    expect(said({ cuts: [6, 7, 16.8, 30] })[1])
+    expect(said({ cuts: [] })[1]).toBe(NO_CHANGE)
+    // Four frames cannot show five shots. The read says so of the frames it was asked for.
+    expect(said({ cuts: [6, 7, 16.8, 30], hasMoreShotsThanFrames: true })[1])
       .toBe('Picture changes found at 6 s, 7 s, 16.8 s, 30 s (4 in all); with more shots than frames, the frames follow the strongest changes and some shots have none.')
-    expect(said({ cuts: [6] }, [{ atSeconds: 3 }])[1])
-      .toBe('Picture change found at 6 s; with more shots than frames, the frames follow the strongest changes and some shots have none.')
+    // Four frames asked for, three shots, and one frame that did not decode: every shot was still given a frame.
+    expect(said({ cuts: [6, 7] }, frames.slice(0, 3))[1]).toBe(`Picture changes found at 6 s, 7 s (2 in all); ${PER_SHOT}`)
     // A range with more changes than a result lists names how many there are.
-    expect(said({ cuts: [6, 7], cutCount: 87 })[1])
+    expect(said({ cuts: [6, 7], cutCount: 87, hasMoreShotsThanFrames: true })[1])
       .toBe('Picture changes found at 6 s, 7 s (the 2 strongest of 87); with more shots than frames, the frames follow the strongest changes and some shots have none.')
+  })
+
+  it('says how a search that stopped before the end of the range left the frames, and what it had found', () => {
+    const said = (findings: Parameters<typeof formatVideoReadOutput>[3]) =>
+      formatVideoReadOutput('clip.mp4', PROBED, [{ atSeconds: 15 }, { atSeconds: 45 }], findings).split('\n')[4]
+    const stopped = 'The search for picture changes stopped before the end of the range, so frames are evenly spaced.'
+    expect(said({ cuts: [], isCutSearchComplete: false })).toBe(stopped)
+    expect(said({ cuts: [6, 7], isCutSearchComplete: false })).toBe(`${stopped} Found before it stopped: 6 s, 7 s.`)
+    expect(said({ cuts: [6, 7], cutCount: 87, isCutSearchComplete: false })).toBe(`${stopped} Found before it stopped: 6 s, 7 s (the 2 strongest of 87).`)
   })
 
   it('says so when the range was too long to look for picture changes, and nothing when there was nothing to look for', () => {
@@ -130,6 +140,10 @@ describe('formatVideoReadOutput', () => {
       'Picture changes were not looked for, so frames are evenly spaced: the range is longer than the 133.333 s searched in this video. '
       + 'Over a range that short, frames follow the picture changes.',
     )
+    expect(lines({ cutSearchLimitSeconds: 1 })[4]).toMatch(/longer than the 1 s searched in this video\. Over a range that short, /)
+    // No range under a second is searched, so a limit under a second is not something to narrow the range to.
+    expect(lines({ cutSearchLimitSeconds: 0.999 })[4])
+      .toBe('Picture changes were not looked for, so frames are evenly spaced: the range is longer than the 0.999 s searched in this video.')
     expect(lines({})[4]).toBe(framesFollow(2))
   })
 })
@@ -545,6 +559,21 @@ describe('where the frames of a read are placed', () => {
     ].join('\n'))
   })
 
+  it('decides that there are more shots than frames by the frames asked for, not by those that decoded', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    // Three shots and four frames asked for; the frame of the last shot gives no picture.
+    const run = cutsAt([[20, 0.9], [40, 0.8]])
+    subprocess.handler = spec => (isGrab(spec) && spec.argv.includes('50.000000') ? { stdout: [] } : run(spec))
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 4 })
+    expect(result.isError).toBe(false)
+    expect(text(result)).toContain(`Picture changes found at 20 s, 40 s (2 in all); ${PER_SHOT}\n${framesFollow(3)}\n1. 5 s\n2. 15 s\n3. 30 s\n</content>`)
+    // Asked for as many frames as there are changes, the read has one shot too many, and a program is told.
+    const few = await valueOf({ file_path: 'clip.mp4', frames: 2 }, {}, [[20, 0.9], [40, 0.8]])
+    expect(few).toMatchObject({ cuts: [20, 40], hasMoreShotsThanFrames: true })
+    expect(await valueOf({ file_path: 'clip.mp4', frames: 3 }, {}, [[20, 0.9], [40, 0.8]])).not.toHaveProperty('hasMoreShotsThanFrames')
+  })
+
   it('gives a program the changes it found, and of a range with many the strongest and how many there are', async () => {
     await clip()
     expect(await valueOf({ file_path: 'clip.mp4', frames: 5 }, {}, [[6, 0.6], [7, 0.7], [20, 0.5]])).toMatchObject({ cuts: [6, 7, 20] })
@@ -608,6 +637,19 @@ describe('where the frames of a read are placed', () => {
     expect(subprocess.spawns.filter(isCutSearch)).toEqual([])
     expect(await valueOf({ file_path: 'clip.mp4', frames: 2 }, toolFs)).toEqual(expect.objectContaining({ cutSearchLimitSeconds: 48 }))
     expect(await valueOf({ file_path: 'clip.mp4', frames: 2 }, toolFs)).not.toHaveProperty('cuts')
+
+    // One second of budget is 4.8 s of this clip: still a range that can be searched.
+    const brief = await setup({ toolFs: { videoCutSearchSeconds: 1 } })
+    expect(text(await readVideo(brief.ctx, { file_path: 'clip.mp4', frames: 2 })))
+      .toContain('longer than the 4.8 s searched in this video. Over a range that short, frames follow the picture changes.\n')
+    // One second of budget is 0.055 s of 3840x2160 at 60 frames a second, and no range that short is ever searched.
+    const large = JSON.stringify({
+      streams: [{ codec_name: 'h264', codec_type: 'video', width: 3840, height: 2160, avg_frame_rate: '60/1' }],
+      format: { start_time: '0.000000', duration: '60.000000' },
+    })
+    brief.subprocess.handler = clipWith(STEADY, 0, large)
+    expect(text(await readVideo(brief.ctx, { file_path: 'clip.mp4', frames: 2 })))
+      .toContain(`longer than the 0.055 s searched in this video.\n${framesFollow(2)}\n`)
 
     // A range of that length is searched, a fraction of a second over it included.
     for (const [end, isSearched] of [[48, true], [48.9, true], [49, false]] as const) {
