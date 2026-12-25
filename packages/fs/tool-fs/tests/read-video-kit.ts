@@ -56,6 +56,17 @@ function listed(frameSeconds: readonly number[], startSeconds = 0): string {
 /** The frame times of the one-minute clip: 25 a second. */
 export const STEADY = Array.from({ length: 1500 }, (_, frame) => frame / 25)
 
+/** A picture change the scripted search finds: the second it shows at, counted from where the search starts, and its score. */
+export type ScriptedCut = readonly [atSeconds: number, score: number]
+
+/**
+ * What ffmpeg prints for the frames its scene filter lets through: two lines
+ * for each, the frame with its time and then its score.
+ */
+export function scenes(cuts: readonly ScriptedCut[]): string {
+  return cuts.map(([at, score], frame) => `frame:${frame}    pts:${Math.round(at * 15_360)}   pts_time:${at}\nlavfi.scene_score=${score.toFixed(6)}\n`).join('')
+}
+
 /** What a host with `prlimit` puts ahead of each program: a 2 GiB cap on its address space. */
 export const CONFINED = ['/usr/bin/prlimit', '--as=2147483648', '--']
 
@@ -228,15 +239,34 @@ export function isListing(spec: SubprocessSpawnSpec): boolean {
   return programOf(spec) === '/usr/bin/ffprobe' && spec.argv.includes('csv=p=0')
 }
 
-/** True when the spec is an ffmpeg run that decodes one frame. */
-export function isGrab(spec: SubprocessSpawnSpec): boolean {
-  return programOf(spec) === '/usr/bin/ffmpeg'
+/** True when the spec is the ffmpeg run that looks for picture changes. */
+export function isCutSearch(spec: SubprocessSpawnSpec): boolean {
+  return programOf(spec) === '/usr/bin/ffmpeg' && spec.argv.includes('null')
 }
 
-/** A healthy clip: the probe answers, the frames are listed, every frame decodes. */
+/** True when the spec is an ffmpeg run that decodes one frame. */
+export function isGrab(spec: SubprocessSpawnSpec): boolean {
+  return programOf(spec) === '/usr/bin/ffmpeg' && spec.argv.includes('image2pipe')
+}
+
+/** A healthy clip: the probe answers, the frames are listed, the picture never changes, every frame decodes. */
 export function defaultRun(spec: SubprocessSpawnSpec): ScriptedRun {
   if (isProbe(spec)) return { stdout: [PROBE_JSON] }
+  if (isCutSearch(spec)) return { stdout: [] }
   return isListing(spec) ? { stdout: [listed(STEADY)] } : { stdout: [JPEG_16X16] }
+}
+
+/** A handler for a healthy clip whose search for picture changes goes as scripted. */
+export function searches(run: ScriptedRun | ((spec: SubprocessSpawnSpec) => ScriptedRun)): (spec: SubprocessSpawnSpec) => ScriptedRun {
+  return (spec) => {
+    if (!isCutSearch(spec)) return defaultRun(spec)
+    return typeof run === 'function' ? run(spec) : run
+  }
+}
+
+/** A handler for a healthy clip whose picture changes at `cuts`. */
+export function cutsAt(cuts: readonly ScriptedCut[]): (spec: SubprocessSpawnSpec) => ScriptedRun {
+  return searches({ stdout: [scenes(cuts)] })
 }
 
 /** A handler for a clip that probes and lists healthily and whose frame grabs go as scripted. */
@@ -253,6 +283,7 @@ export function clipWith(
 ): (spec: SubprocessSpawnSpec) => ScriptedRun {
   return (spec) => {
     if (isProbe(spec)) return { stdout: [probe] }
+    if (isCutSearch(spec)) return { stdout: [] }
     return isListing(spec) ? { stdout: [listed(frameSeconds, startSeconds)] } : { stdout: [JPEG_16X16] }
   }
 }

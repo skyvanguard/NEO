@@ -9,7 +9,8 @@ import { getEventListeners } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import type { SubprocessSpawnSpec } from '@neo/subprocess'
 import {
-  ABORTED, agentOn, clip, clipWith, defaultRun, grabbedAt, grabs, isGrab, isListing, JPEG_16X16, readVideo, setup, text, useVideoWorkspace,
+  ABORTED, agentOn, clip, clipWith, defaultRun, grabbedAt, grabs, isCutSearch, isGrab, isListing, JPEG_16X16, readVideo, scenes, searches,
+  setup, text, useVideoWorkspace,
 } from './read-video-kit.ts'
 import type { FakeSubprocess } from './read-video-kit.ts'
 
@@ -95,7 +96,8 @@ describe('refusals from the programs', () => {
     const explained = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
     expect(explained.isError).toBe(true)
     expect(text(explained)).toContain(`cannot read "${path}" as a video: the frame at 15 s could not be decoded (Error while decoding stream #0:0)`)
-    expect(subprocess.spawns).toHaveLength(3)
+    // The probe, the search for picture changes, the listing, and the first frame.
+    expect(subprocess.spawns).toHaveLength(4)
 
     subprocess.handler = grabs({ exitCode: 1 })
     const silent = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
@@ -144,7 +146,7 @@ describe('refusals from the programs', () => {
     const result = await readVideo(ctx, { file_path: 'clip.mp4' })
     expect(result.isError).toBe(true)
     expect(text(result)).toContain(`cannot read "${path}" as a video: it is not a readable .mp4 file (clip.mp4: Invalid data found when processing input)`)
-    expect(subprocess.spawns).toHaveLength(2)
+    expect(subprocess.spawns).toHaveLength(3)
   })
 
   it('refuses a video that lists no frame at all', async () => {
@@ -227,6 +229,77 @@ describe('refusals from the programs', () => {
   })
 })
 
+describe('a search for picture changes that does not go well', () => {
+  /** Watch what the harness logs as a warning, and keep it out of the test output. */
+  function warnings(ctx: Awaited<ReturnType<typeof setup>>['ctx']) {
+    return vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
+  }
+
+  it('places the frames by the changes it found before it failed, and logs the failure', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    const warn = warnings(ctx)
+    // A file damaged past its twentieth second: the decoder gives up there.
+    const complaint = 'Error while decoding stream #0:0: Invalid data found when processing input'
+    subprocess.handler = searches({ stdout: [scenes([[6, 0.6], [7, 0.7]])], exitCode: 187, stderr: `${complaint}\n` })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 4 })
+    expect(result.isError).toBe(false)
+    expect(text(result)).toContain('Picture changes found at 6 s, 7 s (2 in all); frames are placed one per shot, more in the longer shots.')
+    expect(grabbedAt(subprocess)).toHaveLength(4)
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'read_video: looking for picture changes in "%s" failed after %d were found: %s',
+      path, 2, complaint,
+    )
+  })
+
+  it('spaces the frames evenly, and says nothing of picture changes, when the search failed without finding any', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    const warn = warnings(ctx)
+    // An ffmpeg built without the filter, and one that was killed.
+    for (const [run, reason] of [
+      [{ exitCode: 8, stderr: '[AVFilterGraph @ 0x5581] No such filter: \'select\'\n' }, '[AVFilterGraph @ 0x5581] No such filter: \'select\''],
+      [{ exitCode: null }, 'the program gave no reason'],
+    ] as const) {
+      warn.mockClear()
+      subprocess.handler = searches(run)
+      const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+      expect(result.isError).toBe(false)
+      // The line of facts is followed at once by the frames: no word of picture changes.
+      expect(text(result)).toMatch(/no audio track\n2 frames follow as images, [^\n]+\n1\. 15 s\n2\. 45 s\n<\/content>/)
+      expect(warn).toHaveBeenCalledExactlyOnceWith('read_video: looking for picture changes in "%s" failed after %d were found: %s', path, 0, reason)
+    }
+  })
+
+  it('logs nothing when the search goes well', async () => {
+    await clip()
+    const { ctx } = await setup()
+    const warn = warnings(ctx)
+    expect((await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })).isError).toBe(false)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('names the pixel limit when the decoder refuses the picture during the search', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup({ storeConfig: { maxImagePixels: 1000 } })
+    const stderr = '[h264 @ 0x607860d319c0] [IMGUTILS @ 0x7ffd145267d0] Picture size 320x240 exceeds specified max pixel count 1000, see the documentation if you wish to increase it\n'
+    subprocess.handler = searches({ exitCode: 234, stderr })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(`cannot read "${path}" as a video: its pictures exceed the 1000 pixel limit for video frames`)
+    expect(subprocess.spawns.filter(isListing)).toEqual([])
+  })
+
+  it('fails the read when the program cannot be started for the search, as at any other step', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = searches({ throws: new Error('spawn EAGAIN') })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('read_video could not run ffmpeg')
+  })
+})
+
 describe('cancellation', () => {
   it('spawns nothing once the call is already cancelled', async () => {
     await clip()
@@ -274,10 +347,10 @@ describe('cancellation', () => {
     expect(text(exited)).toContain(ABORTED)
   })
 
-  it('reports a cancellation while a frame is being decoded or the frames are being listed', async () => {
+  it('reports a cancellation while picture changes are looked for, the frames are being listed or a frame is being decoded', async () => {
     await clip()
     const { ctx, subprocess } = await setup()
-    for (const isCancelled of [isListing, isGrab]) {
+    for (const isCancelled of [isCutSearch, isListing, isGrab]) {
       const controller = new AbortController()
       subprocess.spawns = []
       const cancelling = { beforeExit: () => { controller.abort() }, exitCode: null }
@@ -331,7 +404,8 @@ describe('one read at a time', () => {
       readVideo(ctx, { file_path: 'c.mp4', frames: 2 }),
     ])
     expect(results.map(result => result.isError)).toEqual([false, false, false])
-    expect(subprocess.spawns).toHaveLength(14)
+    // Each read: a probe, a search for picture changes, a listing, and its frames.
+    expect(subprocess.spawns).toHaveLength(17)
     expect(subprocess.mostAlive).toBe(1)
     // Not program by program: every program of one read ran before the first of the next.
     const order = subprocess.spawns.map(fileOf)

@@ -1,17 +1,35 @@
 /**
- * The three things `read_video` asks of the host's ffprobe and ffmpeg over one
- * file: its facts, the timestamp of every frame, and one frame as a JPEG.
- * `media-programs.ts` finds the programs, bounds them and runs them.
+ * The four things `read_video` asks of the host's ffprobe and ffmpeg over one
+ * file: its facts, the timestamp of every frame, where its picture changes,
+ * and one frame as a JPEG. `media-programs.ts` finds the programs, bounds them
+ * and runs them.
  * @module @neo/tool-fs/src/video-programs
  */
 
 import { runMediaProgram, statedLength, unreadableError } from './media-programs.ts'
 import type { MediaJob } from './media-programs.ts'
-import { createFrameIndex, createTimestampReader, formatSeconds, parseVideoProbe } from './video-frames.ts'
+import { timeLabel } from './time-label.ts'
+import { createFrameIndex, createTimestampReader, formatSeconds, parseVideoProbe, secondsText } from './video-frames.ts'
 import type { FrameSample, ReadCaution, VideoProbe } from './video-frames.ts'
+import { createCutList, createSceneReader } from './video-shots.ts'
+import type { SceneCut } from './video-shots.ts'
 
 /** How long the last frame counts as on screen when the file states neither a duration nor a frame rate. */
 const UNRATED_FRAME_SECONDS = 0.001
+
+/** Width in pixels the pictures are compared at when cuts are looked for; a cut shows at any size. */
+const CUT_SEARCH_WIDTH = 160
+
+/** Lowest `scene` score, on ffmpeg's scale of 0 to 1, that counts as a cut. */
+const CUT_MIN_SCORE = 0.1
+
+/** The size a frame is given. */
+export interface FrameSize {
+  /** The widest the picture may be, in pixels; a narrower video is not enlarged. */
+  width: number
+  /** The width of the video as displayed, in pixels. */
+  videoWidth: number
+}
 
 /** The frames to decode for a read, and whether listing them went cleanly. */
 export interface FrameSampling {
@@ -103,26 +121,68 @@ export async function sampleFrames(job: MediaJob, startSeconds: number, instants
 }
 
 /**
- * Decode one frame as a JPEG no wider than `width`.
+ * Find where the picture changes abruptly in a range, by decoding it at a
+ * small size and comparing each picture with the one before it. Frames no
+ * other frame is built from are not decoded (`-skip_frame noref`): a cut still
+ * shows at the next frame that is. A pass that ends with an error still gives
+ * the cuts it printed before that.
+ * @param job - the programs, guards and refusal wording of this call.
+ * @param start - where the range starts, in seconds from the start of the video.
+ * @param seconds - how long the range is.
+ * @returns the cuts in ascending order, merged and bounded as `createCutList` holds them; undefined when the
+ *   pass failed without finding any.
+ */
+export async function findCuts(job: MediaJob, start: number, seconds: number): Promise<SceneCut[] | undefined> {
+  const list = createCutList()
+  const reader = createSceneReader(start, list.add)
+  // Seeking ahead of the input makes the printed times count from `start`.
+  const pass = await runMediaProgram(job, job.ffmpeg, [
+    '-nostdin', '-filter_threads', '1', ...job.guards, '-skip_frame', 'noref',
+    '-ss', start.toFixed(6), '-t', seconds.toFixed(6), '-i', job.input,
+    '-map', '0:v:0', '-an', '-sn', '-dn',
+    '-vf', `scale=${CUT_SEARCH_WIDTH}:-2,select='gte(scene,${CUT_MIN_SCORE})',metadata=print:key=lavfi.scene_score:file=-`,
+    '-f', 'null', '-',
+  ], {
+    sink: (chunk) => {
+      reader.push(chunk)
+      return true
+    },
+  })
+  if (pass.isOverPixelLimit) throw new Error(job.pixelRefusal)
+  reader.end()
+  const cuts = list.cuts()
+  if (pass.exitCode === 0) return cuts
+  // The frames are placed without the cuts this pass did not reach; the read itself goes on.
+  job.ctx.logger.warn(
+    'read_video: looking for picture changes in "%s" failed after %d were found: %s',
+    job.displayPath, cuts.length, pass.diagnostic === '' ? 'the program gave no reason' : pass.diagnostic,
+  )
+  return cuts.length === 0 ? undefined : cuts
+}
+
+/**
+ * Decode one frame as a JPEG, with the instant it answers for written in a
+ * band above the picture.
  * @param job - the programs, guards and refusal wording of this call.
  * @param sample - the frame to decode, by its own timestamp.
- * @param width - the widest the JPEG may be; a narrower video is not enlarged.
+ * @param size - how wide the picture may be, and how wide the video is.
  * @param maxBytes - the most bytes one image may have; a larger frame is refused.
  * @returns the JPEG bytes; empty when the decoder produced no picture at that timestamp.
  */
-export async function grabFrame(job: MediaJob, sample: FrameSample, width: number, maxBytes: number): Promise<Uint8Array> {
+export async function grabFrame(job: MediaJob, sample: FrameSample, size: FrameSize, maxBytes: number): Promise<Uint8Array> {
   const chunks: Uint8Array[] = []
-  let size = 0
-  // Seeking to a frame's own timestamp decodes up to that frame and returns it. One thread each for the filter and the encoder.
+  let bytes = 0
+  const label = timeLabel(secondsText(sample.atSeconds), Math.min(size.width, size.videoWidth))
+  // Seeking to a frame's own timestamp decodes up to that frame and returns it. One thread each for the filters and the encoder.
   const grab = await runMediaProgram(job, job.ffmpeg, [
     '-nostdin', '-filter_threads', '1', ...job.guards, '-ss', Math.max(0, sample.frameSeconds).toFixed(6), '-i', job.input,
     '-map', '0:v:0', '-an', '-sn', '-dn', '-frames:v', '1',
-    '-vf', `scale=w='min(${width},iw)':h=-2`,
+    '-vf', `scale=w='min(${size.width},iw)':h=-2,${label.filters}`,
     '-threads', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1',
   ], {
     sink: (chunk) => {
-      size += chunk.byteLength
-      if (size > maxBytes) return false
+      bytes += chunk.byteLength
+      if (bytes > maxBytes) return false
       chunks.push(chunk)
       return true
     },

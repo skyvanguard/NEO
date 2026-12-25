@@ -2,9 +2,11 @@
  * The `read_video` tool over the REAL local filesystem and attachment store,
  * with a scripted subprocess service standing in for ffprobe/ffmpeg: argument
  * validation, the gates that run before any process, the exact argv handed to
- * both programs, which frame answers for each sampled instant, and how the
- * tool registers. `video-programs.spec.ts` covers what the programs can do
- * wrong, and `video-frames.spec.ts` the pure helpers.
+ * both programs, where the frames of a read are placed, which frame answers
+ * for each sampled instant, and how the tool registers.
+ * `video-programs.spec.ts` covers what the programs can do wrong, and
+ * `video-frames.spec.ts`, `video-shots.spec.ts` and `time-label.spec.ts` the
+ * pure helpers.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -23,19 +25,36 @@ import {
   applyReadVideoTool,
   formatVideoReadOutput,
   videoDemuxerForPath,
+  VIDEO_DEFAULT_CUT_SEARCH_SECONDS,
   VIDEO_DEFAULT_FRAMES,
   VIDEO_DEFAULT_WIDTH,
+  VIDEO_LISTED_CUTS,
   VIDEO_MAX_FRAMES,
   VIDEO_MAX_PIXELS,
   VIDEO_TIMEOUT_MS,
 } from '../src/read-video.ts'
-import { formatSeconds } from '../src/video-frames.ts'
+import { timeLabel } from '../src/time-label.ts'
 import {
-  agentOn, call, clip, clipWith, CONFINED, FakeRuntime, FakeSubprocess, grabbedAt, grabs, homeDir, isGrab, isListing, JPEG_16X16,
-  PROBE_JSON, PROBED, readVideo, setup, STEADY, testToolSignal, text, useVideoWorkspace, workDir,
+  agentOn, call, clip, clipWith, CONFINED, cutsAt, FakeRuntime, FakeSubprocess, grabbedAt, grabs, homeDir, isCutSearch, isGrab, isListing,
+  JPEG_16X16, PROBE_JSON, PROBED, readVideo, setup, STEADY, testToolSignal, text, useVideoWorkspace, workDir,
 } from './read-video-kit.ts'
+import type { ScriptedCut } from './read-video-kit.ts'
 
 useVideoWorkspace()
+
+/** How the envelope announces one frame. */
+const ONE_FRAME = '1 frame follows as an image, with its time in seconds in a band above the picture:'
+
+/** How the envelope announces several frames. */
+function framesFollow(count: number): string {
+  return `${count} frames follow as images, in this order, each with its time in seconds in a band above the picture:`
+}
+
+/** What the envelope says of a range that was searched and holds no picture change. */
+const NO_CHANGE = 'No abrupt picture change was found; frames are evenly spaced.'
+
+/** What the envelope says of frames that each got a shot. */
+const PER_SHOT = 'frames are placed one per shot, more in the longer shots.'
 
 describe('videoDemuxerForPath', () => {
   it('fixes one container parser per extension, case-insensitively, and rejects everything else', () => {
@@ -59,7 +78,7 @@ describe('formatVideoReadOutput', () => {
         '<type>video</type>',
         '<content>',
         'h264 video, 640x360 px, 25 fps, 60 s, with an audio track (not included)',
-        '2 frames follow as images, in this order:',
+        framesFollow(2),
         '1. 7.5 s',
         '2. 22.5 s to 52.5 s (unchanged)',
         '</content>',
@@ -68,23 +87,49 @@ describe('formatVideoReadOutput', () => {
 
   it('says so ahead of the frames when the file was not read cleanly', () => {
     const caution = { complaint: 'File ended prematurely', lastFrameSeconds: 17.96 }
-    expect(formatVideoReadOutput('clip.mkv', PROBED, [{ atSeconds: 7.5 }, { atSeconds: 22.5, untilSeconds: 52.5 }], caution))
+    expect(formatVideoReadOutput('clip.mkv', PROBED, [{ atSeconds: 7.5 }, { atSeconds: 22.5, untilSeconds: 52.5 }], { caution, cuts: [] }))
       .toContain([
         'h264 video, 640x360 px, 25 fps, 60 s, no audio track',
         'Warning: the file was not read cleanly (File ended prematurely); it may be incomplete. Its last readable frame is at 17.96 s, '
         + 'and whatever is listed past that time is that frame again, not what the video held then.',
-        '2 frames follow as images, in this order:',
+        NO_CHANGE,
+        framesFollow(2),
       ].join('\n'))
-  })
-
-  it('renders seconds to the millisecond, without trailing zeros', () => {
-    expect(formatSeconds(12.3456)).toBe('12.346 s')
-    expect(formatSeconds(60)).toBe('60 s')
   })
 
   it('words a single frame and a video without frame rate or audio', () => {
     expect(formatVideoReadOutput('clip.mkv', { durationSeconds: 1.2346, width: 320, height: 240, codec: 'vp9', hasAudio: false }, [{ atSeconds: 0.617 }]))
-      .toBe('<path>clip.mkv</path>\n<type>video</type>\n<content>\nvp9 video, 320x240 px, 1.235 s, no audio track\n1 frame follows as an image:\n1. 0.617 s\n</content>')
+      .toBe(`<path>clip.mkv</path>\n<type>video</type>\n<content>\nvp9 video, 320x240 px, 1.235 s, no audio track\n${ONE_FRAME}\n1. 0.617 s\n</content>`)
+  })
+
+  it('says where the picture changes and how the frames follow it', () => {
+    const frames = [{ atSeconds: 3 }, { atSeconds: 6.5 }, { atSeconds: 11.5 }, { atSeconds: 40 }]
+    const said = (findings: Parameters<typeof formatVideoReadOutput>[3], shown = frames) =>
+      formatVideoReadOutput('clip.mp4', PROBED, shown, findings).split('\n').slice(3, -shown.length - 1)
+    expect(said({ cuts: [6, 7, 16.8] })).toEqual([
+      'h264 video, 640x360 px, 25 fps, 60 s, no audio track',
+      `Picture changes found at 6 s, 7 s, 16.8 s (3 in all); ${PER_SHOT}`,
+      framesFollow(4),
+    ])
+    expect(said({ cuts: [6] })[1]).toBe(`Picture change found at 6 s; ${PER_SHOT}`)
+    // Four frames cannot show five shots.
+    expect(said({ cuts: [6, 7, 16.8, 30] })[1])
+      .toBe('Picture changes found at 6 s, 7 s, 16.8 s, 30 s (4 in all); with more shots than frames, the frames follow the strongest changes and some shots have none.')
+    expect(said({ cuts: [6] }, [{ atSeconds: 3 }])[1])
+      .toBe('Picture change found at 6 s; with more shots than frames, the frames follow the strongest changes and some shots have none.')
+    // A range with more changes than a result lists names how many there are.
+    expect(said({ cuts: [6, 7], cutCount: 87 })[1])
+      .toBe('Picture changes found at 6 s, 7 s (the 2 strongest of 87); with more shots than frames, the frames follow the strongest changes and some shots have none.')
+  })
+
+  it('says so when the range was too long to look for picture changes, and nothing when there was nothing to look for', () => {
+    const lines = (findings: Parameters<typeof formatVideoReadOutput>[3]) =>
+      formatVideoReadOutput('clip.mp4', PROBED, [{ atSeconds: 150 }, { atSeconds: 450 }], findings).split('\n')
+    expect(lines({ cutSearchLimitSeconds: 133.333 })[4]).toBe(
+      'Picture changes were not looked for, so frames are evenly spaced: the range is longer than the 133.333 s searched in this video. '
+      + 'Over a range that short, frames follow the picture changes.',
+    )
+    expect(lines({})[4]).toBe(framesFollow(2))
   })
 })
 
@@ -96,7 +141,8 @@ describe('read_video happy path', () => {
 
     expect(result.isError).toBe(false)
     expect(result.content.map(block => block.type)).toEqual(['text', 'image', 'image', 'image'])
-    expect(text(result)).toBe(formatVideoReadOutput(path, PROBED, [{ atSeconds: 10 }, { atSeconds: 30 }, { atSeconds: 50 }]))
+    expect(text(result)).toBe(formatVideoReadOutput(path, PROBED, [{ atSeconds: 10 }, { atSeconds: 30 }, { atSeconds: 50 }], { cuts: [] }))
+    expect(text(result)).toContain(`no audio track\n${NO_CHANGE}\n${framesFollow(3)}\n1. 10 s\n`)
     const images = result.content.slice(1) as unknown as { attachment: ImageAttachmentRef }[]
     expect(images[0]?.attachment).toMatchObject({ mediaType: 'image/jpeg', width: 16, height: 16, bytes: JPEG_16X16.length, name: 'clip.mp4 at 10 s.jpg' })
     expect(images[2]?.attachment.name).toBe('clip.mp4 at 50 s.jpg')
@@ -125,10 +171,12 @@ describe('read_video happy path', () => {
       [...CONFINED, '/usr/bin/ffprobe', ...guards, '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,dts_time', '-of', 'csv=p=0', `file:${path}`],
       [
         ...CONFINED, '/usr/bin/ffmpeg', '-nostdin', '-filter_threads', '1', ...guards, '-ss', '30.000000', '-i', `file:${path}`,
-        '-map', '0:v:0', '-an', '-sn', '-dn', '-frames:v', '1', '-vf', 'scale=w=\'min(448,iw)\':h=-2',
+        '-map', '0:v:0', '-an', '-sn', '-dn', '-frames:v', '1', '-vf', `scale=w='min(448,iw)':h=-2,${timeLabel('30', 448).filters}`,
         '-threads', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1',
       ],
     ])
+    // The time is written above the picture, which is scaled first and not drawn over.
+    expect(timeLabel('30', 448).filters).toMatch(/^pad=w='4\*ceil\(max\(iw,32\)\/4\)':h='4\*ceil\(\(ih\+20\)\/4\)':x=0:y=20:color=black,drawbox=/)
     for (const spec of subprocess.spawns) {
       expect(spec.cwd).toBe(workDir())
       expect(spec.stdio.stdin).toBe('ignore')
@@ -157,7 +205,7 @@ describe('read_video happy path', () => {
     expect(grabbedAt(subprocess)).toHaveLength(VIDEO_DEFAULT_FRAMES)
     // The instant sampled is 3.75 s; the frame on screen then started at 3.72 s.
     expect(grabbedAt(subprocess)[0]).toBe('3.720000')
-    expect(text(result)).toContain('8 frames follow as images, in this order:\n1. 3.75 s\n2. 11.25 s\n')
+    expect(text(result)).toContain(`${framesFollow(8)}\n1. 3.75 s\n2. 11.25 s\n`)
     const grab = subprocess.spawns.find(isGrab)!.argv
     expect(grab[grab.indexOf('-f') + 1]).toBe('matroska')
     // The switches that only the QuickTime parser knows are not handed to another parser.
@@ -165,7 +213,11 @@ describe('read_video happy path', () => {
     // The deployment accepts larger still images than a video frame may be.
     expect(ctx.attachments.imageLimits.maxImagePixels).toBeGreaterThan(VIDEO_MAX_PIXELS)
     expect(grab[grab.indexOf('-max_pixels') + 1]).toBe(String(VIDEO_MAX_PIXELS))
-    expect(grab[grab.indexOf('-vf') + 1]).toBe(`scale=w='min(${VIDEO_DEFAULT_WIDTH},iw)':h=-2`)
+    // The video is narrower than the default width, so the digits are sized for the video.
+    expect(grab[grab.indexOf('-vf') + 1]).toBe(`scale=w='min(${VIDEO_DEFAULT_WIDTH},iw)':h=-2,${timeLabel('3.75', 640).filters}`)
+    // Every frame carries its own instant.
+    const last = subprocess.spawns.findLast(isGrab)!.argv
+    expect(last[last.indexOf('-vf') + 1]).toBe(`scale=w='min(${VIDEO_DEFAULT_WIDTH},iw)':h=-2,${timeLabel('56.25', 640).filters}`)
   })
 
   it('samples a time range, clamps its end to the video and takes one frame at an instant', async () => {
@@ -181,7 +233,10 @@ describe('read_video happy path', () => {
     subprocess.spawns = []
     const instant = await readVideo(ctx, { file_path: 'clip.mp4', start: 12.3456, end: 12.3456 })
     expect(grabbedAt(subprocess)).toEqual(['12.320000'])
-    expect(text(instant)).toContain('1 frame follows as an image:\n1. 12.346 s\n</content>')
+    expect(text(instant)).toContain(`${ONE_FRAME}\n1. 12.346 s\n</content>`)
+    // The frame says the instant asked for, as the list does, not the timestamp of the frame that answers for it.
+    const grab = subprocess.spawns.find(isGrab)!.argv
+    expect(grab[grab.indexOf('-vf') + 1]).toContain(timeLabel('12.346', 640).filters)
   })
 
   it('runs in the process directory when the session names none, and reassembles a frame split across chunks', async () => {
@@ -202,7 +257,7 @@ describe('read_video happy path', () => {
     const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 3 })
     expect(result.isError).toBe(false)
     expect(result.content.map(block => block.type)).toEqual(['text', 'image', 'image'])
-    expect(text(result)).toContain('2 frames follow as images, in this order:\n1. 10 s\n2. 30 s\n</content>')
+    expect(text(result)).toContain(`${framesFollow(2)}\n1. 10 s\n2. 30 s\n</content>`)
   })
 
   it('returns the frame on screen at each instant of a recording that only stores a frame when the picture changes', async () => {
@@ -214,7 +269,7 @@ describe('read_video happy path', () => {
     expect(result.isError).toBe(false)
     // Seeking to 5 s itself would return the 12 s picture, and nothing at all from 15 s on.
     expect(grabbedAt(subprocess)).toEqual(['2.000000', '12.000000'])
-    expect(text(result)).toContain('2 frames follow as images, in this order:\n1. 5 s\n2. 15 s to 55 s (unchanged)\n</content>')
+    expect(text(result)).toContain(`${framesFollow(2)}\n1. 5 s\n2. 15 s to 55 s (unchanged)\n</content>`)
     const images = result.content.slice(1) as unknown as { attachment: ImageAttachmentRef }[]
     expect(images.map(image => image.attachment.name)).toEqual(['clip.mp4 at 5 s.jpg', 'clip.mp4 at 15 s.jpg'])
 
@@ -237,7 +292,7 @@ describe('read_video happy path', () => {
       const result = await readVideo(ctx, { file_path: name, frames: 2 })
       expect(result.isError).toBe(false)
       expect(grabbedAt(subprocess)).toEqual(['15.000000', '45.000000'])
-      expect(text(result)).toContain('25 fps, 60 s, no audio track\n2 frames follow as images, in this order:\n1. 15 s\n2. 45 s\n</content>')
+      expect(text(result)).toContain(`25 fps, 60 s, no audio track\n${NO_CHANGE}\n${framesFollow(2)}\n1. 15 s\n2. 45 s\n</content>`)
       // The stated duration was enough: the frames were listed once.
       expect(subprocess.spawns.filter(isListing)).toHaveLength(1)
     }
@@ -251,14 +306,14 @@ describe('read_video happy path', () => {
     subprocess.handler = clipWith(STEADY.slice(0, 100), 0, unstated({ avg_frame_rate: '25/1' }))
     const result = await readVideo(ctx, { file_path: 'clip.webm', frames: 2 })
     expect(result.isError).toBe(false)
-    expect(text(result)).toContain('vp8 video, 640x360 px, 25 fps, 4 s, no audio track\n2 frames follow as images, in this order:\n1. 1 s\n2. 3 s\n</content>')
+    expect(text(result)).toContain(`vp8 video, 640x360 px, 25 fps, 4 s, no audio track\n${NO_CHANGE}\n${framesFollow(2)}\n1. 1 s\n2. 3 s\n</content>`)
     expect(grabbedAt(subprocess)).toEqual(['1.000000', '3.000000'])
     expect(subprocess.spawns.filter(isListing)).toHaveLength(2)
 
     // Without a frame rate the last frame counts for an instant, so it can still be asked for.
     subprocess.handler = clipWith([0, 2.5, 1], 0, unstated({}))
     const unrated = await readVideo(ctx, { file_path: 'clip.webm', frames: 1 })
-    expect(text(unrated)).toContain('vp8 video, 640x360 px, 2.501 s, no audio track\n1 frame follows as an image:\n')
+    expect(text(unrated)).toContain(`vp8 video, 640x360 px, 2.501 s, no audio track\n${ONE_FRAME}\n`)
     subprocess.spawns = []
     const last = await readVideo(ctx, { file_path: 'clip.webm', start: 2.5, end: 2.5 })
     expect(last.isError).toBe(false)
@@ -270,7 +325,9 @@ describe('read_video happy path', () => {
     const still = await readVideo(ctx, { file_path: 'clip.webm' })
     expect(still.isError).toBe(false)
     expect(grabbedAt(subprocess)).toEqual(['0.000000'])
-    expect(text(still)).toContain('1 frame follows as an image:\n1. 0 s to 0.001 s (unchanged)\n</content>')
+    // A millisecond has no room for a change of picture, so none is looked for.
+    expect(text(still)).toContain(`no audio track\n${ONE_FRAME}\n1. 0 s to 0.001 s (unchanged)\n</content>`)
+    expect(subprocess.spawns.filter(isCutSearch)).toEqual([])
   })
 
   it('subtracts the start of the clock from the end a Matroska file states, and measures when that leaves nothing', async () => {
@@ -329,7 +386,8 @@ describe('read_video happy path', () => {
     expect(forwarded?.[0]?.type === 'text' ? forwarded[0].text : '').toContain([
       'Warning: the file was not read cleanly ([matroska,webm @ 0x55ed1662ea00] File ended prematurely); it may be incomplete. Its last readable frame is at 17.96 s, '
       + 'and whatever is listed past that time is that frame again, not what the video held then.',
-      '2 frames follow as images, in this order:',
+      NO_CHANGE,
+      framesFollow(2),
       '1. 7.5 s',
       '2. 22.5 s to 52.5 s (unchanged)',
     ].join('\n'))
@@ -407,6 +465,168 @@ describe('read_video happy path', () => {
   })
 })
 
+describe('where the frames of a read are placed', () => {
+  /** The structured value of a read, as a program in Code Mode receives it. */
+  async function valueOf(args: object, toolFs: ToolFs.Config = {}, cuts: readonly ScriptedCut[] = []) {
+    const { ctx, subprocess } = await setup({ toolMode: 'code', toolFs })
+    subprocess.handler = cutsAt(cuts)
+    const runtime = ctx.codeRuntime as FakeRuntime
+    runtime.behavior = async request => ({ logs: [], value: await request.bindings[0]!.functions.read_video!(args) })
+    const result = await call(ctx, RUN_CODE_NAME, { code: 'return await tools.read_video(args)', description: 'Watch a clip' }, agentOn('vision-model'))
+    expect(result.isError).toBe(false)
+    return JSON.parse(text(result).slice(text(result).indexOf('{'))) as { cuts?: number[]; cutCount?: number; cutSearchLimitSeconds?: number }
+  }
+
+  it('looks for picture changes over the range before it lists the frames, at a small size and under the same guards', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', start: 20, end: 30, frames: 2 })
+    expect(result.isError).toBe(false)
+    expect(subprocess.spawns.map(spec => [isCutSearch(spec), isListing(spec), isGrab(spec)].indexOf(true))).toEqual([-1, 0, 1, 2, 2])
+    const search = subprocess.spawns.find(isCutSearch)!
+    expect([...search.argv]).toEqual([
+      ...CONFINED, '/usr/bin/ffmpeg', '-nostdin', '-filter_threads', '1',
+      '-hide_banner', '-v', 'error', '-protocol_whitelist', 'file', '-max_pixels', String(VIDEO_MAX_PIXELS), '-threads', '2',
+      '-enable_drefs', '0', '-use_absolute_path', '0', '-f', 'mov',
+      '-skip_frame', 'noref', '-ss', '20.000000', '-t', '10.000000', '-i', `file:${path}`,
+      '-map', '0:v:0', '-an', '-sn', '-dn',
+      '-vf', 'scale=160:-2,select=\'gte(scene,0.1)\',metadata=print:key=lavfi.scene_score:file=-',
+      '-f', 'null', '-',
+    ])
+    expect(search.stdio).toEqual({ stdin: 'ignore', stdout: 'pipe', stderr: { maxBytes: 4 * 1024 } })
+    expect(search.signal).toBe(testToolSignal)
+  })
+
+  it('puts a frame in every shot, and the frames left over in the longer shots', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    // Four shots in the minute: 6 s, 1 s, 13 s and 40 s.
+    subprocess.handler = cutsAt([[6, 0.6], [7, 0.7], [20, 0.5]])
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 5 })
+    expect(result.isError).toBe(false)
+    expect(text(result)).toContain([
+      'h264 video, 640x360 px, 25 fps, 60 s, no audio track',
+      `Picture changes found at 6 s, 7 s, 20 s (3 in all); ${PER_SHOT}`,
+      framesFollow(5),
+      '1. 3 s',
+      '2. 6.5 s',
+      '3. 13.5 s',
+      '4. 30 s',
+      '5. 50 s',
+      '</content>',
+    ].join('\n'))
+    // Evenly spaced, the five frames would be at 6, 18, 30, 42 and 54 s, and none in the second shot.
+    expect(grabbedAt(subprocess)).toEqual(['3.000000', '6.480000', '13.480000', '30.000000', '50.000000'])
+  })
+
+  it('counts the changes from the start of the range, and takes no shot from one at its very start or end', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    // The search prints its times from where it began: 0.2 s, 5 s and 19.7 s into a range that starts at 20 s.
+    subprocess.handler = cutsAt([[0.2, 0.9], [5, 0.4], [19.7, 0.9]])
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', start: 20, end: 40, frames: 2 })
+    expect(text(result)).toContain(`Picture change found at 25 s; ${PER_SHOT}\n${framesFollow(2)}\n1. 22.5 s\n2. 32.5 s\n</content>`)
+  })
+
+  it('follows the strongest changes when the range holds more shots than frames', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = cutsAt([[10, 0.3], [20, 0.9], [30, 0.4], [40, 0.8], [50, 0.2]])
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 3 })
+    expect(text(result)).toContain([
+      'Picture changes found at 10 s, 20 s, 30 s, 40 s, 50 s (5 in all); with more shots than frames, the frames follow the strongest changes and some shots have none.',
+      framesFollow(3),
+      '1. 10 s',
+      '2. 30 s',
+      '3. 50 s',
+    ].join('\n'))
+  })
+
+  it('gives a program the changes it found, and of a range with many the strongest and how many there are', async () => {
+    await clip()
+    expect(await valueOf({ file_path: 'clip.mp4', frames: 5 }, {}, [[6, 0.6], [7, 0.7], [20, 0.5]])).toMatchObject({ cuts: [6, 7, 20] })
+    expect(await valueOf({ file_path: 'clip.mp4', frames: 5 }, {}, [[6, 0.6]])).not.toHaveProperty('cutCount')
+    expect(await valueOf({ file_path: 'clip.mp4', frames: 5 })).toMatchObject({ cuts: [] })
+
+    // A change every second from 5 s to 49 s, five of them weaker than the rest.
+    const weak = new Set([5, 15, 25, 35, 45])
+    const many = Array.from({ length: VIDEO_LISTED_CUTS + 5 }, (_, index): ScriptedCut => [index + 5, weak.has(index + 5) ? 0.2 : 0.5])
+    const value = await valueOf({ file_path: 'clip.mp4', frames: 2 }, {}, many)
+    expect(value.cutCount).toBe(VIDEO_LISTED_CUTS + 5)
+    expect(value.cuts).toEqual(many.map(([at]) => at).filter(at => !weak.has(at)))
+
+    const { ctx, subprocess } = await setup()
+    subprocess.handler = cutsAt(many)
+    const told = text(await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }))
+    expect(told).toContain('Picture changes found at 6 s, 7 s, 8 s, ')
+    expect(told).toContain(', 48 s, 49 s (the 40 strongest of 45); with more shots than frames, ')
+    expect(told).not.toContain(' 15 s,')
+  })
+
+  it('leaves a range longer than the budget allows for the video evenly spaced, and says how long a range it searches', async () => {
+    await clip()
+    // Ten seconds of 1280x720 at 30 frames a second are 48 of this 640x360 clip at 25.
+    const toolFs = { videoCutSearchSeconds: 10 }
+    const { ctx, subprocess } = await setup({ toolFs })
+    subprocess.handler = cutsAt([[6, 0.6]])
+    const whole = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+    expect(whole.isError).toBe(false)
+    expect(text(whole)).toContain([
+      'h264 video, 640x360 px, 25 fps, 60 s, no audio track',
+      'Picture changes were not looked for, so frames are evenly spaced: the range is longer than the 48 s searched in this video. '
+      + 'Over a range that short, frames follow the picture changes.',
+      framesFollow(2),
+      '1. 15 s',
+      '2. 45 s',
+    ].join('\n'))
+    expect(subprocess.spawns.filter(isCutSearch)).toEqual([])
+    expect(await valueOf({ file_path: 'clip.mp4', frames: 2 }, toolFs)).toEqual(expect.objectContaining({ cutSearchLimitSeconds: 48 }))
+    expect(await valueOf({ file_path: 'clip.mp4', frames: 2 }, toolFs)).not.toHaveProperty('cuts')
+
+    // A range of that length is searched, a fraction of a second over it included.
+    for (const [end, isSearched] of [[48, true], [48.9, true], [49, false]] as const) {
+      subprocess.spawns = []
+      const narrowed = await readVideo(ctx, { file_path: 'clip.mp4', end, frames: 2 })
+      expect(text(narrowed).includes('Picture change found at 6 s;')).toBe(isSearched)
+      expect(subprocess.spawns.filter(isCutSearch)).toHaveLength(isSearched ? 1 : 0)
+    }
+  })
+
+  it('looks for no change when there is one frame to place, or less than a second to place them in', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    for (const args of [{ frames: 1 }, { start: 10, end: 10.9, frames: 4 }, { start: 10, end: 10 }]) {
+      const result = await readVideo(ctx, { file_path: 'clip.mp4', ...args })
+      expect(result.isError).toBe(false)
+      expect(text(result)).toMatch(/no audio track\n\d+ frames? follows? as/)
+    }
+    expect(subprocess.spawns.filter(isCutSearch)).toEqual([])
+    // One second is enough.
+    await readVideo(ctx, { file_path: 'clip.mp4', start: 10, end: 11, frames: 4 })
+    expect(subprocess.spawns.filter(isCutSearch)).toHaveLength(1)
+  })
+
+  it('never looks for changes in a deployment that set the budget to zero, and does not offer to', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup({ toolFs: { videoCutSearchSeconds: 0 } })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+    expect(text(result)).toContain(`no audio track\n${framesFollow(2)}\n1. 15 s\n2. 45 s\n</content>`)
+    expect(subprocess.spawns.filter(isCutSearch)).toEqual([])
+    expect(ctx.tools.get('read_video')?.description).toContain('returns frames sampled evenly across it, or across a time range, as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size. Audio is not included.')
+    expect(await valueOf({ file_path: 'clip.mp4', frames: 2 }, { videoCutSearchSeconds: 0 })).not.toHaveProperty('cutSearchLimitSeconds')
+
+    const searching = await setup()
+    expect(searching.ctx.tools.get('read_video')?.description).toContain(
+      'returns frames from across it, or across a time range, as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size. '
+      + 'Where the range is short enough to look for changes of picture the frames are placed one per shot, and evenly otherwise. Audio is not included.',
+    )
+  })
+
+  it.each([-1, 1.5, Number.NaN])('refuses a search budget of %s when the plugin loads', async (videoCutSearchSeconds) => {
+    await expect(setup({ toolFs: { videoCutSearchSeconds } })).rejects.toThrow('tool-fs: videoCutSearchSeconds must be a non-negative integer')
+  })
+})
+
 describe('argument validation runs before any process', () => {
   it.each([
     [{ file_path: '   ' }, 'file_path must be a non-empty string'],
@@ -447,7 +667,7 @@ describe('gates before the file is touched', () => {
   it('defensively refuses execution without an attachment service', async () => {
     await clip()
     const { ctx, subprocess } = await setup({ attachments: false })
-    applyReadVideoTool(ctx, { canTranscribe: false })
+    applyReadVideoTool(ctx, { canTranscribe: false, cutSearchSeconds: VIDEO_DEFAULT_CUT_SEARCH_SECONDS })
     const result = await readVideo(ctx, { file_path: 'clip.mp4' })
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('cannot read "clip.mp4" as a video: no attachment service is mounted')

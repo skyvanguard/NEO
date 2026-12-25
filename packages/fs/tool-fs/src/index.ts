@@ -14,7 +14,7 @@ import { applyWriteTool } from './write.ts'
 import { applyEditTool } from './edit.ts'
 import { applyListDirTool } from './list-dir.ts'
 import { applyReadImageTool } from './read-image.ts'
-import { applyReadVideoTool } from './read-video.ts'
+import { applyReadVideoTool, VIDEO_DEFAULT_CUT_SEARCH_SECONDS } from './read-video.ts'
 import { applyReadAudioTool, AUDIO_DEFAULT_MAX_SECONDS, AUDIO_DEFAULT_THREADS, AUDIO_MAX_SECONDS } from './read-audio.ts'
 import type { ReadAudioOptions } from './read-audio.ts'
 import { applyAttachFileTool } from './attach-file.ts'
@@ -50,6 +50,12 @@ export interface Config {
   speechThreads?: number
   /** Most seconds of sound one `read_audio` call transcribes. */
   speechMaxSeconds?: number
+  /**
+   * Seconds of video one `read_video` call may decode at a small size to find where the picture changes, stated
+   * for 1280x720 at 30 frames a second: a larger or faster video is searched for proportionally less. 0 turns the
+   * search off, and every frame is then placed evenly.
+   */
+  videoCutSearchSeconds?: number
 }
 
 export const Config: z<Config> = z.object({
@@ -62,6 +68,7 @@ export const Config: z<Config> = z.object({
   speechProgram: z.string().default('sherpa-onnx-vad-with-offline-asr'),
   speechThreads: z.number().default(AUDIO_DEFAULT_THREADS),
   speechMaxSeconds: z.number().default(AUDIO_DEFAULT_MAX_SECONDS),
+  videoCutSearchSeconds: z.number().default(VIDEO_DEFAULT_CUT_SEARCH_SECONDS),
 })
 
 /** The shape after schemastery applied the defaults; the two model paths have none. */
@@ -118,6 +125,10 @@ export function apply(ctx: Context, config: Config): void {
   assertPositiveInteger('readMaxLineLength', resolved.readMaxLineLength)
   assertPositiveInteger('readMaxBytes', resolved.readMaxBytes)
   assertPositiveInteger('readStreamMinSize', resolved.readStreamMinSize)
+  // Zero is a setting of its own: a deployment that places every frame evenly.
+  if (!Number.isInteger(resolved.videoCutSearchSeconds) || resolved.videoCutSearchSeconds < 0) {
+    throw new Error('tool-fs: videoCutSearchSeconds must be a non-negative integer')
+  }
   const speech = speechOptions(resolved)
   applyReadTool(ctx, {
     limit: resolved.readLimit,
@@ -135,7 +146,7 @@ export function apply(ctx: Context, config: Config): void {
   // read_video needs both a durable home for its frames and a way to run
   // ffmpeg; whether ffmpeg is installed is only known when a call runs it.
   ctx.inject(['attachments', 'subprocess'], (videoCtx) => {
-    applyReadVideoTool(videoCtx, { canTranscribe: speech !== undefined })
+    applyReadVideoTool(videoCtx, { canTranscribe: speech !== undefined, cutSearchSeconds: resolved.videoCutSearchSeconds })
   })
   // read_audio returns text, so it needs no attachment store: a way to run ffmpeg and the recognizer, and a
   // deployment that says where the recognizer's models are.

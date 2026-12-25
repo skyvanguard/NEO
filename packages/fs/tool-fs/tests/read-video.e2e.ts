@@ -63,10 +63,33 @@ function ffmpegPiped(...args: string[]): Buffer {
   return execFileSync('ffmpeg', ['-nostdin', '-v', 'error', ...args, 'pipe:1'], options) as Buffer
 }
 
-/** A solid colour for two seconds, as one lavfi input. */
-function colour(name: string): string[] {
-  return ['-f', 'lavfi', '-i', `color=c=${name}:s=320x240:r=10:d=2`]
+/** A solid colour for two seconds, or for `seconds`, as one lavfi input. */
+function colour(name: string, seconds = 2): string[] {
+  return ['-f', 'lavfi', '-i', `color=c=${name}:s=320x240:r=10:d=${seconds}`]
 }
+
+/** How long each shot of `uneven.mp4` lasts: red, a bright green and blue in turn, 25.2 seconds in all. */
+const UNEVEN_SHOTS = [5, 0.6, 0.6, 6, 0.8, 0.6, 5, 0.6, 6]
+
+/** The line that announces `count` frames. */
+function framesFollow(count: number): string {
+  return `${count} frames follow as images, in this order, each with its time in seconds in a band above the picture:`
+}
+
+const ONE_FRAME = '1 frame follows as an image, with its time in seconds in a band above the picture:'
+const NO_CHANGE = 'No abrupt picture change was found; frames are evenly spaced.'
+const PER_SHOT = 'frames are placed one per shot, more in the longer shots.'
+
+/** The cells of a band that reads `0.5`, as `bandOf` returns them. */
+const BAND_HALF_SECOND = [
+  '.###....#####',
+  '#...#...#....',
+  '#..##...####.',
+  '#.#.#.......#',
+  '##..#.......#',
+  '#...#...#...#',
+  '.###..#..###.',
+]
 
 beforeAll(async () => {
   if (!HAS_FFMPEG) return
@@ -97,6 +120,17 @@ beforeAll(async () => {
     // ffmpeg before 5.1 has no -fps_mode; the held-picture test skips itself.
   }
   ffmpeg('-f', 'lavfi', '-i', 'color=c=red:s=320x240:r=1:d=1', '-frames:v', '1', '-c:v', 'mpeg4', '-q:v', '2', 'single.mkv')
+  // Nine shots of very different lengths: evenly spaced frames land in the long ones. The green is `lime`, which
+  // is brighter than the red; the `green` of the clips above is as bright as their red.
+  ffmpeg(
+    ...UNEVEN_SHOTS.flatMap((seconds, shot) => colour(['red', 'lime', 'blue'][shot % 3] as string, seconds)),
+    '-filter_complex', `${UNEVEN_SHOTS.map((_, shot) => `[${shot}:v]`).join('')}concat=n=${UNEVEN_SHOTS.length}:v=1:a=0[v]`, '-map', '[v]',
+    '-c:v', 'mpeg4', '-q:v', '2', 'uneven.mp4',
+  )
+  // The same shots in a container whose clock starts at 100 s.
+  ffmpeg('-i', 'uneven.mp4', '-c', 'copy', '-output_ts_offset', '100', 'late-uneven.mkv')
+  // A picture narrower than the time written above it.
+  ffmpeg('-f', 'lavfi', '-i', 'color=c=green:s=32x32:r=10:d=2', '-c:v', 'mpeg4', '-q:v', '2', 'narrow.mkv')
   // The pattern clip again, in a container whose clock starts at 100 s.
   ffmpeg('-i', 'pattern.mkv', '-c', 'copy', '-output_ts_offset', '100', 'late.mkv')
   // And once more as a browser's recorder would leave it: written to a pipe, so it states no duration.
@@ -113,7 +147,7 @@ afterAll(async () => {
   await rm(home, { recursive: true, force: true })
 })
 
-async function toolStack(storeConfig: { maxImagePixels?: number } = {}): Promise<Context> {
+async function toolStack(storeConfig: { maxImagePixels?: number } = {}, toolFs: ToolFs.Config = {}): Promise<Context> {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime, { mode: 'native' })
@@ -123,7 +157,7 @@ async function toolStack(storeConfig: { maxImagePixels?: number } = {}): Promise
   await ctx.plugin(LocalSubprocessRuntime)
   await ctx.plugin(LlmRuntime)
   ctx.llm.registerAdapter(['visual'], new VisionRoute())
-  await ctx.plugin(ToolFs)
+  await ctx.plugin(ToolFs, toolFs)
   return ctx
 }
 
@@ -155,15 +189,37 @@ async function colourOf(ctx: Context, frame: ImageAttachmentRef): Promise<string
   return ['red', 'green', 'blue'][pixel.indexOf(Math.max(...pixel))] as string
 }
 
+/**
+ * What is written in the band above a stored frame of a 320-pixel-wide clip,
+ * read back cell by cell: the digits are drawn two cells in from the left and
+ * one down from the top, in cells of two pixels.
+ */
+async function bandOf(ctx: Context, frame: ImageAttachmentRef, columns: number): Promise<string[]> {
+  const stored = await ctx.attachments.readImage(frame)
+  const gray = execFileSync(
+    'ffmpeg',
+    ['-nostdin', '-v', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-vf', 'format=gray', '-f', 'rawvideo', 'pipe:1'],
+    { input: stored.data, stdio: ['pipe', 'pipe', 'pipe'] },
+  )
+  const cell = 2
+  return Array.from({ length: 7 }, (_, row) => Array.from({ length: columns }, (__, column) => {
+    const lit = gray[((1 + row) * cell + 1) * frame.width + (2 + column) * cell + 1] as number
+    return lit > 128 ? '#' : '.'
+  }).join(''))
+}
+
 describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
   it('returns frames in order, at the source size when that is smaller than the default width', async () => {
     const ctx = await toolStack()
     const { isError, text, frames } = await readVideo(ctx, { file_path: 'colours.mp4', frames: 6 })
     expect(isError).toBe(false)
     expect(text).toContain('mpeg4 video, 320x240 px, 10 fps, 6 s, with an audio track (not included)')
-    expect(text).toContain('6 frames follow as images, in this order:\n1. 0.5 s\n2. 1.5 s\n3. 2.5 s\n4. 3.5 s\n5. 4.5 s\n6. 5.5 s\n</content>')
+    // The search compares brightness. This red and this green are equally bright all over, so of the two changes
+    // it finds the one to blue; the shot of four seconds then gets four of the six frames.
+    expect(text).toContain(`Picture change found at 4 s; ${PER_SHOT}\n${framesFollow(6)}\n1. 0.5 s\n2. 1.5 s\n3. 2.5 s\n4. 3.5 s\n5. 4.5 s\n6. 5.5 s\n</content>`)
     expect(frames).toHaveLength(6)
-    for (const frame of frames) expect(frame).toMatchObject({ mediaType: 'image/jpeg', width: 320, height: 240 })
+    // The 240 rows of the picture, under a band of 20.
+    for (const frame of frames) expect(frame).toMatchObject({ mediaType: 'image/jpeg', width: 320, height: 260 })
     // The images follow in the order of the list: two of each colour, as the clip shows them.
     expect(await Promise.all(frames.map(frame => colourOf(ctx, frame)))).toEqual(['red', 'red', 'green', 'green', 'blue', 'blue'])
     // And each is the very frame a read of that one instant returns.
@@ -179,15 +235,16 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
     const small = await readVideo(ctx, { file_path: 'pattern.mkv', frames: 2, width: 160 })
     expect(small.isError).toBe(false)
     expect(small.text).toContain('mpeg4 video, 640x360 px, 10 fps, 3 s, no audio track')
-    expect(small.frames.map(frame => [frame.width, frame.height])).toEqual([[160, 90], [160, 90]])
+    // 90 rows of picture and 20 of band, on a canvas rounded up to a multiple of four.
+    expect(small.frames.map(frame => [frame.width, frame.height])).toEqual([[160, 112], [160, 112]])
 
     const range = await readVideo(ctx, { file_path: 'colours.mp4', start: 4, end: 6, frames: 2 })
     expect(range.text).toContain('1. 4.5 s\n2. 5.5 s\n</content>')
     const instant = await readVideo(ctx, { file_path: 'colours.mp4', start: 5, end: 5 })
     expect(instant.frames).toHaveLength(1)
-    // Both lie in the blue segment, and the whole-video read above showed blue differs from red.
+    expect(await colourOf(ctx, instant.frames[0]!)).toBe('blue')
     const red = await readVideo(ctx, { file_path: 'colours.mp4', start: 1, end: 1 })
-    expect(red.frames[0]!.attachmentId).not.toBe(instant.frames[0]!.attachmentId)
+    expect(await colourOf(ctx, red.frames[0]!)).toBe('red')
     await ctx.fiber.dispose()
   })
 
@@ -196,15 +253,19 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
     const ctx = await toolStack()
     const { isError, text, frames } = await readVideo(ctx, { file_path: 'held.mp4', frames: 6 })
     expect(isError).toBe(false)
-    expect(text).toContain('3 frames follow as images, in this order:\n1. 0.5 s to 1.5 s (unchanged)\n2. 2.5 s to 3.5 s (unchanged)\n3. 4.5 s to 5.5 s (unchanged)\n</content>')
-    expect(new Set(frames.map(frame => frame.attachmentId)).size).toBe(3)
+    expect(text).toContain(`${framesFollow(3)}\n1. 0.5 s to 1.5 s (unchanged)\n2. 2.5 s to 3.5 s (unchanged)\n3. 4.5 s to 5.5 s (unchanged)\n</content>`)
+    expect(await Promise.all(frames.map(frame => colourOf(ctx, frame)))).toEqual(['red', 'green', 'blue'])
+    // A frame that answers for several instants has the first of them written above it.
+    expect(await bandOf(ctx, frames[0]!, 13)).toEqual(BAND_HALF_SECOND)
 
     // A seek to 1.5 s itself lands on the next stored frame, the green one; the picture on screen is still the red one.
     const early = await readVideo(ctx, { file_path: 'held.mp4', start: 1.5, end: 1.5 })
-    expect(early.frames.map(frame => frame.attachmentId)).toEqual([frames[0]!.attachmentId])
+    expect(await Promise.all(early.frames.map(frame => colourOf(ctx, frame)))).toEqual(['red'])
     // Past the last stored frame a seek finds nothing; the blue picture is still on screen.
     const late = await readVideo(ctx, { file_path: 'held.mp4', start: 5.9, end: 5.9 })
-    expect(late.frames.map(frame => frame.attachmentId)).toEqual([frames[2]!.attachmentId])
+    expect(await Promise.all(late.frames.map(frame => colourOf(ctx, frame)))).toEqual(['blue'])
+    // The same picture read at another instant is another image: the time written above it differs.
+    expect(early.frames[0]!.attachmentId).not.toBe(frames[0]!.attachmentId)
     await ctx.fiber.dispose()
   })
 
@@ -213,12 +274,12 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
     const single = await readVideo(ctx, { file_path: 'single.mkv' })
     expect(single.isError).toBe(false)
     expect(single.frames).toHaveLength(1)
-    expect(single.text).toContain('1 frame follows as an image:\n1. ')
+    expect(single.text).toContain(`${ONE_FRAME}\n1. `)
 
     const plain = await readVideo(ctx, { file_path: 'pattern.mkv', frames: 3 })
     const offset = await readVideo(ctx, { file_path: 'late.mkv', frames: 3 })
     expect(offset.isError).toBe(false)
-    expect(offset.text).toContain('3 frames follow as images, in this order:\n1. 0.5 s\n2. 1.5 s\n3. 2.5 s\n</content>')
+    expect(offset.text).toContain(`${NO_CHANGE}\n${framesFollow(3)}\n1. 0.5 s\n2. 1.5 s\n3. 2.5 s\n</content>`)
     expect(offset.text).toContain('10 fps, 3 s, no audio track')
     // The same packets under shifted timestamps: the same three pictures, each a different one.
     expect(offset.frames.map(frame => frame.attachmentId)).toEqual(plain.frames.map(frame => frame.attachmentId))
@@ -227,7 +288,7 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
     // No stated duration: the length comes from the frames, and the pictures are the same again.
     const streamed = await readVideo(ctx, { file_path: 'streamed.mkv', frames: 3 })
     expect(streamed.isError).toBe(false)
-    expect(streamed.text).toContain('10 fps, 3 s, no audio track\n3 frames follow as images, in this order:\n1. 0.5 s\n2. 1.5 s\n3. 2.5 s\n</content>')
+    expect(streamed.text).toContain(`10 fps, 3 s, no audio track\n${NO_CHANGE}\n${framesFollow(3)}\n1. 0.5 s\n2. 1.5 s\n3. 2.5 s\n</content>`)
     expect(streamed.frames.map(frame => frame.attachmentId)).toEqual(plain.frames.map(frame => frame.attachmentId))
     await ctx.fiber.dispose()
   })
@@ -239,7 +300,7 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
     // It still states its whole length, so the last instant is answered by the last frame there is.
     expect(text).toContain('mpeg4 video, 640x360 px, 10 fps, 3 s, no audio track\nWarning: the file was not read cleanly (')
     expect(text).toMatch(/it may be incomplete\. Its last readable frame is at 1\.\d+ s, and whatever is listed past that time is/)
-    expect(text).toContain('3 frames follow as images, in this order:\n1. 0.5 s\n2. 1.5 s\n3. 2.5 s\n</content>')
+    expect(text).toContain(`${framesFollow(3)}\n1. 0.5 s\n2. 1.5 s\n3. 2.5 s\n</content>`)
     expect(frames).toHaveLength(3)
 
     // The whole file reads without a warning.
@@ -265,7 +326,97 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
     const { isError, text, frames } = await readVideo(ctx, { file_path: 'turned.mp4', frames: 1 })
     expect(isError).toBe(false)
     expect(text).toContain('240x320 px')
-    expect(frames[0]).toMatchObject({ width: 240, height: 320 })
+    expect(frames[0]).toMatchObject({ width: 240, height: 340 })
+    await ctx.fiber.dispose()
+  })
+
+  it('puts a frame in every shot of a clip whose shots differ in length, where evenly spaced frames miss most of them', async () => {
+    const ctx = await toolStack()
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'uneven.mp4', frames: 9 })
+    expect(isError).toBe(false)
+    expect(text).toContain([
+      'mpeg4 video, 320x240 px, 10 fps, 25.2 s, no audio track',
+      `Picture changes found at 5 s, 5.6 s, 6.2 s, 12.2 s, 13 s, 13.6 s, 18.6 s, 19.2 s (8 in all); ${PER_SHOT}`,
+      framesFollow(9),
+      '1. 2.5 s',
+      '2. 5.3 s',
+      '3. 5.9 s',
+      '4. 9.2 s',
+      '5. 12.6 s',
+      '6. 13.3 s',
+      '7. 16.1 s',
+      '8. 18.9 s',
+      '9. 22.2 s',
+      '</content>',
+    ].join('\n'))
+    expect(await Promise.all(frames.map(frame => colourOf(ctx, frame)))).toEqual(['red', 'green', 'blue', 'red', 'green', 'blue', 'red', 'green', 'blue'])
+    await ctx.fiber.dispose()
+
+    // The same nine frames spaced evenly land in five of the nine shots.
+    const even = await toolStack({}, { videoCutSearchSeconds: 0 })
+    const spaced = await readVideo(even, { file_path: 'uneven.mp4', frames: 9 })
+    expect(spaced.text).toContain(`no audio track\n${framesFollow(9)}\n1. 1.4 s\n2. 4.2 s\n3. 7 s\n`)
+    expect(await Promise.all(spaced.frames.map(frame => colourOf(even, frame)))).toEqual(['red', 'red', 'red', 'red', 'green', 'red', 'red', 'blue', 'blue'])
+    await even.fiber.dispose()
+  })
+
+  it('finds the changes of a range, with fewer frames than shots, and in a container whose clock starts late', async () => {
+    const ctx = await toolStack()
+    const range = await readVideo(ctx, { file_path: 'uneven.mp4', start: 10, end: 20, frames: 6 })
+    expect(range.text).toContain(`Picture changes found at 12.2 s, 13 s, 13.6 s, 18.6 s, 19.2 s (5 in all); ${PER_SHOT}\n${framesFollow(6)}\n1. 11.1 s\n2. 12.6 s\n3. 13.3 s\n4. 16.1 s\n5. 18.9 s\n6. 19.6 s\n</content>`)
+    expect(await Promise.all(range.frames.map(frame => colourOf(ctx, frame)))).toEqual(['red', 'green', 'blue', 'red', 'green', 'blue'])
+
+    const few = await readVideo(ctx, { file_path: 'uneven.mp4', frames: 4 })
+    expect(few.text).toContain('(8 in all); with more shots than frames, the frames follow the strongest changes and some shots have none.')
+    expect(few.frames).toHaveLength(4)
+
+    const late = await readVideo(ctx, { file_path: 'late-uneven.mkv', frames: 9 })
+    expect(late.isError).toBe(false)
+    expect(late.text).toContain('Picture changes found at 5 s, 5.6 s, 6.2 s, 12.2 s, 13 s, 13.6 s, 18.6 s, 19.2 s (8 in all); ')
+    expect(await Promise.all(late.frames.map(frame => colourOf(ctx, frame)))).toEqual(['red', 'green', 'blue', 'red', 'green', 'blue', 'red', 'green', 'blue'])
+    // A range of it: the times ffmpeg prints count from where the range starts, not from the container's clock.
+    const lateRange = await readVideo(ctx, { file_path: 'late-uneven.mkv', start: 10, end: 20, frames: 6 })
+    expect(lateRange.text).toContain('Picture changes found at 12.2 s, 13 s, 13.6 s, 18.6 s, 19.2 s (5 in all); ')
+    expect(await Promise.all(lateRange.frames.map(frame => colourOf(ctx, frame)))).toEqual(['red', 'green', 'blue', 'red', 'green', 'blue'])
+    await ctx.fiber.dispose()
+  })
+
+  it('does not look for changes in a range longer than the deployment allows for the video, and says how long a range it searches', async () => {
+    // One second of 1280x720 at 30 frames a second: 24 of this small clip at 10.
+    const ctx = await toolStack({}, { videoCutSearchSeconds: 1 })
+    const whole = await readVideo(ctx, { file_path: 'uneven.mp4', frames: 9 })
+    expect(whole.isError).toBe(false)
+    expect(whole.text).toContain(
+      'Picture changes were not looked for, so frames are evenly spaced: the range is longer than the 24 s searched in this video. '
+      + `Over a range that short, frames follow the picture changes.\n${framesFollow(9)}\n1. 1.4 s\n2. 4.2 s\n`,
+    )
+    const narrowed = await readVideo(ctx, { file_path: 'uneven.mp4', end: 24, frames: 9 })
+    expect(narrowed.text).toContain('Picture changes found at 5 s, 5.6 s, 6.2 s, 12.2 s, 13 s, 13.6 s, 18.6 s, 19.2 s (8 in all); ')
+    await ctx.fiber.dispose()
+  })
+
+  it('writes on each frame the second it was on screen at, above the picture', async () => {
+    const ctx = await toolStack()
+    const at = await readVideo(ctx, { file_path: 'colours.mp4', start: 2.5, end: 2.5 })
+    expect(at.text).toContain(`${ONE_FRAME}\n1. 2.5 s\n</content>`)
+    // The band reads 2.5, and the picture under it is the green one of that second.
+    expect(await bandOf(ctx, at.frames[0]!, 13)).toEqual([
+      '.###....#####',
+      '#...#...#....',
+      '....#...####.',
+      '...#........#',
+      '..#.........#',
+      '.#......#...#',
+      '#####.#..###.',
+    ])
+    expect(await colourOf(ctx, at.frames[0]!)).toBe('green')
+
+    // A picture narrower than the text gets black to its right, so the text is whole.
+    const narrow = await readVideo(ctx, { file_path: 'narrow.mkv', start: 0.5, end: 0.5 })
+    expect(narrow.isError).toBe(false)
+    expect(narrow.frames[0]).toMatchObject({ width: 36, height: 52 })
+    // The band reads 0.5 to its last column.
+    expect(await bandOf(ctx, narrow.frames[0]!, 13)).toEqual(BAND_HALF_SECOND)
     await ctx.fiber.dispose()
   })
 

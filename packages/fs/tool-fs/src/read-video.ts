@@ -7,12 +7,17 @@
  *
  * This module owns the tool: its arguments, the gates that run before any
  * process, and the envelope. `video-programs.ts` asks ffprobe and ffmpeg for
- * what a read needs, `media-programs.ts` runs and bounds them, and
- * `video-frames.ts` decides which frame answers for an instant.
+ * what a read needs, `media-programs.ts` runs and bounds them,
+ * `video-shots.ts` places the instants of a read, `video-frames.ts` decides
+ * which frame answers for an instant, and `time-label.ts` writes that instant
+ * above the frame.
  *
- * Timestamps travel as one numbered list ahead of the images instead of a label
- * before each image: chat-completions routes deliver a tool result's text first
- * and its images together afterwards, so only the order ties one to the other.
+ * Timestamps travel twice. One numbered list goes ahead of the images instead
+ * of a label before each image: chat-completions routes deliver a tool
+ * result's text first and its images together afterwards, so text between
+ * the images would arrive as a list anyway. And each image carries its own
+ * time in a band above the picture, so a frame is tied to its instant by more
+ * than its place in the order.
  * @module @neo/tool-fs/src/read-video
  */
 
@@ -29,9 +34,11 @@ import type { ImageReadValue } from './read-image.ts'
 import { resolveRegularReadTarget } from './read-target.ts'
 import { formatSeconds, frameTimes } from './video-frames.ts'
 import type { FrameSample, FrameSpan, ReadCaution, VideoFacts } from './video-frames.ts'
+import { CUT_MIN_GAP_SECONDS, cutSearchLimit, interiorCuts, shotTimes, strongestCuts } from './video-shots.ts'
 import { openMediaJob, takeMediaTurn } from './media-programs.ts'
 import type { MediaJob } from './media-programs.ts'
-import { grabFrame, probeVideo, sampleFrames, videoLength } from './video-programs.ts'
+import { findCuts, grabFrame, probeVideo, sampleFrames, videoLength } from './video-programs.ts'
+import type { FrameSize } from './video-programs.ts'
 
 /**
  * Extensions `read_video` accepts, each with the one container parser ffmpeg is
@@ -69,22 +76,57 @@ const VIDEO_MAX_WIDTH = 1920
  */
 export const VIDEO_MAX_PIXELS = 4096 * 2304
 
-/** Cooperative tool-call budget (ms): a probe, one pass over the frame timestamps, and one short decode per frame. */
+/**
+ * Cooperative tool-call budget (ms): a probe, one pass over the frame timestamps, the search for picture changes,
+ * and one short decode per frame.
+ */
 export const VIDEO_TIMEOUT_MS = 120_000
 
+/**
+ * Seconds of video a read searches for picture changes unless the deployment
+ * says otherwise, stated for 1280x720 at 30 frames a second. The search took
+ * about 4 seconds a minute of such video on the reference host under load.
+ */
+export const VIDEO_DEFAULT_CUT_SEARCH_SECONDS = 300
+
+/** Most picture changes one result lists: the strongest ones. */
+export const VIDEO_LISTED_CUTS = 40
+
+/** What a read found out about the video besides its frames. */
+export interface VideoFindings {
+  /** Set when the file was not read cleanly, so that it may be incomplete. */
+  caution?: ReadCaution
+  /**
+   * Where the picture changes abruptly within the range, in seconds from the start of the video, ascending: the
+   * strongest {@link VIDEO_LISTED_CUTS} at most. Set when the range was searched; its frames are then placed by
+   * these changes, and evenly when it lists none.
+   */
+  cuts?: number[]
+  /** How many picture changes the range holds in all; set when that is more than `cuts` lists. */
+  cutCount?: number
+  /**
+   * The longest range of this video that is searched for picture changes, in seconds. Set when the range asked
+   * for is longer than that, so that its frames are evenly spaced.
+   */
+  cutSearchLimitSeconds?: number
+}
+
 /** The canonical outcome declared by the `read_video` output schema. */
-export interface VideoReadValue {
+export interface VideoReadValue extends VideoFindings {
   path: string
   video: VideoFacts
   frames: (FrameSpan & { image: ImageReadValue['image'] })[]
-  /** Set when the file was not read cleanly, so that it may be incomplete. */
-  caution?: ReadCaution
 }
 
 /** What the deployment fixes for the tool. */
 export interface ReadVideoOptions {
   /** True when `read_audio` is registered beside this tool, so that a video's sound has somewhere to go. */
   canTranscribe: boolean
+  /**
+   * Seconds of 1280x720 video at 30 frames a second that one read may search for picture changes; a non-negative
+   * integer, and 0 for a deployment that places every frame evenly.
+   */
+  cutSearchSeconds: number
 }
 
 /** Validated `read_video` arguments after defaulting. */
@@ -106,24 +148,50 @@ export function videoDemuxerForPath(filePath: string): string | undefined {
 }
 
 /**
+ * The line of the envelope that says how the frames were placed.
+ * @param findings - what the read found out about the picture changes of the range.
+ * @param frameCount - how many frames the read returns.
+ * @returns the line, led by a line feed; empty for a read that looked for no change and had no reason to say so.
+ */
+function placementLine(findings: VideoFindings, frameCount: number): string {
+  const { cuts, cutSearchLimitSeconds } = findings
+  if (cutSearchLimitSeconds !== undefined) {
+    return `\nPicture changes were not looked for, so frames are evenly spaced: the range is longer than the ${formatSeconds(cutSearchLimitSeconds)} `
+      + 'searched in this video. Over a range that short, frames follow the picture changes.'
+  }
+  if (cuts === undefined) return ''
+  if (cuts.length === 0) return '\nNo abrupt picture change was found; frames are evenly spaced.'
+  const found = findings.cutCount ?? cuts.length
+  const times = cuts.map(formatSeconds).join(', ')
+  const counted = found > cuts.length ? ` (the ${cuts.length} strongest of ${found})` : ` (${found} in all)`
+  const changes = found === 1 ? `Picture change found at ${times}` : `Picture changes found at ${times}${counted}`
+  return found < frameCount
+    ? `\n${changes}; frames are placed one per shot, more in the longer shots.`
+    : `\n${changes}; with more shots than frames, the frames follow the strongest changes and some shots have none.`
+}
+
+/**
  * Format a video read as the model-facing envelope ahead of its frames.
  * @param displayPath - the backend-resolved path rendered in the envelope's `<path>` element.
  * @param video - the probed facts to summarize.
  * @param frames - when each frame that follows was on screen, in ascending order; at least one.
- * @param caution - what is known about a file that was not read cleanly, if it was not.
+ * @param findings - what else the read found out: a file not read cleanly, and the picture changes of the range.
  * @param canTranscribe - true when `read_audio` can be called for the sound.
  * @returns the model-facing envelope; the frames follow as image blocks in the listed order.
  */
 export function formatVideoReadOutput(
-  displayPath: string, video: VideoFacts, frames: readonly FrameSpan[], caution?: ReadCaution, canTranscribe = false,
+  displayPath: string, video: VideoFacts, frames: readonly FrameSpan[], findings: VideoFindings = {}, canTranscribe = false,
 ): string {
+  const { caution } = findings
   const rate = video.frameRate === undefined ? '' : `, ${video.frameRate} fps`
   const audio = video.hasAudio ? `with an audio track (not included${canTranscribe ? '; read_audio transcribes it' : ''})` : 'no audio track'
   const warning = caution === undefined
     ? ''
     : `\nWarning: the file was not read cleanly (${caution.complaint}); it may be incomplete. Its last readable frame is at ${formatSeconds(caution.lastFrameSeconds)}, `
       + 'and whatever is listed past that time is that frame again, not what the video held then.'
-  const following = frames.length === 1 ? '1 frame follows as an image:' : `${frames.length} frames follow as images, in this order:`
+  const following = frames.length === 1
+    ? '1 frame follows as an image, with its time in seconds in a band above the picture:'
+    : `${frames.length} frames follow as images, in this order, each with its time in seconds in a band above the picture:`
   const listed = frames.map((frame, index) => {
     const held = frame.untilSeconds === undefined ? '' : ` to ${formatSeconds(frame.untilSeconds)} (unchanged)`
     return `${index + 1}. ${formatSeconds(frame.atSeconds)}${held}`
@@ -131,7 +199,7 @@ export function formatVideoReadOutput(
   return `<path>${displayPath}</path>
 <type>video</type>
 <content>
-${video.codec} video, ${video.width}x${video.height} px${rate}, ${formatSeconds(video.durationSeconds)}, ${audio}${warning}
+${video.codec} video, ${video.width}x${video.height} px${rate}, ${formatSeconds(video.durationSeconds)}, ${audio}${warning}${placementLine(findings, frames.length)}
 ${following}
 ${listed.join('\n')}
 </content>`
@@ -145,7 +213,7 @@ ${listed.join('\n')}
  */
 function videoReadContent(value: VideoReadValue, canTranscribe: boolean): ContentBlock[] {
   return [
-    { type: 'text', text: formatVideoReadOutput(value.path, value.video, value.frames, value.caution, canTranscribe) },
+    { type: 'text', text: formatVideoReadOutput(value.path, value.video, value.frames, value, canTranscribe) },
     ...value.frames.map((frame): ContentBlock => ({ type: 'image', attachment: imageRefFromValue(frame.image) })),
   ]
 }
@@ -194,16 +262,16 @@ function parseVideoArgs(args: VideoArgs, maxImages: number): VideoRequest {
  * deployment accepts for one image and for one message.
  * @param job - the programs, guards and refusal wording of this call.
  * @param samples - the frames to decode, in ascending order.
- * @param width - the widest a frame may be.
+ * @param size - how wide a frame may be, and how wide the video is.
  * @param attachments - where the frames are stored, and the limits they must fit.
  * @returns the stored frames, in order; a frame the decoder gives no picture for is left out.
  */
-async function storeFrames(job: MediaJob, samples: readonly FrameSample[], width: number, attachments: AttachmentStore): Promise<VideoReadValue['frames']> {
+async function storeFrames(job: MediaJob, samples: readonly FrameSample[], size: FrameSize, attachments: AttachmentStore): Promise<VideoReadValue['frames']> {
   const { maxImageBytes, maxMessageImageBytes } = attachments.imageLimits
   const frames: VideoReadValue['frames'] = []
   let messageBytes = 0
   for (const sample of samples) {
-    const data = await grabFrame(job, sample, width, maxImageBytes)
+    const data = await grabFrame(job, sample, size, maxImageBytes)
     if (data.byteLength === 0) continue
     messageBytes += data.byteLength
     if (messageBytes > maxMessageImageBytes) {
@@ -231,27 +299,70 @@ async function storeFrames(job: MediaJob, samples: readonly FrameSample[], width
   return frames
 }
 
+/** The instants a read samples, and what choosing them found out. */
+interface FramePlacement extends Omit<VideoFindings, 'caution'> {
+  /** The instants to sample, in ascending order. */
+  instants: number[]
+}
+
 /**
- * Everything a read does with the media programs: probe the file, sample the
- * range, and decode and store the frames.
+ * Choose the instants of a read: one per shot when the range is searched for
+ * picture changes and has some, the midpoints of equal slices otherwise. A
+ * range is searched when it has more than one frame to place, is long enough
+ * to hold a change away from both of its ends, and is no longer than the
+ * deployment's budget allows for this video, give or take a fraction of a
+ * second.
+ * @param job - the programs, guards and refusal wording of this call.
+ * @param video - the probed facts; the size and the rate of the picture set how long a range is searched.
+ * @param request - the validated arguments.
+ * @param end - where the range ends, in seconds.
+ * @param cutSearchSeconds - the deployment's search budget; 0 turns the search off.
+ * @returns the instants, with the changes found or the limit that kept the range from being searched.
+ */
+async function placeFrames(
+  job: MediaJob, video: VideoFacts, request: VideoRequest, end: number, cutSearchSeconds: number,
+): Promise<FramePlacement> {
+  const { start, frames } = request
+  const even = frameTimes(start, end, frames)
+  if (frames === 1 || end - start < 2 * CUT_MIN_GAP_SECONDS || cutSearchSeconds === 0) return { instants: even }
+  const limit = cutSearchLimit(video, cutSearchSeconds)
+  // Whole seconds: a video said to run five minutes usually runs a few frames more.
+  if (Math.floor(end - start) > limit) return { instants: even, cutSearchLimitSeconds: limit }
+  const found = await findCuts(job, start, end - start)
+  if (found === undefined) return { instants: even }
+  const cuts = interiorCuts(found, start, end)
+  return {
+    instants: shotTimes(cuts, start, end, frames),
+    cuts: strongestCuts(cuts, VIDEO_LISTED_CUTS).map(cut => cut.atSeconds),
+    ...cuts.length > VIDEO_LISTED_CUTS ? { cutCount: cuts.length } : {},
+  }
+}
+
+/**
+ * Everything a read does with the media programs: probe the file, place the
+ * instants of the range, and decode and store the frames on screen at them.
  * @param job - the programs, guards and refusal wording of this call.
  * @param request - the validated arguments.
  * @param attachments - where the frames are stored, and the limits they must fit.
- * @returns the facts, the stored frames and, for a file not read cleanly, the caution.
+ * @param cutSearchSeconds - the deployment's budget for the search for picture changes.
+ * @returns the facts, the stored frames and what else the read found out.
  */
-async function readFrames(job: MediaJob, request: VideoRequest, attachments: AttachmentStore): Promise<Omit<VideoReadValue, 'path'>> {
+async function readFrames(
+  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, cutSearchSeconds: number,
+): Promise<Omit<VideoReadValue, 'path'>> {
   const probe = await probeVideo(job)
   const video: VideoFacts = { durationSeconds: await videoLength(job, probe), ...probe.stream }
   if (request.start >= video.durationSeconds) {
     throw new Error(`${job.refusal}: start (${formatSeconds(request.start)}) is at or past its end (${formatSeconds(video.durationSeconds)})`)
   }
   const end = Math.min(request.end ?? video.durationSeconds, video.durationSeconds)
-  const { samples, caution } = await sampleFrames(job, probe.startSeconds, frameTimes(request.start, end, request.frames))
-  const frames = await storeFrames(job, samples, request.width, attachments)
+  const { instants, ...placed } = await placeFrames(job, video, request, end, cutSearchSeconds)
+  const { samples, caution } = await sampleFrames(job, probe.startSeconds, instants)
+  const frames = await storeFrames(job, samples, { width: request.width, videoWidth: video.width }, attachments)
   if (frames.length === 0) {
     throw new Error(`${job.refusal}: no frame could be decoded between ${formatSeconds(request.start)} and ${formatSeconds(end)}`)
   }
-  return { video, frames, ...caution === undefined ? {} : { caution } }
+  return { video, frames, ...caution === undefined ? {} : { caution }, ...placed }
 }
 
 /**
@@ -264,10 +375,12 @@ async function readFrames(job: MediaJob, request: VideoRequest, attachments: Att
  * @param options - what the deployment fixed.
  */
 export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): void {
-  const { canTranscribe } = options
+  const { canTranscribe, cutSearchSeconds } = options
+  const sampled = cutSearchSeconds === 0 ? 'frames sampled evenly across it, or across a time range,' : 'frames from across it, or across a time range,'
+  const placed = cutSearchSeconds === 0 ? '' : ' Where the range is short enough to look for changes of picture the frames are placed one per shot, and evenly otherwise.'
   ctx.tools.register(defineTool({
     name: 'read_video',
-    description: `Watch an MP4/M4V/MOV/MKV/WebM/AVI file: returns frames sampled evenly across it, or across a time range, as images, with a numbered list of their timestamps, plus its duration and size. Audio is not included${canTranscribe ? '; read_audio transcribes it' : ''}. Start with the whole video, then narrow the range to look closer. Requires the current model to accept image input and ffmpeg on the host.`,
+    description: `Watch an MP4/M4V/MOV/MKV/WebM/AVI file: returns ${sampled} as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size.${placed} Audio is not included${canTranscribe ? '; read_audio transcribes it' : ''}. Start with the whole video, then narrow the range to look closer. Requires the current model to accept image input and ffmpeg on the host.`,
     parameters: {
       file_path: { type: 'string', required: true, description: 'Path to the video file, resolved by the filesystem backend.' },
       start: { type: 'number', description: 'Start of the range to sample, in seconds. Defaults to 0.' },
@@ -330,6 +443,9 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
               lastFrameSeconds: { type: 'number', required: true },
             },
           },
+          cuts: { type: 'array', items: { type: 'number' } },
+          cutCount: { type: 'integer' },
+          cutSearchLimitSeconds: { type: 'number' },
         },
       },
       render: (_args, value) => videoReadContent(value, canTranscribe),
@@ -358,7 +474,7 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
         maxPixels: Math.min(maxImagePixels, VIDEO_MAX_PIXELS),
       })
       // One read at a time in the whole process, whoever asked: what a decoder takes is up to the file.
-      const read = await takeMediaTurn('video', exec.signal, () => readFrames(job, request, attachments))
+      const read = await takeMediaTurn('video', exec.signal, () => readFrames(job, request, attachments, cutSearchSeconds))
       const value: VideoReadValue = { path: target.displayPath, ...read }
       if (exec.parent !== undefined) {
         exec.deferContext(createUserMessage({
