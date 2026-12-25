@@ -14,7 +14,7 @@ import { applyWriteTool } from './write.ts'
 import { applyEditTool } from './edit.ts'
 import { applyListDirTool } from './list-dir.ts'
 import { applyReadImageTool } from './read-image.ts'
-import { applyReadVideoTool, VIDEO_DEFAULT_CUT_SEARCH_SECONDS } from './read-video.ts'
+import { applyReadVideoTool, VIDEO_DEFAULT_CUT_SEARCH_SECONDS, VIDEO_MAX_CUT_SEARCH_SECONDS } from './read-video.ts'
 import { applyReadAudioTool, AUDIO_DEFAULT_MAX_SECONDS, AUDIO_DEFAULT_THREADS, AUDIO_MAX_SECONDS } from './read-audio.ts'
 import type { ReadAudioOptions } from './read-audio.ts'
 import { applyAttachFileTool } from './attach-file.ts'
@@ -53,7 +53,7 @@ export interface Config {
   /**
    * Seconds of video one `read_video` call may decode at a small size to find where the picture changes, stated
    * for 1280x720 at 30 frames a second: a larger or faster video is searched for proportionally less. 0 turns the
-   * search off, and every frame is then placed evenly.
+   * search off, and every frame is then placed evenly; 3600 is the most.
    */
   videoCutSearchSeconds?: number
 }
@@ -128,6 +128,9 @@ export function apply(ctx: Context, config: Config): void {
   // Zero is a setting of its own: a deployment that places every frame evenly.
   if (!Number.isInteger(resolved.videoCutSearchSeconds) || resolved.videoCutSearchSeconds < 0) {
     throw new Error('tool-fs: videoCutSearchSeconds must be a non-negative integer')
+  }
+  if (resolved.videoCutSearchSeconds > VIDEO_MAX_CUT_SEARCH_SECONDS) {
+    throw new Error(`tool-fs: videoCutSearchSeconds must be at most ${VIDEO_MAX_CUT_SEARCH_SECONDS}`)
   }
   const speech = speechOptions(resolved)
   applyReadTool(ctx, {

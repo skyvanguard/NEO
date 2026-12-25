@@ -29,12 +29,14 @@ import {
   VIDEO_DEFAULT_FRAMES,
   VIDEO_DEFAULT_WIDTH,
   VIDEO_LISTED_CUTS,
+  VIDEO_MAX_CUT_SEARCH_SECONDS,
   VIDEO_MAX_FRAMES,
   VIDEO_MAX_PIXELS,
   VIDEO_TIMEOUT_MS,
 } from '../src/read-video.ts'
 import type { VideoReadValue } from '../src/read-video.ts'
 import { timeLabel } from '../src/time-label.ts'
+import { VIDEO_MAX_SECONDS } from '../src/video-programs.ts'
 import {
   agentOn, call, clip, clipWith, CONFINED, cutsAt, FakeRuntime, FakeSubprocess, grabbedAt, grabs, homeDir, isCutSearch, isGrab, isListing,
   JPEG_16X16, PROBE_JSON, PROBED, readVideo, scenes, searches, setup, STEADY, testToolSignal, text, useVideoWorkspace, workDir,
@@ -391,6 +393,38 @@ describe('read_video happy path', () => {
     expect(subprocess.spawns.filter(isListing)).toHaveLength(2)
   })
 
+  it('does not believe a length no video has, so that no instant is ever written with an exponent', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    const stating = (duration: string) => JSON.stringify({
+      streams: [{ codec_name: 'h264', codec_type: 'video', width: 640, height: 360, avg_frame_rate: '25/1' }],
+      format: { start_time: '0.000000', duration },
+    })
+    // The file says it runs 1e300 seconds; its four frames say three and a twenty-fifth.
+    subprocess.handler = clipWith([0, 1, 2, 3], 0, stating('1e300'))
+    const measured = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+    expect(measured.isError).toBe(false)
+    expect(text(measured)).toContain('25 fps, 3.04 s, no audio track')
+    expect(text(measured)).toContain(`${framesFollow(2)}\n1. 0.76 s\n2. 2.28 s\n</content>`)
+    const drawn = subprocess.spawns.filter(isGrab).map(spec => spec.argv[spec.argv.indexOf('-vf') + 1])
+    expect(drawn).toEqual(['0.76', '2.28'].map(at => `scale=w='min(640,iw)':h=-2,${timeLabel(at, 640).filters}`))
+    // A start past any video is past the end of this one.
+    const late = await readVideo(ctx, { file_path: 'clip.mp4', start: 1e300 })
+    expect(text(late)).toContain(`cannot read "${path}" as a video: start (1e+300 s) is at or past its end (3.04 s)`)
+
+    // The longest length that is believed, and the instant in the middle of it.
+    subprocess.handler = clipWith([0, 1, 2, 3], 0, stating(String(VIDEO_MAX_SECONDS)))
+    expect(text(await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }))).toContain(`25 fps, 10000000 s, no audio track\n${ONE_FRAME}\n1. 5000000 s\n`)
+    subprocess.handler = clipWith([0, 1, 2, 3], 0, stating(String(VIDEO_MAX_SECONDS + 0.5)))
+    expect(text(await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }))).toContain('25 fps, 3.04 s, no audio track')
+
+    // Frames that themselves run past it give no length either.
+    subprocess.handler = clipWith([0, 2 * VIDEO_MAX_SECONDS], 0, stating('1e300'))
+    const endless = await readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })
+    expect(endless.isError).toBe(true)
+    expect(text(endless)).toContain(`cannot read "${path}" as a video: its duration could not be determined`)
+  })
+
   it('refuses a video whose length neither the file nor its frames give', async () => {
     const path = await clip('clip.webm')
     const { ctx, subprocess } = await setup()
@@ -720,6 +754,13 @@ describe('where the frames of a read are placed', () => {
 
   it.each([-1, 1.5, Number.NaN])('refuses a search budget of %s when the plugin loads', async (videoCutSearchSeconds) => {
     await expect(setup({ toolFs: { videoCutSearchSeconds } })).rejects.toThrow('tool-fs: videoCutSearchSeconds must be a non-negative integer')
+  })
+
+  it('refuses a search budget of more than an hour when the plugin loads, and takes one of an hour', async () => {
+    await expect(setup({ toolFs: { videoCutSearchSeconds: VIDEO_MAX_CUT_SEARCH_SECONDS + 1 } }))
+      .rejects.toThrow('tool-fs: videoCutSearchSeconds must be at most 3600')
+    const { ctx } = await setup({ toolFs: { videoCutSearchSeconds: VIDEO_MAX_CUT_SEARCH_SECONDS } })
+    expect(ctx.tools.get('read_video')).toBeDefined()
   })
 })
 

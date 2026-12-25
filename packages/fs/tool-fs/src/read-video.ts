@@ -89,6 +89,13 @@ export const VIDEO_TIMEOUT_MS = 120_000
  */
 export const VIDEO_DEFAULT_CUT_SEARCH_SECONDS = 300
 
+/**
+ * Most seconds of video a deployment may have a read search for picture changes, stated like the default. The
+ * search has half of the call's time at the most, so a larger budget would only promise a search that cannot
+ * finish: an hour of such video in a minute is already four times as fast as the reference host searched.
+ */
+export const VIDEO_MAX_CUT_SEARCH_SECONDS = 3600
+
 /** Most picture changes one result lists: the strongest ones. */
 export const VIDEO_LISTED_CUTS = 40
 
@@ -143,7 +150,7 @@ export interface ReadVideoOptions {
   canTranscribe: boolean
   /**
    * Seconds of 1280x720 video at 30 frames a second that one read may search for picture changes; a non-negative
-   * integer, and 0 for a deployment that places every frame evenly.
+   * integer of at most {@link VIDEO_MAX_CUT_SEARCH_SECONDS}, and 0 for a deployment that places every frame evenly.
    */
   cutSearchSeconds: number
 }

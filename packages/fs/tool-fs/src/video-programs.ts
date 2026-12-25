@@ -19,6 +19,13 @@ import type { SceneCut } from './video-shots.ts'
 const UNRATED_FRAME_SECONDS = 0.001
 
 /**
+ * The longest a video is taken to run, in seconds: about 115 days. Every instant of a read lies within the length
+ * of its video, so this bounds them all, far below the 1e21 from which a number is written with an exponent. The
+ * digits drawn above a frame and the ones in the list ahead of the frames are then the same text.
+ */
+export const VIDEO_MAX_SECONDS = 10_000_000
+
+/**
  * Side in pixels of the square every picture is scaled to before it is compared with the one before it. A cut shows
  * at any size and in any shape, and a size that does not follow the picture's own keeps a very tall or very wide
  * one from being enlarged: scaled to 160 wide at its own shape, a picture of 8x65500 took 504 MB.
@@ -104,14 +111,16 @@ async function listFrameTimes(job: MediaJob, startSeconds: number, onFrame: (fra
 }
 
 /**
- * How long the video runs, in seconds from the container's start.
+ * How long the video runs, in seconds from the container's start; at most
+ * {@link VIDEO_MAX_SECONDS}. A file that states more than that is taken to
+ * state nothing, and one whose frames run past it is refused.
  * @param job - the programs, guards and refusal wording of this call.
  * @param probe - what the probe established.
- * @returns the stated duration, or the one its frames show when the file states none.
+ * @returns the stated duration, or the one its frames show when the file states none that can be believed.
  */
 export async function videoLength(job: MediaJob, probe: VideoProbe): Promise<number> {
   const stated = statedLength(job, probe)
-  if (stated !== undefined) return stated
+  if (stated !== undefined && stated <= VIDEO_MAX_SECONDS) return stated
   // A file written to a pipe, as a browser's recorder writes it, states no duration: its frames show how far it goes.
   let last = Number.NEGATIVE_INFINITY
   await listFrameTimes(job, probe.startSeconds, (frameSeconds) => {
@@ -119,7 +128,7 @@ export async function videoLength(job: MediaJob, probe: VideoProbe): Promise<num
   })
   // The last frame stays on screen for one frame interval, or for an instant when the file states no rate either.
   const measured = last + (probe.stream.frameRate === undefined ? UNRATED_FRAME_SECONDS : 1 / probe.stream.frameRate)
-  if (!(measured > 0)) throw new Error(`${job.refusal}: its duration could not be determined`)
+  if (!(measured > 0 && measured <= VIDEO_MAX_SECONDS)) throw new Error(`${job.refusal}: its duration could not be determined`)
   return Math.round(measured * 1000) / 1000
 }
 
