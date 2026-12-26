@@ -149,7 +149,7 @@ export function apply(ctx: Context, config: Config): void {
   // read_video needs both a durable home for its frames and a way to run
   // ffmpeg; whether ffmpeg is installed is only known when a call runs it.
   ctx.inject(['attachments', 'subprocess'], (videoCtx) => {
-    applyReadVideoTool(videoCtx, { canTranscribe: speech !== undefined, cutSearchSeconds: resolved.videoCutSearchSeconds })
+    applyReadVideoTool(videoCtx, { ...speech === undefined ? {} : { speech }, cutSearchSeconds: resolved.videoCutSearchSeconds })
   })
   // read_audio returns text, so it needs no attachment store: a way to run ffmpeg and the recognizer, and a
   // deployment that says where the recognizer's models are.

@@ -1,8 +1,9 @@
 /**
- * What the `read_audio` specs share on top of the video kit: a recording the
- * scripted subprocess service plays (its probe, the sound ffmpeg decodes and
- * the transcript), a watch on the scratch files the tool makes, and the helper
- * that calls the tool.
+ * What the specs of the tools that transcribe share on top of the video kit: a
+ * recording the scripted subprocess service plays (its probe, the sound ffmpeg
+ * decodes and the transcript), the same sound under the pictures of a video, a
+ * watch on the scratch files the tools make, and the helper that calls
+ * `read_audio`.
  */
 
 import { existsSync } from 'node:fs'
@@ -12,7 +13,7 @@ import { afterEach, beforeEach, expect, vi } from 'vitest'
 import type { Context } from '@neo/cordis'
 import type { SubprocessSpawnSpec } from '@neo/subprocess'
 import { SpeechScratch } from '../src/audio-scratch.ts'
-import { agentOn, call, programOf, workDir } from './read-video-kit.ts'
+import { agentOn, call, defaultRun, programOf, workDir } from './read-video-kit.ts'
 import type { ScriptedRun } from './read-video-kit.ts'
 
 /** Where the models are: a whole path on every platform, which `/models` alone is not on Windows. */
@@ -117,6 +118,62 @@ export function recording(
     const scripted = script[programName(spec)]
     if (scripted === undefined) return healthy(spec)
     return typeof scripted === 'function' ? scripted(spec) : scripted
+  }
+}
+
+/** What a healthy ffprobe prints for the one-minute clip of the video kit with a stereo sound track under its pictures. */
+export const FILM_PROBE = JSON.stringify({
+  programs: [],
+  streams: [
+    { codec_name: 'h264', codec_type: 'video', width: 640, height: 360, avg_frame_rate: '25/1', duration: '60.000000' },
+    { codec_name: 'aac', codec_type: 'audio', sample_rate: '48000', channels: 2, duration: '60.000000' },
+  ],
+  format: { start_time: '0.000000', duration: '60.000000' },
+})
+
+/** True when the spec is the ffprobe run that asks what sound a file holds. */
+export function isSoundProbe(spec: SubprocessSpawnSpec): boolean {
+  return programName(spec) === 'ffprobe' && spec.argv.some(arg => arg.includes('sample_rate'))
+}
+
+/** True when the spec is the ffmpeg run that decodes a stretch of sound. */
+export function isExtraction(spec: SubprocessSpawnSpec): boolean {
+  return programName(spec) === 'ffmpeg' && spec.argv.includes('s16le')
+}
+
+/** The programs that deal with the sound of a file, by the name a script gives each. */
+type SoundProgram = 'soundProbe' | 'extraction' | 'recognizer'
+
+/** Which of the programs that deal with sound a spec runs; undefined for one that deals with pictures. */
+export function soundProgram(spec: SubprocessSpawnSpec): SoundProgram | undefined {
+  if (programName(spec) === 'recognizer') return 'recognizer'
+  if (isExtraction(spec)) return 'extraction'
+  return isSoundProbe(spec) ? 'soundProbe' : undefined
+}
+
+/**
+ * A handler for a video with sound: both probes describe the one-minute clip
+ * with a sound track, its sound is decoded and transcribed as a healthy
+ * recording's is, and its pictures go as `pictures` plays them, except for the
+ * programs scripted otherwise.
+ * @param script - the run of each program that deals with sound and departs from the healthy one.
+ * @param pictures - what the programs that deal with pictures do; a healthy clip unless told otherwise.
+ * @param soundSeconds - how long the sound track runs.
+ */
+export function film(
+  script: Partial<Record<SoundProgram, Scripted>> = {},
+  pictures: (spec: SubprocessSpawnSpec) => ScriptedRun = defaultRun,
+  soundSeconds = 60,
+): (spec: SubprocessSpawnSpec) => ScriptedRun {
+  const healthy = recording({}, soundSeconds)
+  return (spec) => {
+    const program = soundProgram(spec)
+    // The probe of the pictures finds the sound track as well.
+    const isProbe = programName(spec) === 'ffprobe' && spec.argv.includes('json')
+    if (program === undefined) return isProbe ? { stdout: [FILM_PROBE] } : pictures(spec)
+    const scripted = script[program]
+    if (scripted !== undefined) return typeof scripted === 'function' ? scripted(spec) : scripted
+    return program === 'soundProbe' ? { stdout: [FILM_PROBE] } : healthy(spec)
   }
 }
 

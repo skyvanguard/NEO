@@ -27,9 +27,7 @@ import {
   audioProbe, HEARD, programName, programsRun, readAudio, RECOGNIZER, RECOGNIZER_ARGS, recording, recordingFile, scratchCount, SEGMENTS,
   sound, SOUND_BYTES_PER_SECOND, SPEECH, TRANSCRIPT_LINES, useScratchWatch,
 } from './read-audio-kit.ts'
-import {
-  agentOn, call, clip, CONFINED, defaultRun, FakeSubprocess, PROBE_JSON, readVideo, setup, testToolSignal, text, useVideoWorkspace, workDir,
-} from './read-video-kit.ts'
+import { agentOn, call, CONFINED, FakeSubprocess, setup, testToolSignal, text, useVideoWorkspace, workDir } from './read-video-kit.ts'
 import type { FakeRuntime } from './read-video-kit.ts'
 
 useVideoWorkspace()
@@ -570,22 +568,5 @@ describe('registration surface', () => {
     const hourly = await listening({ speechMaxSeconds: AUDIO_MAX_SECONDS })
     expect(hourly.ctx.tools.get('read_audio')?.timeoutMs).toBe(1_800_000)
     expect(hourly.ctx.tools.get('read_audio')?.description).toContain('One call covers up to 3600 seconds from start')
-  })
-
-  it('has read_video point at read_audio for the sound, only where read_audio exists', async () => {
-    await clip()
-    const withSound = JSON.parse(PROBE_JSON) as { streams: object[] }
-    const probe = JSON.stringify({ ...withSound, streams: [...withSound.streams, { codec_type: 'audio', codec_name: 'aac' }] })
-    const video = (spec: Parameters<typeof defaultRun>[0]) => (spec.argv.includes('json') ? { stdout: [probe] } : defaultRun(spec))
-
-    const configured = await setup({ toolFs: SPEECH })
-    configured.subprocess.handler = video
-    expect(configured.ctx.tools.get('read_video')?.description).toContain('Audio is not included; read_audio transcribes it. Start with')
-    expect(text(await readVideo(configured.ctx, { file_path: 'clip.mp4', frames: 1 }))).toContain(', 60 s, with an audio track (not included; read_audio transcribes it)\n')
-
-    const unconfigured = await setup()
-    unconfigured.subprocess.handler = video
-    expect(unconfigured.ctx.tools.get('read_video')?.description).toContain('Audio is not included. Start with')
-    expect(text(await readVideo(unconfigured.ctx, { file_path: 'clip.mp4', frames: 1 }))).toContain(', 60 s, with an audio track (not included)\n')
   })
 })
