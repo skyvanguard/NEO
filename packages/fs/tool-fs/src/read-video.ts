@@ -41,7 +41,7 @@ import { resolveRegularReadTarget } from './read-target.ts'
 import { formatSeconds, frameTimes } from './video-frames.ts'
 import type { FrameSample, FrameSpan, ReadCaution, VideoFacts } from './video-frames.ts'
 import { CUT_MIN_GAP_SECONDS, cutSearchLimit, shotTimes, strongestCuts } from './video-shots.ts'
-import { openMediaJob, takeMediaTurn } from './media-programs.ts'
+import { openMediaJob, takeMediaTurn, withDeadline } from './media-programs.ts'
 import type { MediaJob } from './media-programs.ts'
 import { findCuts, grabFrame, probeVideo, sampleFrames, videoLength } from './video-programs.ts'
 import type { FrameSize } from './video-programs.ts'
@@ -85,8 +85,9 @@ const VIDEO_MAX_WIDTH = 1920
 export const VIDEO_MAX_PIXELS = 4096 * 2304
 
 /**
- * Cooperative tool-call budget (ms) of the frames: a probe, one pass over the frame timestamps, the search for
- * picture changes, and one short decode per frame.
+ * Time (ms) a call has for its frames: a probe, one pass over the frame timestamps, the search for picture changes,
+ * and one short decode per frame. It is the tool's cooperative budget where the deployment does not transcribe, and
+ * where it does, the part of that budget the tool holds its frames to by itself.
  */
 export const VIDEO_TIMEOUT_MS = 120_000
 
@@ -378,15 +379,16 @@ interface FramePlacement extends Omit<VideoFindings, 'caution'> {
   instants: number[]
 }
 
-/** What bounds the search for picture changes of one call. */
-interface CutSearchBounds {
-  /** The deployment's budget, in seconds of 1280x720 video at 30 frames a second; 0 turns the search off. */
+/** What bounds the frames of one call, and its search for picture changes. */
+interface FrameBounds {
+  /** The deployment's budget for the search, in seconds of 1280x720 video at 30 frames a second; 0 turns the search off. */
   budgetSeconds: number
   /**
    * When the call runs out of the time it has for its frames ({@link VIDEO_TIMEOUT_MS} from the start of `execute`),
-   * on the clock of `performance.now()`. `@neo/tool-call-timeout-policy` ends a call at the end of the time the
-   * tool declares, which is this instant where the deployment does not transcribe and later where it does; the
-   * search is measured against this instant either way, and whether or not the composition mounts that policy.
+   * on the clock of `performance.now()`. The tool ends its frames by this instant itself, the wait for its turn
+   * included: `@neo/tool-call-timeout-policy` ends a call at the end of the time the tool declares, which is later
+   * where the deployment transcribes, and a composition may not mount that policy at all. The search for picture
+   * changes is measured against the same instant.
    */
   deadlineAt: number
 }
@@ -405,11 +407,11 @@ interface CutSearchBounds {
  * @param video - the probed facts; the size and the rate of the picture set how long a range is searched.
  * @param request - the validated arguments.
  * @param end - where the range ends, in seconds.
- * @param bounds - the deployment's search budget, and when the call runs out of time.
+ * @param bounds - the deployment's search budget, and when the call runs out of time for its frames.
  * @returns the instants, with the changes found or the limit that kept the range from being searched.
  */
 async function placeFrames(
-  job: MediaJob, video: VideoFacts, request: VideoRequest, end: number, bounds: CutSearchBounds,
+  job: MediaJob, video: VideoFacts, request: VideoRequest, end: number, bounds: FrameBounds,
 ): Promise<FramePlacement> {
   const { start, frames } = request
   const even = frameTimes(start, end, frames)
@@ -446,7 +448,7 @@ function rangeEnd(request: VideoRequest, video: VideoFacts): number {
  * @returns the facts, the stored frames and what else the read found out.
  */
 async function readFrames(
-  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: CutSearchBounds,
+  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: FrameBounds,
 ): Promise<Omit<VideoReadValue, 'path'>> {
   const probe = await probeVideo(job)
   const video: VideoFacts = { durationSeconds: await videoLength(job, probe), ...probe.stream }
@@ -462,6 +464,31 @@ async function readFrames(
     throw new Error(`${job.refusal}: no frame could be decoded between ${formatSeconds(request.start)} and ${formatSeconds(end)}`)
   }
   return { video, frames, ...caution === undefined ? {} : { caution }, ...placed }
+}
+
+/**
+ * Wait for the turn of this read among all media work of the process and get
+ * its frames, within the time a call has for them. When that runs out, the
+ * wait is given up or the program that is running stopped, and the call ends
+ * as a call that timed out does. A program that never ends therefore holds
+ * the turn for no longer than that, however much time the tool declares for
+ * the sound that follows.
+ * @param job - the programs, guards and refusal wording of this call.
+ * @param request - the validated arguments.
+ * @param attachments - where the frames are stored, and the limits they must fit.
+ * @param bounds - when the time of the frames runs out, and what bounds the search for picture changes.
+ * @returns the facts, the stored frames and what else the read found out.
+ */
+async function readFramesInTime(
+  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: FrameBounds,
+): Promise<Omit<VideoReadValue, 'path'>> {
+  const timed = withDeadline(job, bounds.deadlineAt)
+  try {
+    // One read at a time in the whole process, whoever asked: what a decoder takes is up to the file.
+    return await takeMediaTurn('video', timed.job.exec.signal, () => readFrames(timed.job, request, attachments, bounds))
+  } finally {
+    timed.release()
+  }
 }
 
 /**
@@ -574,8 +601,8 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
     // Not declared concurrency-safe: sibling calls would only wait for each other inside `takeMediaTurn`.
     async execute(args: VideoArgs, exec) {
       const startedAt = performance.now()
-      // The search for picture changes is measured against the time of the frames, whatever the sound adds to the call.
-      const bounds: CutSearchBounds = { budgetSeconds: cutSearchSeconds, deadlineAt: startedAt + VIDEO_TIMEOUT_MS }
+      // The frames, and the search for picture changes among them, have the time of the frames, whatever the sound adds to the call.
+      const bounds: FrameBounds = { budgetSeconds: cutSearchSeconds, deadlineAt: startedAt + VIDEO_TIMEOUT_MS }
       // Every gate runs before any filesystem or process I/O.
       const attachments = ctx.get('attachments')
       if (attachments === undefined) {
@@ -596,9 +623,9 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
         displayPath: target.displayPath,
         maxPixels: Math.min(maxImagePixels, VIDEO_MAX_PIXELS),
       })
-      // One read at a time in the whole process, whoever asked: what a decoder takes is up to the file.
-      const read = await takeMediaTurn('video', exec.signal, () => readFrames(job, request, attachments, bounds))
-      // The frames are stored by now: what the sound comes to adds to the read, or leaves it as it is.
+      const read = await readFramesInTime(job, request, attachments, bounds)
+      // The frames are stored by now: what the sound comes to adds to the read, or leaves it as it is. The rest of the
+      // tool's time is the sound's alone.
       const said = speech === undefined || !request.transcript
         ? {}
         : await transcribeRange(

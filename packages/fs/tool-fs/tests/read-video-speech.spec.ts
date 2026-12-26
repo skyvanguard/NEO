@@ -8,7 +8,7 @@
  * `audio-programs.spec.ts` cover the transcription itself.
  */
 
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@neo/cordis'
 import { RUN_CODE_NAME } from '@neo/tools'
 import { SPEECH_MIN_TIMEOUT_MS } from '../src/audio-speech.ts'
@@ -19,8 +19,8 @@ import {
   soundProgram, SPEECH, TRANSCRIPT_LINES, useScratchWatch,
 } from './read-audio-kit.ts'
 import {
-  ABORTED, agentOn, call, clip, CONFINED, cutsAt, FakeRuntime, FakeSubprocess, framesFollow, isGrab, NO_CHANGE, ONE_FRAME, PER_SHOT, PROBED,
-  readVideo, setup, text, useVideoWorkspace,
+  ABORTED, agentOn, call, clip, CONFINED, cutsAt, FakeRuntime, FakeSubprocess, framesFollow, grabs, isGrab, NO_CHANGE, ONE_FRAME, PER_SHOT,
+  PROBED, readVideo, setup, text, useVideoWorkspace,
 } from './read-video-kit.ts'
 import type { ScriptedRun } from './read-video-kit.ts'
 
@@ -45,6 +45,9 @@ const WAYS_OUT = 'Narrow the range, or call read_audio for the sound alone.'
 
 /** How a transcription that failed is logged: the file, the reason and the words for it, and then the error itself. */
 const GAP_LOG = 'read_video: what is said in "%s" was not transcribed (%s): %s: %o'
+
+/** The whole time a call has in a deployment that transcribes up to the default bound. */
+const TOOL_TIMEOUT_MS = VIDEO_TIMEOUT_MS + SPEECH_MIN_TIMEOUT_MS
 
 /**
  * The one warning a read logged.
@@ -83,6 +86,21 @@ async function valueOf(args: object, handler: FakeSubprocess['handler'] = film()
 }
 
 /**
+ * Put the timers of every test of a block in the hands of the test. They still run with the clock, so the scripted
+ * programs end as they always do, and a time that is minutes away runs out when the script of the test says so
+ * and never by itself: what a test finds does not depend on how loaded the machine it runs on is.
+ */
+function useHeldTimers(): void {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true }) })
+  afterEach(() => { vi.useRealTimers() })
+}
+
+/** Have the time of the frames of every call under way run out. */
+function frameTimeUp(): void {
+  vi.advanceTimersByTime(VIDEO_TIMEOUT_MS)
+}
+
+/**
  * Run `read` in a call whose transcription has `leftMs` left of the call's time when it starts: the clock jumps
  * there as the one frame of the read is decoded.
  */
@@ -101,8 +119,21 @@ async function withTimeLeft<T>(subprocess: FakeSubprocess, leftMs: number, read:
   }
 }
 
-/** A recognizer that never ends by itself. */
+/** A program that never ends by itself. */
 const endless = (): ScriptedRun => ({ holds: new Promise(() => undefined), exitCode: null })
+
+/**
+ * A program that never ends by itself, and something that happens once it is running.
+ * @param then - what happens: the time running out, or the call being cancelled.
+ * @returns the script of the program.
+ */
+function endlessUntil(then: () => void): () => ScriptedRun {
+  return () => {
+    // Once the program is running: the service has spawned it and is waiting for it by then.
+    queueMicrotask(then)
+    return endless()
+  }
+}
 
 describe('formatVideoReadOutput with what is said', () => {
   const frames = [{ atSeconds: 5 }, { atSeconds: 20, untilSeconds: 35 }, { atSeconds: 50 }]
@@ -503,6 +534,62 @@ describe('a transcription that comes to nothing', () => {
     expect(text(result)).toContain(ABORTED)
     expect(soundPrograms(subprocess)).toEqual([])
     expect(warn).not.toHaveBeenCalled()
+  })
+})
+
+describe('the time of the frames where the deployment transcribes', () => {
+  useHeldTimers()
+
+  it.each([
+    ['a read that goes on to the sound', { frames: 2 }],
+    ['a read told to leave the sound alone', { frames: 2, transcript: false }],
+    ['a read of a single instant', { start: 5, end: 5 }],
+  ])('stops a frame that never ends when that time is up, however much longer the tool has: %s', async (_read, args) => {
+    await clip()
+    let grabbed = 0
+    const hung = grabs(() => {
+      grabbed += 1
+      return endlessUntil(frameTimeUp)()
+    })
+    const { ctx, subprocess, warn } = await filming(film({}, hung))
+    // The tool has seven minutes in this deployment, five of them for the sound.
+    expect(ctx.tools.get('read_video')?.timeoutMs).toBe(TOOL_TIMEOUT_MS)
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', ...args })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(ABORTED)
+    expect(result.content.every(block => block.type === 'text')).toBe(true)
+    // The first frame was the last program of the call.
+    expect(grabbed).toBe(1)
+    expect(soundPrograms(subprocess)).toEqual([])
+    expect(warn).not.toHaveBeenCalled()
+    // And the turn is free: the next read gets its frames.
+    subprocess.handler = film()
+    expect((await readVideo(ctx, { file_path: 'clip.mp4', frames: 1, transcript: false })).isError).toBe(false)
+  })
+
+  it('counts the wait for its turn in that time', async () => {
+    await clip()
+    await recordingFile()
+    let release = (): void => undefined
+    const held = new Promise<void>((resolve) => { release = resolve })
+    // The sound of a recording is being got out of its file, which holds the turn of ffprobe and ffmpeg.
+    const { ctx, subprocess } = await filming(film({ extraction: { holds: held, stdout: [] } }))
+    const recorded = readAudio(ctx, { file_path: 'talk.flac', end: 10 })
+    await vi.waitFor(() => { expect(subprocess.spawns.filter(isExtraction)).toHaveLength(1) })
+    const looked = subprocess.lookups
+    const watched = readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
+    // Once its programs are found the read asks for its turn, with nothing else to wait for in between.
+    await vi.waitFor(() => { expect(subprocess.lookups).toBe(looked + 3) })
+    await new Promise((resolve) => { setImmediate(resolve) })
+    const started = subprocess.spawns.length
+    frameTimeUp()
+    const result = await watched
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(ABORTED)
+    // It never ran a program of its own, and the recording goes on as if it had never asked.
+    expect(subprocess.spawns).toHaveLength(started)
+    release()
+    expect((await recorded).isError).toBe(false)
   })
 })
 

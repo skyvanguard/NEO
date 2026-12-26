@@ -180,7 +180,10 @@ describe('read_video happy path', () => {
     for (const spec of subprocess.spawns) {
       expect(spec.cwd).toBe(workDir())
       expect(spec.stdio.stdin).toBe('ignore')
-      expect(spec.signal).toBe(testToolSignal)
+      // Not the signal of the call itself: one that ends with it, and when the time of the frames runs out.
+      expect(spec.signal).toBeInstanceOf(AbortSignal)
+      expect(spec.signal).not.toBe(testToolSignal)
+      expect(spec.signal?.aborted).toBe(false)
       expect(spec.env).toBeUndefined()
     }
     expect(subprocess.spawns.map(spec => spec.stdio.stdout)).toEqual([{ maxBytes: 64 * 1024 }, 'pipe', 'pipe'])
