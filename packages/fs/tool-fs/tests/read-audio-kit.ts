@@ -256,6 +256,20 @@ export function refuseNextScratch(error: Error): void {
   }
 }
 
+/**
+ * Have something happen while the next scratch file is being removed, ahead of the removal itself.
+ * @param then - what happens: the time of the call running out.
+ */
+export function duringNextRemoval(then: () => void): void {
+  const removals = vi.spyOn(SpeechScratch.prototype, 'remove')
+  removals.mockImplementation(async function (this: SpeechScratch) {
+    // Back to the removal there is, which this one then goes on with.
+    removals.mockRestore()
+    then()
+    await this.remove()
+  })
+}
+
 /** Call `read_audio`; the calling agent is on a model that takes text only, which is all the tool needs. */
 export function readAudio(ctx: Context, args: unknown, signal?: AbortSignal) {
   return call(ctx, 'read_audio', args, agentOn('text-model'), signal)

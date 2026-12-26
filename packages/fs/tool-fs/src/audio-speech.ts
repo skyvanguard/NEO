@@ -278,17 +278,23 @@ export async function attemptSpeech(
   job: MediaJob, recognizer: Recognizer, request: SpeechRequest, maxSeconds: number, timed?: TimedJob,
 ): Promise<SpeechAttempt> {
   let step: SpeechStop = 'sound'
+  const whatStopped = (): SpeechStop => (timed?.isOver() === true ? 'time' : step)
+  let stoppedBy: SpeechStop | undefined
   try {
     const scratch = await openSpeechScratch(job, Math.min(askedSeconds(request), maxSeconds))
     try {
       return { read: await transcribeStretch(timed?.job ?? job, recognizer, request, maxSeconds, scratch, (stop) => { step = stop }) }
+    } catch (error: unknown) {
+      // Asked as the transcription stops: time that runs out while the scratch file is removed stopped nothing.
+      stoppedBy = whatStopped()
+      throw error
     } finally {
       await scratch.remove()
     }
   } catch (error: unknown) {
     // The call's own signal: the one of a timed job also aborts when its time runs out.
     if (job.exec.signal.aborted) throw error
-    return { stoppedBy: timed?.isOver() === true ? 'time' : step, error }
+    return { stoppedBy: stoppedBy ?? whatStopped(), error }
   }
 }
 

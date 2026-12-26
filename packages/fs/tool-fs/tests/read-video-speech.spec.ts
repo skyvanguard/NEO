@@ -15,8 +15,8 @@ import { SPEECH_MIN_TIMEOUT_MS } from '../src/audio-speech.ts'
 import { formatVideoReadOutput, TRANSCRIPT_RETURN_MARGIN_MS, VIDEO_MAX_PIXELS, VIDEO_TIMEOUT_MS } from '../src/read-video.ts'
 import type { VideoReadValue } from '../src/read-video.ts'
 import {
-  breakNextScratch, film, isExtraction, readAudio, RECOGNIZER, RECOGNIZER_ARGS, recordingFile, refuseNextScratch, scratchCount, SEGMENTS,
-  soundKept, soundProgram, SPEECH, TRANSCRIPT_LINES, useScratchWatch,
+  breakNextScratch, duringNextRemoval, film, isExtraction, readAudio, RECOGNIZER, RECOGNIZER_ARGS, recordingFile, refuseNextScratch,
+  scratchCount, SEGMENTS, soundKept, soundProgram, SPEECH, TRANSCRIPT_LINES, useScratchWatch,
 } from './read-audio-kit.ts'
 import {
   ABORTED, agentOn, call, clip, CONFINED, cutsAt, FakeRuntime, FakeSubprocess, framesFollow, grabs, isGrab, NO_CHANGE, ONE_FRAME, PER_SHOT,
@@ -525,6 +525,16 @@ describe('a transcription that comes to nothing', () => {
       expect(subprocess.lookups).toBe(3)
     })
 
+    it('gives the reason a transcription stopped for, though the time runs out while its scratch file is removed', async () => {
+      const path = await clip()
+      const complaint = 'Error while decoding stream #0:1: Invalid data found when processing input'
+      const { ctx, warn } = await filming(film({ extraction: { exitCode: 183, stderr: `${complaint}\n` } }))
+      duringNextRemoval(timeUp)
+      const told = `its sound could not be decoded (${complaint})`
+      expect(await oneFrame(ctx)).toContain(`with an audio track\n${untold(`${told}.`)}\n${ONE_FRAME}\n1. 30 s\n</content>`)
+      expect(logged(warn).said).toEqual([GAP_LOG, path, 'sound-unreadable', told])
+    })
+
     it('names the reason in the value', async () => {
       await clip()
       const { ctx, subprocess } = await setup({ toolMode: 'code', toolFs: SPEECH })
@@ -571,6 +581,26 @@ describe('a transcription that comes to nothing', () => {
       const value = await valueOf({ file_path: 'clip.mp4', start: 45, frames: 2 }, film(script, undefined, 40))
       expect(value.transcript).toEqual(none)
       expect(value).not.toHaveProperty('untranscribed')
+    })
+
+    describe('as the time of the call runs out', () => {
+      useHeldTimers()
+
+      it('still says so, when the time runs out while the scratch file of the sound is removed', async () => {
+        await clip()
+        // A file that states no length gives no sound by ending the extraction with nothing, which stops the read.
+        const { ctx, warn } = await filming(film({ soundProbe: { stdout: [unstated] } }, undefined, 40))
+        duringNextRemoval(timeUp)
+        const result = await readVideo(ctx, { file_path: 'clip.mp4', start: 45, frames: 2 })
+        expect(result.isError).toBe(false)
+        expect(text(result)).toContain([
+          'No speech was found from 45 s to 60 s.',
+          'The file gave no sound from 45 s to 60 s: its sound track has none there, or the file is cut short.',
+          framesFollow(2),
+        ].join('\n'))
+        expect(text(result)).not.toContain('not transcribed')
+        expect(warn).not.toHaveBeenCalled()
+      })
     })
   })
 
