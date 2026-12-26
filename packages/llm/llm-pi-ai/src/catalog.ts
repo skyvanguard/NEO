@@ -276,8 +276,8 @@ export interface PiAiModelProfile {
    * of it: nothing interrogates a gateway for what it accepts, so a model
    * claiming images its endpoint refuses is refused by the provider instead,
    * mid-turn. Declaring `video` requires the model to speak
-   * `openai-completions` and its route to set `videoInputMaxBytes`; either one
-   * missing fails resolution.
+   * `openai-completions`, to declare `text` beside it, and its route to set
+   * `videoInputMaxBytes`; any one missing fails resolution.
    */
   input?: PiAiModality[]
   /**
@@ -610,11 +610,15 @@ export function resolveRouteModels(request: RouteCatalogRequest): RouteCatalog {
     if (entry.maxTokens !== undefined) configuredMaxTokens.set(entry.id, entry.maxTokens)
     const { input, video } = splitInput(declaredInput(entry.input) ?? base?.input ?? request.defaultInput)
     if (video) {
-      // Both are refused here, never skipped: a declared video the adapter
+      // Each is refused here, never skipped: a declared video the adapter
       // could not send would report a capability every request then refuses.
       if (api !== VIDEO_API) {
         invalid(provider, `model "${entry.id}" declares video input, but its api is "${api}"; this adapter sends`
           + ` video on ${VIDEO_API} only`)
+      }
+      if (!input.includes('text')) {
+        invalid(provider, `model "${entry.id}" declares video input without text; a video is always sent beside the`
+          + ' text that asks about it, so the model must declare text too')
       }
       if (videoInputMaxBytes === undefined) {
         invalid(provider, `model "${entry.id}" declares video input, so the route must set videoInputMaxBytes, the`

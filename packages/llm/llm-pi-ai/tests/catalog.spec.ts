@@ -384,6 +384,17 @@ describe('hand-declared providers', () => {
       models: [{ id: 'bare' }],
     })).toThrow(/provider "acme-gateway" model "bare" declares video input, but its api is "openai-responses"/)
 
+    // A video is always sent beside text, so a model that takes video and no text could be sent none.
+    const needsText = 'llm-pi-ai: provider "acme-gateway" model "watching" declares video input without text; a video'
+      + ' is always sent beside the text that asks about it, so the model must declare text too'
+    expect(route({ videoInputMaxBytes: 4096, models: [{ id: 'watching', input: ['video'] }] })).toThrow(needsText)
+    expect(route({ videoInputMaxBytes: 4096, models: [{ id: 'watching', input: ['image', 'video'] }] }))
+      .toThrow(needsText)
+    expect(route({ videoInputMaxBytes: 4096, defaultInput: ['video'], models: [{ id: 'watching' }] }))
+      .toThrow(needsText)
+    // The rule is about video alone: a model that declares only images resolves as it did.
+    expect(route({ models: [{ id: 'seeing', input: ['image'] }] })).not.toThrow()
+
     // A catalog model keeps its own protocol, so an override that adds video to it is refused too.
     const [catalogModel] = getBuiltinModels('anthropic')
     if (catalogModel === undefined) throw new Error('the installed catalog ships no anthropic model')
