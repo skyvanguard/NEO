@@ -171,7 +171,7 @@ describe('read_video happy path', () => {
       [...CONFINED, '/usr/bin/ffprobe', ...guards, '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,dts_time', '-of', 'csv=p=0', `file:${path}`],
       [
         ...CONFINED, '/usr/bin/ffmpeg', '-nostdin', '-filter_threads', '1', ...guards, '-ss', '30.000000', '-i', `file:${path}`,
-        '-map', '0:v:0', '-an', '-sn', '-dn', '-frames:v', '1', '-vf', `scale=w='min(448,iw)':h=-2,${timeLabel('30', 448).filters}`,
+        '-map', '0:v:0', '-an', '-sn', '-dn', '-frames:v', '1', '-vf', `scale=w='min(448,iw)':h=-2,format=yuvj420p|yuvj422p|yuvj444p,${timeLabel('30', 448).filters}`,
         '-threads', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1',
       ],
     ])
@@ -218,10 +218,10 @@ describe('read_video happy path', () => {
     expect(grab[grab.indexOf('-max_pixels') + 1]).toBe(String(VIDEO_MAX_PIXELS))
     // The video is narrower than the default width, so it is not enlarged and the digits are sized for the video.
     expect(VIDEO_DEFAULT_WIDTH).toBeGreaterThan(640)
-    expect(grab[grab.indexOf('-vf') + 1]).toBe(`scale=w='min(640,iw)':h=-2,${timeLabel('3.75', 640).filters}`)
+    expect(grab[grab.indexOf('-vf') + 1]).toBe(`scale=w='min(640,iw)':h=-2,format=yuvj420p|yuvj422p|yuvj444p,${timeLabel('3.75', 640).filters}`)
     // Every frame carries its own instant.
     const last = subprocess.spawns.findLast(isGrab)!.argv
-    expect(last[last.indexOf('-vf') + 1]).toBe(`scale=w='min(640,iw)':h=-2,${timeLabel('56.25', 640).filters}`)
+    expect(last[last.indexOf('-vf') + 1]).toBe(`scale=w='min(640,iw)':h=-2,format=yuvj420p|yuvj422p|yuvj444p,${timeLabel('56.25', 640).filters}`)
   })
 
   it('narrows a frame by the least it takes for the picture and its band to fit a JPEG and the deployment', async () => {
@@ -238,17 +238,17 @@ describe('read_video happy path', () => {
     const strict = await setup({ storeConfig: { maxImagePixels: 1920 * 1080 } })
     strict.subprocess.handler = clipWith(STEADY, 0, probeOf(1920, 1080))
     expect((await readVideo(strict.ctx, { file_path: 'clip.mp4', frames: 1, width: 1920 })).isError).toBe(false)
-    expect(filtersOf(strict.subprocess)).toBe(`scale=w='min(1868,iw)':h=-2,${timeLabel('30', 1868).filters}`)
+    expect(filtersOf(strict.subprocess)).toBe(`scale=w='min(1868,iw)':h=-2,format=yuvj420p|yuvj422p|yuvj444p,${timeLabel('30', 1868).filters}`)
     // The same picture where it has room is not narrowed.
     const roomy = await setup()
     roomy.subprocess.handler = clipWith(STEADY, 0, probeOf(1920, 1080))
     await readVideo(roomy.ctx, { file_path: 'clip.mp4', frames: 1, width: 1920 })
-    expect(filtersOf(roomy.subprocess)).toBe(`scale=w='min(1920,iw)':h=-2,${timeLabel('30', 1920).filters}`)
+    expect(filtersOf(roomy.subprocess)).toBe(`scale=w='min(1920,iw)':h=-2,format=yuvj420p|yuvj422p|yuvj444p,${timeLabel('30', 1920).filters}`)
     // A picture as tall as a JPEG can be: the band has no row left above it.
     roomy.subprocess.spawns = []
     roomy.subprocess.handler = clipWith(STEADY, 0, probeOf(16, 65500))
     expect((await readVideo(roomy.ctx, { file_path: 'clip.mp4', frames: 1 })).isError).toBe(false)
-    expect(filtersOf(roomy.subprocess)).toBe(`scale=w='min(15,iw)':h=-2,${timeLabel('30', 15).filters}`)
+    expect(filtersOf(roomy.subprocess)).toBe(`scale=w='min(15,iw)':h=-2,format=yuvj420p|yuvj422p|yuvj444p,${timeLabel('30', 15).filters}`)
   })
 
   it('samples a time range, clamps its end to the video and takes one frame at an instant', async () => {
@@ -393,7 +393,7 @@ describe('read_video happy path', () => {
     expect(text(measured)).toContain('25 fps, 3.04 s, no audio track')
     expect(text(measured)).toContain(`${framesFollow(2)}\n1. 0.76 s\n2. 2.28 s\n</content>`)
     const drawn = subprocess.spawns.filter(isGrab).map(spec => spec.argv[spec.argv.indexOf('-vf') + 1])
-    expect(drawn).toEqual(['0.76', '2.28'].map(at => `scale=w='min(640,iw)':h=-2,${timeLabel(at, 640).filters}`))
+    expect(drawn).toEqual(['0.76', '2.28'].map(at => `scale=w='min(640,iw)':h=-2,format=yuvj420p|yuvj422p|yuvj444p,${timeLabel(at, 640).filters}`))
     // A start past any video is past the end of this one.
     const late = await readVideo(ctx, { file_path: 'clip.mp4', start: 1e300 })
     expect(text(late)).toContain(`cannot read "${path}" as a video: start (1e+300 s) is at or past its end (3.04 s)`)

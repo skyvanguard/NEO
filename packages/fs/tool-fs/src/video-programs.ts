@@ -207,6 +207,16 @@ export async function findCuts(job: MediaJob, start: number, end: number, maxMs:
 }
 
 /**
+ * The pixel formats a frame is handed to the JPEG encoder in: full range, at the chroma of its picture. Named
+ * outright, they tell ffmpeg what the encoder takes before any frame is decoded. Left to itself, ffmpeg 8 and 9 open
+ * the encoder on a guess when a seek gives no frame, the encoder refuses the guess, and a read that goes on without
+ * that frame fails instead. The frames that do come out are what they were: 4:2:0 stays 4:2:0, 4:2:2 stays 4:2:2 and
+ * everything else, RGB and grey included, is 4:4:4. These `yuvj` names are the ones ffmpeg 6.1 to 9.1 all take; in
+ * 6.1 the `mjpeg` encoder takes no others without `-strict unofficial`.
+ */
+const FRAME_PIXEL_FORMATS = 'yuvj420p|yuvj422p|yuvj444p'
+
+/**
  * The filters that scale a frame and write its time above it.
  * @param text - the time, as the list ahead of the images writes it.
  * @param size - what bounds the image, or the one size the frame is cut to with others.
@@ -219,7 +229,7 @@ function frameFilters(text: string, size: FrameSize | UniformCut): string {
   }
   const bounds = { maxPixels: size.maxPixels, maxSide: JPEG_MAX_SIDE }
   const width = fitLabelledWidth(text, size.video, Math.min(size.width, size.video.width), bounds)
-  return `scale=w='min(${width},iw)':h=-2,${timeLabel(text, width).filters}`
+  return `scale=w='min(${width},iw)':h=-2,format=${FRAME_PIXEL_FORMATS},${timeLabel(text, width).filters}`
 }
 
 /**

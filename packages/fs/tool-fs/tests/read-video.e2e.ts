@@ -66,6 +66,8 @@ let home: string
 let hasTurnedClip = false
 /** True when this ffmpeg could write the clip that stores a frame only when the picture changes. */
 let hasHeldClip = false
+/** True when the last frame of the pattern clip was found where ffprobe says it is, and wiped. */
+let hasWipedClip = false
 
 function ffmpeg(...args: string[]): void {
   execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-y', ...args], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] })
@@ -75,6 +77,28 @@ function ffmpeg(...args: string[]): void {
 function ffmpegPiped(...args: string[]): Buffer {
   const options: ExecFileSyncOptions = { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 }
   return execFileSync('ffmpeg', ['-nostdin', '-v', 'error', ...args, 'pipe:1'], options) as Buffer
+}
+
+/**
+ * Copy a clip of MPEG-4 video with the data of its last frame wiped. The container still lists the frame, so a read
+ * can land on it, and the decoder makes no picture of what is there.
+ * @param source - the clip, in the directory of the suite.
+ * @param target - the name of the copy.
+ * @returns false when the frame does not start where ffprobe says its packet is, and nothing was written.
+ */
+async function wipeLastFrame(source: string, target: string): Promise<boolean> {
+  const options: ExecFileSyncOptions = { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+  const listed = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pos,size', '-of', 'csv=p=0:nk=0', source], options) as string
+  const last = listed.trim().split('\n').at(-1) ?? ''
+  const position = Number(/pos=(\d+)/.exec(last)?.[1])
+  const size = Number(/size=(\d+)/.exec(last)?.[1])
+  const data = await readFile(join(dir, source))
+  // A frame of MPEG-4 video opens with this code, a few bytes into its block.
+  const start = data.indexOf(Buffer.from([0, 0, 1, 0xB6]), position)
+  if (!(start >= position && start < position + 16 && size > 0)) return false
+  data.fill(0, start, Math.min(data.length, start + size))
+  await writeFile(join(dir, target), data)
+  return true
 }
 
 /** A solid colour for two seconds, or for `seconds`, as one lavfi input. */
@@ -153,6 +177,8 @@ beforeAll(async () => {
   // And as a download that stopped part way leaves it: the header still states three seconds, the frames end sooner.
   const whole = await readFile(join(dir, 'pattern.mkv'))
   await writeFile(join(dir, 'cut.mkv'), whole.subarray(0, Math.floor(whole.length * 0.6)))
+  // And with a last frame the container lists and no decoder makes a picture of.
+  hasWipedClip = await wipeLastFrame('pattern.mkv', 'wiped.mkv')
   await writeFile(join(dir, 'playlist.mp4'), '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nfile:///etc/hostname\n#EXT-X-ENDLIST\n')
   if (!HAS_SAMPLE) return
   // The first twenty seconds of someone speaking under a picture, starting five seconds into the video.
@@ -359,6 +385,21 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
     expect(whole.text).not.toContain('Warning')
     expect(whole.frames.slice(0, 2).map(frame => frame.attachmentId)).toEqual(frames.slice(0, 2).map(frame => frame.attachmentId))
     expect(whole.frames[2]!.attachmentId).not.toBe(frames[2]!.attachmentId)
+    await ctx.fiber.dispose()
+  })
+
+  it('goes on without a frame the decoder makes no picture of', async (test) => {
+    if (!hasWipedClip) test.skip()
+    const ctx = await toolStack()
+    // The two instants fall on the last two frames, at 2.8 s and 2.9 s; the last one holds nothing to decode.
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'wiped.mkv', start: 2.75, end: 3, frames: 2 })
+    // ffmpeg ends such a seek without a frame. Left to open its JPEG encoder on a guess, ffmpeg 8 and 9 fail there.
+    expect(isError).toBe(false)
+    expect(frames).toHaveLength(1)
+    expect(text).toContain(`${ONE_FRAME}\n1. 2.813 s\n</content>`)
+    // The frame that is left is the one the whole clip has there.
+    const whole = await readVideo(ctx, { file_path: 'pattern.mkv', start: 2.8125, end: 2.8125 })
+    expect(frames[0]!.attachmentId).toBe(whole.frames[0]!.attachmentId)
     await ctx.fiber.dispose()
   })
 
