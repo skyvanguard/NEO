@@ -567,7 +567,10 @@ describe('how read_video offers the overview', () => {
       type: 'boolean',
       description: 'Whether to return the frames as thumbnails on sheets of up to 16, one image a sheet, instead of one image each. Defaults to false.',
     })
-    expect(properties.frames?.description).toBe('How many frames to return, 1 to 20. Defaults to 8. With overview, 1 to 64, and 16 by default.')
+    expect(properties.frames?.description).toBe(
+      'How many frames to return, 1 to 20. Defaults to 8. With overview, 1 to 64, and 16 by default; '
+      + 'a large overview of heavy video may not finish in time, so ask for fewer then.',
+    )
     expect(properties.width?.description).toContain(
       'With overview, the width of a whole sheet of four thumbnails across, 1280 by default; '
       + 'a sheet is wider than asked only where its thumbnails would be narrower than their times.',

@@ -579,7 +579,7 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
       end: { type: 'number', description: 'End of the range to sample, in seconds. Defaults to the end of the video. Equal to start for the single frame at that instant.' },
       frames: {
         type: 'integer',
-        description: `How many frames to return, 1 to ${VIDEO_MAX_FRAMES}. Defaults to ${VIDEO_DEFAULT_FRAMES}. With overview, 1 to ${OVERVIEW_MAX_FRAMES}, and ${OVERVIEW_DEFAULT_FRAMES} by default.`,
+        description: `How many frames to return, 1 to ${VIDEO_MAX_FRAMES}. Defaults to ${VIDEO_DEFAULT_FRAMES}. With overview, 1 to ${OVERVIEW_MAX_FRAMES}, and ${OVERVIEW_DEFAULT_FRAMES} by default; a large overview of heavy video may not finish in time, so ask for fewer then.`,
       },
       width: {
         type: 'integer',
