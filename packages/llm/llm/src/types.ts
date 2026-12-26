@@ -86,6 +86,22 @@ export interface FileBlock {
   attachment: FileAttachmentRef
 }
 
+/**
+ * A durable video-file reference for a model that takes video input. The block
+ * travels only in an auxiliary request, one a tool or service builds outside
+ * the conversation: there it is the request's single video, a top-level block
+ * of the last user message, beside the text that asks about it. An adapter
+ * rejects it in any other position, and on a model that takes no video, with
+ * `UNSUPPORTED_CONTENT`; it never drops one. No producer writes a video block
+ * into a session event, so the conversation UI and compaction do not handle
+ * it.
+ */
+export interface VideoBlock {
+  type: 'video'
+  /** Immutable container bytes owned by the attachment service; an adapter sends the file whole. */
+  attachment: FileAttachmentRef
+}
+
 /** A tool invocation requested by the model. */
 export interface ToolCallBlock {
   type: 'tool-call'
@@ -106,13 +122,16 @@ export interface ToolResultBlock {
 
 /**
  * Merge-extensible content blocks keyed by `type`. New core blocks must land
- * with adapter, UI, and compaction support.
+ * with adapter, UI, and compaction support. A block that cannot reach one of
+ * the three states that limit in its own JSDoc instead: `file` reaches no
+ * model, and `video` reaches no session event.
  */
 export interface ContentBlockMap {
   'text': TextBlock
   'reasoning': ReasoningBlock
   'image': ImageBlock
   'file': FileBlock
+  'video': VideoBlock
   'tool-call': ToolCallBlock
   'tool-result': ToolResultBlock
 }
@@ -165,6 +184,7 @@ export interface LlmProviderInfo {
 export interface ModelModalityMap {
   text: 'text'
   image: 'image'
+  video: 'video'
 }
 
 /** Any declared provider model modality. */
@@ -364,6 +384,8 @@ export interface GenerateOptions {
    * Provider-neutral classification for an auxiliary model call. Adapters may
    * map the purpose to model-hidden transport metadata or purpose-specific
    * generation policy. Ordinary conversation requests leave it unset.
+   * `video-watch` is a question about one video, the request a
+   * {@link VideoBlock} travels in.
    */
-  purpose?: 'compaction' | 'session-title'
+  purpose?: 'compaction' | 'session-title' | 'video-watch'
 }
