@@ -87,14 +87,16 @@ export interface FileBlock {
 }
 
 /**
- * A durable video-file reference for a model that takes video input. The block
- * travels only in an auxiliary request, one a tool or service builds outside
- * the conversation: there it is the request's single video, a top-level block
- * of the last user message, beside the text that asks about it. An adapter
- * rejects it in any other position, and on a model that takes no video, with
- * `UNSUPPORTED_CONTENT`; it never drops one. No producer writes a video block
- * into a session event, so the conversation UI and compaction do not handle
- * it.
+ * A durable video-file reference for a model that takes video input. An
+ * adapter sends it in one kind of request only: a `video-watch` request (see
+ * {@link GenerateOptions.purpose}), an auxiliary request a tool or service
+ * builds outside the conversation. There it is the request's single video, a
+ * top-level block of the last user message, beside the text that asks about
+ * it, and the adapter either sends it or rejects the request with
+ * `UNSUPPORTED_CONTENT`. In a request of any other purpose an adapter does not
+ * send it, as it does not send a {@link FileBlock}: the block is left out, and
+ * its file is not read. No producer writes a video block into a session event,
+ * so the conversation UI and compaction do not handle it.
  */
 export interface VideoBlock {
   type: 'video'
@@ -124,7 +126,8 @@ export interface ToolResultBlock {
  * Merge-extensible content blocks keyed by `type`. New core blocks must land
  * with adapter, UI, and compaction support. A block that cannot reach one of
  * the three states that limit in its own JSDoc instead: `file` reaches no
- * model, and `video` reaches no session event.
+ * model, and `video` reaches a model in a `video-watch` request only and
+ * reaches no session event.
  */
 export interface ContentBlockMap {
   'text': TextBlock
@@ -384,8 +387,8 @@ export interface GenerateOptions {
    * Provider-neutral classification for an auxiliary model call. Adapters may
    * map the purpose to model-hidden transport metadata or purpose-specific
    * generation policy. Ordinary conversation requests leave it unset.
-   * `video-watch` is a question about one video, the request a
-   * {@link VideoBlock} travels in.
+   * `video-watch` is a question about one video. It is the only request an
+   * adapter sends a {@link VideoBlock} in, and it must carry exactly one.
    */
   purpose?: 'compaction' | 'session-title' | 'video-watch'
 }

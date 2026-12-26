@@ -9,7 +9,7 @@ import type {
   StoredImageAttachment,
 } from '@neo/attachment'
 import LlmRuntime, { CallId, createMessage, createUserMessage } from '@neo/llm'
-import type { ContentBlock, FinishReason, Message } from '@neo/llm'
+import type { ContentBlock, FinishReason, GenerateOptions, Message } from '@neo/llm'
 import * as LlmPiAi from '@neo/llm-pi-ai'
 import { withVideoParts } from '../src/video-payload.ts'
 import { assemble } from './assemble.ts'
@@ -124,6 +124,10 @@ function user(content: ContentBlock[]): Message {
 /** The question a video-watching tool asks: text, the video, text. */
 const QUESTION = [text('Watch this clip.'), video, text('What happens at the end?')]
 
+function assistant(content: ContentBlock[]): Message {
+  return createMessage({ role: 'assistant', content, source: { kind: 'plugin', plugin: 'test' } })
+}
+
 /** Ask about a video on the declared route and return how the request finished. */
 async function watch(
   ctx: Context,
@@ -134,6 +138,22 @@ async function watch(
     provider: target.provider ?? 'acme-gateway',
     model: target.model ?? WATCHER.id,
     purpose: 'video-watch',
+    messages,
+  })
+  return result.finish
+}
+
+/** Send a request of another purpose, or of none, on the declared route. */
+async function ask(
+  ctx: Context,
+  messages: Message[],
+  purpose?: GenerateOptions['purpose'],
+  model: string = WATCHER.id,
+): Promise<FinishReason> {
+  const result = await assemble(ctx, {
+    provider: 'acme-gateway',
+    model,
+    ...purpose === undefined ? {} : { purpose },
     messages,
   })
   return result.finish
@@ -194,7 +214,7 @@ describe('video input on a chat-completions route', () => {
     // attachments, which is where a video block is told apart from the rest.
     const finish = await watch(ctx, [
       user([text('Here is a still.'), { type: 'image', attachment: IMAGE }]),
-      createMessage({ role: 'assistant', content: [text('A red square.')], source: { kind: 'plugin', plugin: 'test' } }),
+      assistant([text('A red square.')]),
       user([video, text('And this clip?')]),
     ])
 
@@ -218,15 +238,62 @@ describe('video input on a chat-completions route', () => {
     ])
   })
 
-  it('sends an ordinary request untouched', async () => {
-    const server = await mockServer([{ events: textEvents }])
+})
+
+describe('a video block in a request of another purpose', () => {
+  const CALL = CallId('call-1')
+
+  /** Requests that hold a video block in each place one can sit, built with the block or without it. */
+  const placements: [string, (videos: ContentBlock[]) => Message[]][] = [
+    ['in the last user message', videos => [
+      user([text('Watch this clip.'), ...videos, text('What happens at the end?')]),
+    ]],
+    ['in an earlier message', videos => [
+      user([text('Here it is.'), ...videos]),
+      assistant([text('Noted.')]),
+      user([text('And then?')]),
+    ]],
+    ['inside a tool result', videos => [
+      user([text('Look it up.')]),
+      assistant([{ type: 'tool-call', id: CALL, name: 'lookup', arguments: '{}' }]),
+      user([{ type: 'tool-result', toolCallId: CALL, content: [text('found'), ...videos] }]),
+    ]],
+    ['beside an image', videos => [
+      user([text('Here is a still.'), { type: 'image', attachment: IMAGE }, ...videos]),
+    ]],
+  ]
+  const purposes: [string, GenerateOptions['purpose']][] = [
+    ['a conversation request', undefined],
+    ['a compaction request', 'compaction'],
+  ]
+  const cases = purposes.flatMap(([kind, purpose]) =>
+    placements.map(([place, build]) => [kind, place, purpose, build] as const))
+
+  it.each(cases)('%s leaves out a video %s, unread', async (_kind, _place, purpose, build) => {
+    const server = await mockServer([{ events: textEvents }, { events: textEvents }])
     const ctx = await boot(server)
 
-    await watch(ctx, [user([text('No clip this time.')])])
+    expect(await ask(ctx, build([video]), purpose)).toEqual({ kind: 'stop' })
+    expect(await ask(ctx, build([]), purpose)).toEqual({ kind: 'stop' })
 
-    expect(sentMessages(server)).toEqual([{ role: 'user', content: 'No clip this time.' }])
-    expect(withVideoParts).not.toHaveBeenCalled()
+    // The request went out, and the block changed nothing in it: the body is
+    // the one the same request has without the block.
+    expect(server.requests).toHaveLength(2)
+    expect(server.requests[0]).toEqual(server.requests[1])
+    expect(JSON.stringify(server.requests[0])).not.toContain('input_video')
+    // Nothing looked at the block: its file was not read, and no position
+    // was validated, or the misplaced ones above would have been refused.
     expect(fileReads).toEqual([])
+    expect(withVideoParts).not.toHaveBeenCalled()
+  })
+
+  it('leaves it out on a model that declared no video, and without an attachment service', async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await boot(server, {}, false)
+
+    expect(await ask(ctx, [user(QUESTION)], undefined, READER.id)).toEqual({ kind: 'stop' })
+
+    expect(sentMessages(server)).toEqual([{ role: 'user', content: 'Watch this clip.What happens at the end?' }])
   })
 })
 
@@ -254,7 +321,7 @@ describe('video input refused before any provider request', () => {
       .toBe('pi-ai video input must be in the last user message of the request; message 1 of 2 (user) carries one')
     expect(await refusal([
       user([text('Watch.')]),
-      createMessage({ role: 'assistant', content: [video], source: { kind: 'plugin', plugin: 'test' } }),
+      assistant([video]),
     ])).toBe('pi-ai video input must be in the last user message of the request; message 2 of 2 (assistant) carries one')
     expect(await refusal([user([
       text('Watch.'),
@@ -264,6 +331,12 @@ describe('video input refused before any provider request', () => {
       .toBe('pi-ai video input is limited to one video a request; the last user message carries 2')
     expect(await refusal([user([video])]))
       .toBe('pi-ai video input needs text beside it; its message carries no text')
+  })
+
+  it('refuses a video-watch request that carries no video', async () => {
+    // The caller asked about a video and sent none; an answer would be about nothing.
+    expect(await refusal([user([text('What happens at the end?')])])).toBe('pi-ai video-watch request carries no video')
+    expect(await refusal([])).toBe('pi-ai video-watch request carries no video')
   })
 
   it('refuses a model whose wire protocol carries no video', async () => {
@@ -359,7 +432,7 @@ describe('the output cap of a video request', () => {
     const ctx = await boot(server, { models: [{ ...small, input: [...small.input] }] })
 
     await watch(ctx, [user(QUESTION)], { model: small.id })
-    await watch(ctx, [user([text('Watch this clip.'), text('What happens at the end?')])], { model: small.id })
+    await ask(ctx, [user([text('Watch this clip.'), text('What happens at the end?')])], undefined, small.id)
 
     // 6000 of context, less pi-ai's 4096 reserve and its 10-token estimate of the text.
     expect(server.requests[0]).toMatchObject({ max_completion_tokens: 1894 })

@@ -23,7 +23,8 @@ export function contentHasImage(content: readonly ContentBlock[]): boolean {
 /**
  * True when typed model content contains a video block, walking nested
  * tool-result content the way {@link contentHasImage} does. An adapter uses it
- * to find a video anywhere in a request, including the positions it rejects.
+ * on a `video-watch` request, to find a video in any position, including the
+ * ones it rejects.
  * @param content - typed model content blocks.
  * @returns whether any nested block is a video.
  */

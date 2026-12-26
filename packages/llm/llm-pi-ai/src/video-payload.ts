@@ -1,15 +1,20 @@
 /**
  * Video input for a chat-completions request.
  *
- * pi-ai's Context has text and image content only, and its chat-completions
- * converter writes every non-text user item as `image_url`, so a video cannot
- * travel through the Context. The message's text still does. The adapter
- * validates where the video sits, reads its file, and passes pi-ai an
- * `onPayload` hook that writes the content of that message again in the
- * request body pi-ai built, in block order, with the video in it.
+ * Only a `video-watch` request sends a video. pi-ai's Context has text and
+ * image content only, and its chat-completions converter writes every non-text
+ * user item as `image_url`, so a video cannot travel through the Context. The
+ * message's text still does. The adapter validates where the video sits, reads
+ * its file, and passes pi-ai an `onPayload` hook that writes the content of
+ * that message again in the request body pi-ai built, in block order, with the
+ * video in it.
+ *
+ * In a request of any other purpose nothing here runs: a `video` block is not
+ * sent, as a `file` block is not, and it is neither validated nor read.
  *
  * Everything here is a pure function of its arguments; `PiAiAdapter.stream`
- * owns the gates that need the route, the attachment read, and the hook.
+ * owns the purpose check, the gates that need the route, the attachment read,
+ * and the hook.
  *
  * @module @neo/llm-pi-ai/video-payload
  */
@@ -33,7 +38,7 @@ interface VideoPart {
 /** One content part of the user message that carries the video. */
 export type VideoMessagePart = TextPart | VideoPart
 
-/** One request's video and the text of its message, as {@link findVideoRequest} validated them. */
+/** One request's video and the text of its message, as {@link videoWatchRequest} validated them. */
 export interface VideoRequest {
   /** Durable reference to the video file. */
   readonly attachment: FileAttachmentRef
@@ -58,17 +63,21 @@ function outgoingText(text: string): string {
 }
 
 /**
- * Find the video a request carries and validate where it sits. A video is
- * accepted in one position: a top-level block of the last user message, the
- * only video of the request, in a message whose other blocks are all text and
- * include some non-empty text. {@link withVideoParts} depends on that position:
- * it rewrites the last user message of the request body, which is this message
- * only when nothing sent with the user role follows it.
+ * Validate the messages of a `video-watch` request and return its video. The
+ * request must carry one, in one position: a top-level block of the last user
+ * message, the only video of the request, in a message whose other blocks are
+ * all text and include some non-empty text. {@link withVideoParts} depends on
+ * that position: it rewrites the last user message of the request body, which
+ * is this message only when nothing sent with the user role follows it.
+ *
+ * A request of any other purpose is never passed here; its `video` blocks are
+ * left out of the request unread.
  * @param messages - the request's messages, in order.
- * @returns the video and its message's text, or `undefined` when no message carries a video.
- * @throws LlmError `UNSUPPORTED_CONTENT` when a video sits anywhere else; the message says where.
+ * @returns the video and the text of its message.
+ * @throws LlmError `UNSUPPORTED_CONTENT` when the request carries no video, or
+ *   carries one anywhere else; the message says which.
  */
-export function findVideoRequest(messages: readonly Message[]): VideoRequest | undefined {
+export function videoWatchRequest(messages: readonly Message[]): VideoRequest {
   const carrierIndex = messages.findLastIndex(message => message.role === 'user')
   for (const [index, message] of messages.entries()) {
     if (index !== carrierIndex && contentHasVideo(message.content)) {
@@ -77,8 +86,11 @@ export function findVideoRequest(messages: readonly Message[]): VideoRequest | u
     }
   }
   const carrier = messages[carrierIndex]
-  // Every ordinary request leaves here, before any of its text is cleaned.
-  if (carrier === undefined || !contentHasVideo(carrier.content)) return undefined
+  // The caller asked about a video and sent none. Answering would be an
+  // answer about nothing, so the request is refused.
+  if (carrier === undefined || !contentHasVideo(carrier.content)) {
+    throw new LlmError('pi-ai video-watch request carries no video', 'UNSUPPORTED_CONTENT')
+  }
 
   const before: string[] = []
   const after: string[] = []

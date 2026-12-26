@@ -54,7 +54,7 @@ import { VIDEO_API } from './catalog.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { toPiContext } from './context.ts'
 import { toStreamChunks } from './stream.ts'
-import { findVideoRequest, videoMessageParts, withVideoParts } from './video-payload.ts'
+import { videoMessageParts, videoWatchRequest, withVideoParts } from './video-payload.ts'
 import type { VideoMessagePart, VideoRequest } from './video-payload.ts'
 
 /** One resolution's frozen view: the profiles and the collection built from them. */
@@ -290,9 +290,10 @@ export class PiAiAdapter extends LlmAdapter {
   }
 
   /**
-   * Admit one request's video on this route and read its file. Every refusal
-   * happens before provider I/O. The size check reads the reference alone: the
-   * attachment service verifies stored bytes against it on every read.
+   * Admit the video of a `video-watch` request on this route and read its
+   * file. Every refusal happens before provider I/O. The size check reads the
+   * reference alone: the attachment service verifies stored bytes against it
+   * on every read.
    * @param video - the video, already validated for where it sits in the request.
    * @param model - the resolved model descriptor.
    * @param profile - the route's resolved profile.
@@ -366,10 +367,15 @@ export class PiAiAdapter extends LlmAdapter {
       if (containsImage && attachments === undefined) {
         throw new LlmError('pi-ai image input requires the durable attachment service', 'UNSUPPORTED_CONTENT')
       }
-      const video = findVideoRequest(options.messages)
-      const videoParts = video === undefined
-        ? undefined
-        : await this.readVideoParts(video, model, profile, upstream)
+      // Only a `video-watch` request sends a video. In a request of any other
+      // purpose a `video` block is not model input, as a `file` block is not:
+      // it is left out without being validated or read. A block that reached
+      // a conversation through an entry that does not filter block types
+      // therefore cannot fail that session's requests, and cannot make this
+      // adapter send the file it names.
+      const videoParts = options.purpose === 'video-watch'
+        ? await this.readVideoParts(videoWatchRequest(options.messages), model, profile, upstream)
+        : undefined
       // pi-ai reports a throw inside `onPayload` as an error event that keeps
       // the message and loses the code. The throw is what stops pi-ai before
       // it sends a body without the video, so the hook still throws; the

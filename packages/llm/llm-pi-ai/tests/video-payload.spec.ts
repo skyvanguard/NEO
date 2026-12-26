@@ -3,7 +3,7 @@ import { AttachmentId } from '@neo/attachment'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@neo/attachment'
 import { CallId, createMessage, createUserMessage, deepFreeze, LlmError } from '@neo/llm'
 import type { ContentBlock, Message } from '@neo/llm'
-import { findVideoRequest, videoMessageParts, withVideoParts } from '../src/video-payload.ts'
+import { videoWatchRequest, videoMessageParts, withVideoParts } from '../src/video-payload.ts'
 import type { VideoMessagePart } from '../src/video-payload.ts'
 
 const VIDEO: FileAttachmentRef = {
@@ -44,23 +44,23 @@ function refused(run: () => unknown): string {
 
 /** The message a misplaced video is refused with. */
 function refusal(messages: Message[]): string {
-  return refused(() => findVideoRequest(messages))
+  return refused(() => videoWatchRequest(messages))
 }
 
-describe('where a request may carry a video', () => {
-  it('finds none in a request without one', () => {
-    expect(findVideoRequest([])).toBeUndefined()
-    expect(findVideoRequest([history('assistant', [text('no user message at all')])])).toBeUndefined()
-    // Blocks that are not text are ordinary in a message without a video.
-    expect(findVideoRequest([user([
+describe('where a video-watch request carries its video', () => {
+  it('refuses a request that carries no video', () => {
+    const none = 'pi-ai video-watch request carries no video'
+    expect(refusal([])).toBe(none)
+    expect(refusal([history('assistant', [text('no user message at all')])])).toBe(none)
+    expect(refusal([user([
       text('look'),
       { type: 'image', attachment: IMAGE },
       { type: 'tool-result', toolCallId: CallId('call-1'), content: [text('done')] },
-    ])])).toBeUndefined()
+    ])])).toBe(none)
   })
 
   it('takes one video in the last user message and keeps the text on each side of it', () => {
-    expect(findVideoRequest([
+    expect(videoWatchRequest([
       user([text('an earlier turn')]),
       history('assistant', [text('an earlier answer')]),
       user([text('Watch this. '), text('It is short.'), video, text('What happens at the end?')]),
@@ -71,13 +71,13 @@ describe('where a request may carry a video', () => {
       before: ['Watch this. ', 'It is short.'],
       after: ['What happens at the end?'],
     })
-    expect(findVideoRequest([user([video, text('describe it')])]))
+    expect(videoWatchRequest([user([video, text('describe it')])]))
       .toEqual({ attachment: VIDEO, before: [], after: ['describe it'] })
   })
 
   it('cleans the text and leaves out what cleaning empties', () => {
     const loneSurrogate = String.fromCharCode(0xD83D)
-    expect(findVideoRequest([user([
+    expect(videoWatchRequest([user([
       text(String.fromCharCode(0)),
       text(`what${String.fromCharCode(0)} is${loneSurrogate} this?`),
       video,
