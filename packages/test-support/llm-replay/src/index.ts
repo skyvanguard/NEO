@@ -790,16 +790,26 @@ export interface Config {
   paceMs?: number
 }
 
+/**
+ * Every modality a replay model may publish. Keyed by the core union, so a
+ * modality added to `ModelModalityMap` fails to compile here until it is listed.
+ */
+const MODALITY_GATE: Record<ModelModality, true> = {
+  text: true,
+  image: true,
+  video: true,
+}
+
 function validateConfiguredModalities(providers: ReplayProviderConfig[] | undefined): void {
   for (const provider of providers ?? []) {
     for (const model of provider.models ?? []) {
       const modalities: unknown = model.inputModalities
       if (modalities === undefined) continue
       if (!Array.isArray(modalities)
-        || !modalities.every((modality: unknown) => modality === 'text' || modality === 'image')) {
+        || !modalities.every((modality: unknown) => typeof modality === 'string' && Object.hasOwn(MODALITY_GATE, modality))) {
         throw new Error(
           `llm-replay: provider "${provider.id}" model "${model.id}" inputModalities `
-          + 'must be an array containing only "text" and "image"',
+          + 'must be an array containing only "text", "image" and "video"',
         )
       }
     }

@@ -1128,15 +1128,24 @@ describe('apply (the plugin entry)', () => {
     expect(await drain(ctx.llm.stream({ provider: 'm', model: 'm', messages: [] }))).toEqual(TEXT_CHUNKS)
   })
 
+  it('publishes a model that declares video input', async () => {
+    writeFileSync(file, sessionJsonl(TEXT_CHUNKS.map((c, i) => chunkEvent(i + 1, 1, 1, c))), 'utf8')
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    apply(ctx, { file, providers: [{ id: 'm', models: [{ id: 'm', inputModalities: ['text', 'image', 'video'] }] }] })
+    await expect(ctx.llm.resolveModelInfo('m', 'm')).resolves.toMatchObject({ inputModalities: ['text', 'image', 'video'] })
+  })
+
   it.each([
     ['a string', 'image'],
     ['an unknown modality', ['audio']],
+    ['a name every object inherits', ['toString']],
   ])('rejects inputModalities configured as %s during load', (_case, inputModalities) => {
     const ctx = new Context()
     const providers = [{ id: 'm', models: [{ id: 'm', inputModalities }] }] as unknown as
       NonNullable<Config['providers']>
     expect(() => { apply(ctx, { file, providers }) }).toThrow(
-      'llm-replay: provider "m" model "m" inputModalities must be an array containing only "text" and "image"',
+      'llm-replay: provider "m" model "m" inputModalities must be an array containing only "text", "image" and "video"',
     )
   })
 
