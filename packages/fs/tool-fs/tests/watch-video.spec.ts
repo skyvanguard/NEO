@@ -243,7 +243,10 @@ describe('when the tool exists', () => {
     [{ ...WATCH_ON, videoWatchFps: 9 }, 'tool-fs: videoWatchFps must be an integer between 1 and 8'],
     [{ ...WATCH_ON, videoWatchMaxBytes: 0 }, 'tool-fs: videoWatchMaxBytes must be an integer between 1 and 268435456'],
     [{ ...WATCH_ON, videoWatchMaxBytes: 268_435_457 }, 'tool-fs: videoWatchMaxBytes must be an integer between 1 and 268435456'],
-    [{ ...WATCH_ON, videoWatchMaxTokens: 0 }, 'tool-fs: videoWatchMaxTokens must be a positive integer'],
+    [{ ...WATCH_ON, videoWatchMaxTokens: 0 }, 'tool-fs: videoWatchMaxTokens must be an integer between 1 and 1000000'],
+    [{ ...WATCH_ON, videoWatchMaxTokens: 1_000_001 }, 'tool-fs: videoWatchMaxTokens must be an integer between 1 and 1000000'],
+    [{ ...WATCH_ON, videoWatchMaxTokens: 1e300 }, 'tool-fs: videoWatchMaxTokens must be an integer between 1 and 1000000'],
+    [{ ...WATCH_ON, videoWatchMaxTokens: 900.5 }, 'tool-fs: videoWatchMaxTokens must be an integer between 1 and 1000000'],
     [{ ...WATCH_ON, videoWatchRequestSeconds: 0 }, 'tool-fs: videoWatchRequestSeconds must be an integer between 1 and 3600'],
     [{ ...WATCH_ON, videoWatchRequestSeconds: 3601 }, 'tool-fs: videoWatchRequestSeconds must be an integer between 1 and 3600'],
   ])('refuses the config %j when the plugin loads', async (config, message) => {

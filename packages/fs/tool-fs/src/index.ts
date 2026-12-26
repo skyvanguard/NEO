@@ -21,7 +21,7 @@ import { applyAttachFileTool } from './attach-file.ts'
 import {
   applyWatchVideoTool, VIDEO_WATCH_DEFAULT_FPS, VIDEO_WATCH_DEFAULT_HEIGHT, VIDEO_WATCH_DEFAULT_MAX_BYTES, VIDEO_WATCH_DEFAULT_MAX_TOKENS,
   VIDEO_WATCH_DEFAULT_REQUEST_SECONDS, VIDEO_WATCH_MAX_BYTES, VIDEO_WATCH_MAX_FPS, VIDEO_WATCH_MAX_HEIGHT, VIDEO_WATCH_MAX_REQUEST_SECONDS,
-  VIDEO_WATCH_MAX_SECONDS, VIDEO_WATCH_MIN_HEIGHT,
+  VIDEO_WATCH_MAX_SECONDS, VIDEO_WATCH_MAX_TOKENS, VIDEO_WATCH_MIN_HEIGHT,
 } from './watch-video.ts'
 import type { WatchVideoOptions } from './watch-video.ts'
 import { READ_MAX_BYTES, READ_MAX_LINE_LENGTH } from './read-render.ts'
@@ -81,7 +81,7 @@ export interface Config {
    * is told to ask for a shorter one. The limit a model route sets for the file it sends is applied by its adapter.
    */
   videoWatchMaxBytes?: number
-  /** Most output tokens of the request `watch_video` asks the model about a clip with. */
+  /** Most output tokens of the request `watch_video` asks the model about a clip with, 1000000 at the most. */
   videoWatchMaxTokens?: number
   /**
    * Reasoning effort of that request: one of those the model of the conversation offers. Empty, the default,
@@ -195,7 +195,7 @@ function watchOptions(config: ResolvedConfig): WatchVideoOptions | undefined {
   assertIntegerBetween('videoWatchHeight', config.videoWatchHeight, VIDEO_WATCH_MIN_HEIGHT, VIDEO_WATCH_MAX_HEIGHT)
   assertIntegerBetween('videoWatchFps', config.videoWatchFps, 1, VIDEO_WATCH_MAX_FPS)
   assertIntegerBetween('videoWatchMaxBytes', config.videoWatchMaxBytes, 1, VIDEO_WATCH_MAX_BYTES)
-  assertPositiveInteger('videoWatchMaxTokens', config.videoWatchMaxTokens)
+  assertIntegerBetween('videoWatchMaxTokens', config.videoWatchMaxTokens, 1, VIDEO_WATCH_MAX_TOKENS)
   assertIntegerBetween('videoWatchRequestSeconds', config.videoWatchRequestSeconds, 1, VIDEO_WATCH_MAX_REQUEST_SECONDS)
   return {
     maxSeconds: config.videoWatchMaxSeconds,

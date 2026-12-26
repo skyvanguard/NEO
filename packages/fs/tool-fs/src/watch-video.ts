@@ -73,6 +73,12 @@ export const VIDEO_WATCH_MAX_BYTES = 256 * 1024 * 1024
 /** Output tokens of the request when the deployment names no cap. */
 export const VIDEO_WATCH_DEFAULT_MAX_TOKENS = 16_000
 
+/**
+ * Most output tokens a deployment may set for the request: far above what any model writes in one answer, and a
+ * number an endpoint can still read. The cap is sent as it is set.
+ */
+export const VIDEO_WATCH_MAX_TOKENS = 1_000_000
+
 /** Seconds the request may take when the deployment names no time. */
 export const VIDEO_WATCH_DEFAULT_REQUEST_SECONDS = 300
 
