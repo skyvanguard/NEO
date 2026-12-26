@@ -85,14 +85,14 @@ export const VIDEO_TIMEOUT_MS = 120_000
 /**
  * Seconds of video a read searches for picture changes unless the deployment
  * says otherwise, stated for 1280x720 at 30 frames a second. The search took
- * about 4 seconds a minute of such video on the reference host under load.
+ * about 4.5 seconds a minute of such video on the reference host under load.
  */
 export const VIDEO_DEFAULT_CUT_SEARCH_SECONDS = 300
 
 /**
  * Most seconds of video a deployment may have a read search for picture changes, stated like the default. The
  * search has half of the call's time at the most, so a larger budget would only promise a search that cannot
- * finish: an hour of such video in a minute is already four times as fast as the reference host searched.
+ * finish: an hour of such video in a minute is already more than four times as fast as the reference host searched.
  */
 export const VIDEO_MAX_CUT_SEARCH_SECONDS = 3600
 
