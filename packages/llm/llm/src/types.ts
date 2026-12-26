@@ -95,8 +95,11 @@ export interface FileBlock {
  * it, and the adapter either sends it or rejects the request with
  * `UNSUPPORTED_CONTENT`. In a request of any other purpose an adapter does not
  * send it, as it does not send a {@link FileBlock}: the block is left out, and
- * its file is not read. No producer writes a video block into a session event,
- * so the conversation UI and compaction do not handle it.
+ * its file is not read. One kind of session event holds the block: the
+ * log-only record a producer appends of the `video-watch` request it is about
+ * to send, as `watch_video` of `@neo/tool-fs` does with `video-watch/request`.
+ * No message of a conversation carries it, so the conversation UI and
+ * compaction do not handle it.
  */
 export interface VideoBlock {
   type: 'video'
@@ -127,7 +130,8 @@ export interface ToolResultBlock {
  * with adapter, UI, and compaction support. A block that cannot reach one of
  * the three states that limit in its own JSDoc instead: `file` reaches no
  * model, and `video` reaches a model in a `video-watch` request only and
- * reaches no session event.
+ * reaches no message of a conversation, only the log-only record of such a
+ * request.
  */
 export interface ContentBlockMap {
   'text': TextBlock
