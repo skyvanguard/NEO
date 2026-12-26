@@ -722,7 +722,7 @@ describe('how read_video registers where the deployment transcribes', () => {
     const { ctx } = await filming()
     const tool = ctx.tools.get('read_video')
     expect(tool?.description).toContain(
-      'each read says which. What is said in the range is transcribed and listed with the frames by time, for ranges of up to 600 seconds; '
+      'closely. What is said in the range is transcribed and listed with the frames by time, for ranges of up to 600 seconds; '
       + 'read_audio transcribes longer ones. Start with the whole video,',
     )
     const schema = ctx.tools.schemas().find(candidate => candidate.name === 'read_video')
@@ -739,7 +739,7 @@ describe('how read_video registers where the deployment transcribes', () => {
     const { ctx, subprocess } = await setup()
     subprocess.handler = film()
     const tool = ctx.tools.get('read_video')
-    expect(tool?.description).toContain('each read says which. Audio is not included. Start with the whole video,')
+    expect(tool?.description).toContain('closely. Audio is not included. Start with the whole video,')
     expect(JSON.stringify(ctx.tools.schemas().find(candidate => candidate.name === 'read_video'))).not.toContain('transcript')
     expect(tool?.timeoutMs).toBe(VIDEO_TIMEOUT_MS)
     const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })

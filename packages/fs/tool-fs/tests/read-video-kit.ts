@@ -9,7 +9,7 @@ import { afterEach, beforeEach } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import { Context } from '@neo/cordis'
 import { CodeRuntime } from '@neo/code-runtime'
 import type { CodeRunRequest, CodeRunResult } from '@neo/code-runtime'
@@ -128,6 +128,15 @@ export interface ScriptedRun {
   breaksPipe?: Error
   /** Runs once the output has been produced, before the process settles. */
   beforeExit?: () => void
+  /** Fails the write of the program's input, as a pipe does under a program that ended before reading all of it. */
+  breaksInput?: Error
+  /** The program never takes its input: the write is still waiting when the process ends. */
+  stallsInput?: boolean
+  /**
+   * The program takes all of its input, and word that the write is done comes a moment after the process has ended,
+   * as it does from a host that is asked for both.
+   */
+  confirmsInputLate?: boolean
 }
 
 /**
@@ -149,6 +158,10 @@ export class FakeSubprocess extends SubprocessRuntime {
   dropReaders = false
   /** When true, stopping a process fails its stdout pipe at once, as a remote sandbox provider does. */
   closesPipeOnTerminate = false
+  /** What each program given a pipe for its input read from it to the end, in the order they finished reading. */
+  fed: Buffer[] = []
+  /** When true, a program asked to take its input from a pipe is handed none. */
+  dropsStdin = false
   handler: (spec: SubprocessSpawnSpec) => ScriptedRun = spec => defaultRun(spec)
 
   override resolveExecutable(command: string): Promise<string> {
@@ -184,6 +197,24 @@ export class FakeSubprocess extends SubprocessRuntime {
       noteDrained()
     }
     const stdout = isPiped ? Readable.from(piped(), { objectMode: false }) : undefined
+    const taken: Buffer[] = []
+    const stdin = spec.stdio.stdin !== 'pipe' || this.dropsStdin
+      ? undefined
+      : new Writable({
+        write: (chunk: Buffer, _encoding, written) => {
+          if (run.breaksInput !== undefined) written(run.breaksInput)
+          else if (run.stallsInput !== true) {
+            taken.push(chunk)
+            written()
+          }
+        },
+        final: (finished) => {
+          this.fed.push(Buffer.concat(taken))
+          // The process settles on the next turn of the timers; this is well past it.
+          if (run.confirmsInputLate === true) setTimeout(finished, 30)
+          else finished()
+        },
+      })
     const text = chunks.map(chunk => (typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))).join('')
     const reader = (value: string) => ({ readFrom: () => ({ text: value, nextOffset: Buffer.byteLength(value), lossy: false }) })
     const outcome: SubprocessOutcome = { exitCode: run.exitCode === undefined ? 0 : run.exitCode, signal: run.exitCode === null ? 'SIGKILL' : null }
@@ -208,7 +239,7 @@ export class FakeSubprocess extends SubprocessRuntime {
     }
     return {
       pid: 4242,
-      stdin: undefined,
+      stdin,
       stdout,
       stderr: undefined,
       collected: this.dropReaders
@@ -258,9 +289,14 @@ export function isCutSearch(spec: SubprocessSpawnSpec): boolean {
   return programOf(spec) === '/usr/bin/ffmpeg' && spec.argv.includes('null')
 }
 
+/** True when the spec is the ffmpeg run that puts thumbnails on a sheet: the one that reads its standard input. */
+export function isTiling(spec: SubprocessSpawnSpec): boolean {
+  return programOf(spec) === '/usr/bin/ffmpeg' && spec.argv.includes('pipe:0')
+}
+
 /** True when the spec is an ffmpeg run that decodes one frame. */
 export function isGrab(spec: SubprocessSpawnSpec): boolean {
-  return programOf(spec) === '/usr/bin/ffmpeg' && spec.argv.includes('image2pipe')
+  return programOf(spec) === '/usr/bin/ffmpeg' && spec.argv.includes('image2pipe') && !isTiling(spec)
 }
 
 /** A healthy clip: the probe answers, the frames are listed, the picture never changes, every frame decodes. */
@@ -287,6 +323,14 @@ export function cutsAt(cuts: readonly ScriptedCut[]): (spec: SubprocessSpawnSpec
 export function grabs(run: ScriptedRun | ((spec: SubprocessSpawnSpec) => ScriptedRun)): (spec: SubprocessSpawnSpec) => ScriptedRun {
   return (spec) => {
     if (!isGrab(spec)) return defaultRun(spec)
+    return typeof run === 'function' ? run(spec) : run
+  }
+}
+
+/** A handler for a healthy clip whose thumbnails are put on sheets as scripted. */
+export function tiles(run: ScriptedRun | ((spec: SubprocessSpawnSpec) => ScriptedRun)): (spec: SubprocessSpawnSpec) => ScriptedRun {
+  return (spec) => {
+    if (!isTiling(spec)) return defaultRun(spec)
     return typeof run === 'function' ? run(spec) : run
   }
 }

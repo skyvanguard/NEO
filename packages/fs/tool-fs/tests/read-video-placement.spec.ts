@@ -224,14 +224,14 @@ describe('where the frames of a read are placed', () => {
     const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })
     expect(text(result)).toContain(`no audio track\n${framesFollow(2)}\n1. 15 s\n2. 45 s\n</content>`)
     expect(subprocess.spawns.filter(isCutSearch)).toEqual([])
-    expect(ctx.tools.get('read_video')?.description).toContain('returns frames sampled evenly across it, or across a time range, as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size. Audio is not included.')
+    expect(ctx.tools.get('read_video')?.description).toContain('returns frames sampled evenly across it, or across a time range, as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size. With overview,')
     expect(await valueOf({ file_path: 'clip.mp4', frames: 2 }, { videoCutSearchSeconds: 0 })).not.toHaveProperty('cutSearchLimitSeconds')
 
     const searching = await setup()
     expect(searching.ctx.tools.get('read_video')?.description).toContain(
       'returns frames from across it, or across a time range, as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size. '
       + 'Frames follow the changes of picture where the range is short enough to look for them, and are evenly spaced otherwise; each read says which. '
-      + 'Audio is not included.',
+      + 'With overview,',
     )
   })
 

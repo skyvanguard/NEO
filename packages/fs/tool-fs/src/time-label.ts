@@ -11,7 +11,8 @@
  *
  * The band makes the image larger than the picture, so the module also says
  * how wide a frame can be for the two together to stay within what an image
- * may measure.
+ * may measure, and how to cut several frames to one size, which the sheets of
+ * an overview need.
  * @module @neo/tool-fs/src/time-label
  */
 
@@ -52,6 +53,13 @@ const TOP_CELLS = 1
  */
 const CANVAS_GRID_PIXELS = 4
 
+/**
+ * Fewest rows a scaled picture has, in pixels. Scaled to a width, a very wide picture comes to no rows at all: at
+ * 40 pixels wide a picture of 1920x40 has less than one. ffmpeg's `scale` takes a height of 0 to mean that of its
+ * input, which is no size a canvas was made for.
+ */
+const PICTURE_MIN_ROWS = 2
+
 /** The room a time takes above a frame. */
 interface LabelRoom {
   /** Height in pixels of the band added above the picture. */
@@ -70,6 +78,14 @@ export interface TimeLabel extends LabelRoom {
 export interface PictureSize {
   width: number
   height: number
+}
+
+/** How frames are cut when every one of them has to come out the same size, whatever its time. */
+export interface UniformCut {
+  /** The size in pixels the picture of each frame is scaled to. */
+  picture: PictureSize
+  /** The size in pixels of each image: the picture, the band above it, and black beside a picture narrower than the longest time. */
+  canvas: PictureSize
 }
 
 /** The most an image may measure. */
@@ -127,9 +143,11 @@ function glyphBoxes(rows: readonly string[], left: number, cell: number): string
  * pixels wider and taller than the picture and the band together.
  * @param text - the time as digits, with a decimal point when it has decimals; any other character takes no room.
  * @param pictureWidth - the width in pixels the frame is scaled to.
+ * @param canvas - the size the image is to have, for a frame cut to a size it shares with others; it holds the
+ *   picture and the band. Without one the canvas follows the picture ffmpeg hands the filters.
  * @returns the filters and the room they take.
  */
-export function timeLabel(text: string, pictureWidth: number): TimeLabel {
+export function timeLabel(text: string, pictureWidth: number, canvas?: PictureSize): TimeLabel {
   const cell = cellFor(pictureWidth)
   const { bandHeight, minWidth } = labelRoom(text, pictureWidth)
   const boxes: string[] = []
@@ -141,8 +159,28 @@ export function timeLabel(text: string, pictureWidth: number): TimeLabel {
     // A glyph is followed by one empty cell.
     left += ((rows[0] as string).length + 1) * cell
   }
-  const canvas = `pad=w='${CANVAS_GRID_PIXELS}*ceil(max(iw,${minWidth})/${CANVAS_GRID_PIXELS})':h='${CANVAS_GRID_PIXELS}*ceil((ih+${bandHeight})/${CANVAS_GRID_PIXELS})':x=0:y=${bandHeight}:color=black`
-  return { filters: [canvas, ...boxes].join(','), bandHeight, minWidth }
+  const size = canvas === undefined
+    ? `w='${CANVAS_GRID_PIXELS}*ceil(max(iw,${minWidth})/${CANVAS_GRID_PIXELS})':h='${CANVAS_GRID_PIXELS}*ceil((ih+${bandHeight})/${CANVAS_GRID_PIXELS})'`
+    : `w=${canvas.width}:h=${canvas.height}`
+  return { filters: [`pad=${size}:x=0:y=${bandHeight}:color=black`, ...boxes].join(','), bandHeight, minWidth }
+}
+
+/**
+ * One size for several frames of a video scaled to the same width: the size
+ * ffmpeg's `scale=w=<width>:h=-2` gives the picture, never less than two rows
+ * of it, and a canvas with room for the band and for the longest of the times.
+ * @param texts - the time written above each frame.
+ * @param picture - the size of the video's picture.
+ * @param width - the width in pixels the frames are scaled to.
+ * @returns the size of the scaled picture and of the image around it.
+ */
+export function uniformCut(texts: readonly string[], picture: PictureSize, width: number): UniformCut {
+  // `-2` keeps the shape of the picture and rounds its height to an even number of rows.
+  const height = Math.max(PICTURE_MIN_ROWS, 2 * Math.round(width * picture.height / (2 * picture.width)))
+  const rooms = texts.map(text => labelRoom(text, width))
+  const widest = Math.max(width, ...rooms.map(room => room.minWidth))
+  // The band follows the width alone.
+  return { picture: { width, height }, canvas: { width: onGrid(widest), height: onGrid(height + labelRoom('', width).bandHeight) } }
 }
 
 /**
@@ -155,10 +193,17 @@ export function timeLabel(text: string, pictureWidth: number): TimeLabel {
  * @returns the size of the image, band included.
  */
 export function labelledSize(text: string, picture: PictureSize, width: number): PictureSize {
-  const { bandHeight, minWidth } = labelRoom(text, width)
-  // `-2` keeps the shape of the picture and rounds its height to an even number of rows.
-  const height = 2 * Math.round(width * picture.height / (2 * picture.width))
-  return { width: onGrid(Math.max(width, minWidth)), height: onGrid(height + bandHeight) }
+  return uniformCut([text], picture, width).canvas
+}
+
+/**
+ * Whether an image of a size is one that may be made.
+ * @param size - the size of the image.
+ * @param bounds - what an image may measure.
+ * @returns true when neither side nor the pixels in all pass a bound.
+ */
+export function isWithin(size: PictureSize, bounds: ImageBounds): boolean {
+  return Math.max(size.width, size.height) <= bounds.maxSide && size.width * size.height <= bounds.maxPixels
 }
 
 /**
@@ -175,8 +220,7 @@ export function labelledSize(text: string, picture: PictureSize, width: number):
  */
 export function fitLabelledWidth(text: string, picture: PictureSize, maxWidth: number, bounds: ImageBounds): number {
   for (let width = maxWidth; width >= 1; width -= 1) {
-    const image = labelledSize(text, picture, width)
-    if (Math.max(image.width, image.height) <= bounds.maxSide && image.width * image.height <= bounds.maxPixels) return width
+    if (isWithin(labelledSize(text, picture, width), bounds)) return width
   }
   return maxWidth
 }

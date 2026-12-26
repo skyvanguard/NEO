@@ -66,6 +66,10 @@ let home: string
 let hasTurnedClip = false
 /** True when this ffmpeg could write the clip that stores a frame only when the picture changes. */
 let hasHeldClip = false
+/** True when the last frame of the pattern clip was found where ffprobe says it is, and wiped. */
+let hasWipedClip = false
+/** True when this ffmpeg could write the clip whose pixel format changes part way. */
+let hasMixedClip = false
 
 function ffmpeg(...args: string[]): void {
   execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-y', ...args], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] })
@@ -75,6 +79,28 @@ function ffmpeg(...args: string[]): void {
 function ffmpegPiped(...args: string[]): Buffer {
   const options: ExecFileSyncOptions = { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 }
   return execFileSync('ffmpeg', ['-nostdin', '-v', 'error', ...args, 'pipe:1'], options) as Buffer
+}
+
+/**
+ * Copy a clip of MPEG-4 video with the data of its last frame wiped. The container still lists the frame, so a read
+ * can land on it, and the decoder makes no picture of what is there.
+ * @param source - the clip, in the directory of the suite.
+ * @param target - the name of the copy.
+ * @returns false when the frame does not start where ffprobe says its packet is, and nothing was written.
+ */
+async function wipeLastFrame(source: string, target: string): Promise<boolean> {
+  const options: ExecFileSyncOptions = { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+  const listed = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pos,size', '-of', 'csv=p=0:nk=0', source], options) as string
+  const last = listed.trim().split('\n').at(-1) ?? ''
+  const position = Number(/pos=(\d+)/.exec(last)?.[1])
+  const size = Number(/size=(\d+)/.exec(last)?.[1])
+  const data = await readFile(join(dir, source))
+  // A frame of MPEG-4 video opens with this code, a few bytes into its block.
+  const start = data.indexOf(Buffer.from([0, 0, 1, 0xB6]), position)
+  if (!(start >= position && start < position + 16 && size > 0)) return false
+  data.fill(0, start, Math.min(data.length, start + size))
+  await writeFile(join(dir, target), data)
+  return true
 }
 
 /** A solid colour for two seconds, or for `seconds`, as one lavfi input. */
@@ -133,6 +159,16 @@ beforeAll(async () => {
   } catch {
     // ffmpeg before 5.1 has no -fps_mode; the held-picture test skips itself.
   }
+  try {
+    // Two seconds of red stored 4:2:0 and two of green stored 4:4:4, as one stream: the decoder changes its pixel format at 2 s.
+    ffmpeg(...colour('red'), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', 'mixed-1.ts')
+    ffmpeg(...colour('green'), '-c:v', 'libx264', '-pix_fmt', 'yuv444p', 'mixed-2.ts')
+    await writeFile(join(dir, 'mixed.txt'), 'file \'mixed-1.ts\'\nfile \'mixed-2.ts\'\n')
+    ffmpeg('-f', 'concat', '-safe', '0', '-i', 'mixed.txt', '-c', 'copy', 'mixed.mkv')
+    hasMixedClip = true
+  } catch {
+    // An ffmpeg without libx264, or whose libx264 writes no 4:4:4; the test of that clip skips itself.
+  }
   ffmpeg('-f', 'lavfi', '-i', 'color=c=red:s=320x240:r=1:d=1', '-frames:v', '1', '-c:v', 'mpeg4', '-q:v', '2', 'single.mkv')
   // Nine shots of very different lengths: evenly spaced frames land in the long ones.
   ffmpeg(
@@ -153,6 +189,8 @@ beforeAll(async () => {
   // And as a download that stopped part way leaves it: the header still states three seconds, the frames end sooner.
   const whole = await readFile(join(dir, 'pattern.mkv'))
   await writeFile(join(dir, 'cut.mkv'), whole.subarray(0, Math.floor(whole.length * 0.6)))
+  // And with a last frame the container lists and no decoder makes a picture of.
+  hasWipedClip = await wipeLastFrame('pattern.mkv', 'wiped.mkv')
   await writeFile(join(dir, 'playlist.mp4'), '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nfile:///etc/hostname\n#EXT-X-ENDLIST\n')
   if (!HAS_SAMPLE) return
   // The first twenty seconds of someone speaking under a picture, starting five seconds into the video.
@@ -201,23 +239,38 @@ async function readVideo(ctx: Context, args: unknown) {
   return { isError: result.isError, text, frames }
 }
 
-/** Which of red, green and blue fills a stored frame, as ffmpeg itself averages it down to one pixel. */
-async function colourOf(ctx: Context, frame: ImageAttachmentRef): Promise<string> {
+/** A part of a stored image, in pixels from its top left corner. */
+interface Region {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Which of red, green and blue fills a stored frame, or a part of a stored
+ * image, as ffmpeg itself averages it down to one pixel; `black` for one that
+ * holds no picture.
+ */
+async function colourOf(ctx: Context, frame: ImageAttachmentRef, part?: Region): Promise<string> {
   const stored = await ctx.attachments.readImage(frame)
+  const crop = part === undefined ? '' : `crop=${part.width}:${part.height}:${part.x}:${part.y},`
   const pixel = execFileSync(
     'ffmpeg',
-    ['-nostdin', '-v', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+    ['-nostdin', '-v', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-vf', `${crop}scale=1:1`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
     { input: stored.data, stdio: ['pipe', 'pipe', 'pipe'] },
   )
-  return ['red', 'green', 'blue'][pixel.indexOf(Math.max(...pixel))] as string
+  const brightest = Math.max(...pixel)
+  return brightest < 64 ? 'black' : ['red', 'green', 'blue'][pixel.indexOf(brightest)] as string
 }
 
 /**
  * What is written in the band above a stored frame of a 320-pixel-wide clip,
  * read back cell by cell: the digits are drawn two cells in from the left and
- * one down from the top, in cells of two pixels.
+ * one down from the top, in cells of two pixels. For a thumbnail on a sheet,
+ * `origin` is where the thumbnail starts on it.
  */
-async function bandOf(ctx: Context, frame: ImageAttachmentRef, columns: number): Promise<string[]> {
+async function bandOf(ctx: Context, frame: ImageAttachmentRef, columns: number, origin = { x: 0, y: 0 }): Promise<string[]> {
   const stored = await ctx.attachments.readImage(frame)
   const gray = execFileSync(
     'ffmpeg',
@@ -226,7 +279,7 @@ async function bandOf(ctx: Context, frame: ImageAttachmentRef, columns: number):
   )
   const cell = 2
   return Array.from({ length: 7 }, (_, row) => Array.from({ length: columns }, (__, column) => {
-    const lit = gray[((1 + row) * cell + 1) * frame.width + (2 + column) * cell + 1] as number
+    const lit = gray[(origin.y + (1 + row) * cell + 1) * frame.width + origin.x + (2 + column) * cell + 1] as number
     return lit > 128 ? '#' : '.'
   }).join(''))
 }
@@ -344,6 +397,21 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
     expect(whole.text).not.toContain('Warning')
     expect(whole.frames.slice(0, 2).map(frame => frame.attachmentId)).toEqual(frames.slice(0, 2).map(frame => frame.attachmentId))
     expect(whole.frames[2]!.attachmentId).not.toBe(frames[2]!.attachmentId)
+    await ctx.fiber.dispose()
+  })
+
+  it('goes on without a frame the decoder makes no picture of', async (test) => {
+    if (!hasWipedClip) test.skip()
+    const ctx = await toolStack()
+    // The two instants fall on the last two frames, at 2.8 s and 2.9 s; the last one holds nothing to decode.
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'wiped.mkv', start: 2.75, end: 3, frames: 2 })
+    // ffmpeg ends such a seek without a frame. Left to open its JPEG encoder on a guess, ffmpeg 8 and 9 fail there.
+    expect(isError).toBe(false)
+    expect(frames).toHaveLength(1)
+    expect(text).toContain(`${ONE_FRAME}\n1. 2.813 s\n</content>`)
+    // The frame that is left is the one the whole clip has there.
+    const whole = await readVideo(ctx, { file_path: 'pattern.mkv', start: 2.8125, end: 2.8125 })
+    expect(frames[0]!.attachmentId).toBe(whole.frames[0]!.attachmentId)
     await ctx.fiber.dispose()
   })
 
@@ -490,6 +558,126 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
 function speechConfig(program: string, speechMaxSeconds = 600): ToolFs.Config {
   return { speechProgram: program, speechModel: join(dir, 'no-model'), speechVadModel: join(dir, 'no-vad.onnx'), speechMaxSeconds }
 }
+
+/**
+ * Where the thumbnail at a row and a column of a sheet lies, both counted from 0: four pixels of black lie between
+ * every two thumbnails and around them all.
+ * @param size - the size of each thumbnail, band included.
+ * @returns the thumbnail's picture, under its band of twenty pixels, and where the thumbnail starts.
+ */
+function tileAt(size: { width: number; height: number }, row: number, column: number): { picture: Region; origin: Pick<Region, 'x' | 'y'> } {
+  const origin = { x: 4 + column * (size.width + 4), y: 4 + row * (size.height + 4) }
+  return { picture: { x: origin.x, y: origin.y + 20, width: size.width, height: size.height - 20 }, origin }
+}
+
+describe.skipIf(!HAS_FFMPEG)('an overview read over the real ffmpeg', () => {
+  /**
+   * A thumbnail of the 320x240 clips on a sheet of the default width: a picture of 312 by 234 under a band of twenty
+   * pixels, on a canvas of rows in fours. Four of them and the gaps are 1268 pixels, within the 1280 of the default.
+   */
+  const WHOLE = { width: 312, height: 256 }
+
+  it('puts the thumbnails of a read on one sheet, each where the list says and with its second above it', async () => {
+    const ctx = await toolStack()
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'colours.mp4', frames: 6, overview: true })
+    expect(isError).toBe(false)
+    expect(text).toContain(
+      `; ${PER_SHOT}\n6 thumbnails follow on 1 image, a sheet of 4 columns read left to right and top to bottom, each with its time in seconds in a band above its picture. `
+      + 'Their times, by row:\nrow 1: 0.5 s, 1.5 s, 2.5 s, 3.5 s\nrow 2: 4.5 s, 5.5 s\n</content>',
+    )
+    // One image, the sheet: four thumbnails across and two rows of them, with the gaps.
+    expect(frames).toEqual([expect.objectContaining({ mediaType: 'image/jpeg', width: 1268, height: 2 * 256 + 3 * 4, name: 'colours.mp4 overview 1.jpg' })])
+    const sheet = frames[0]!
+    const places = [[0, 0], [0, 1], [0, 2], [0, 3], [1, 0], [1, 1], [1, 2], [1, 3]] as const
+    const colours = await Promise.all(places.map(([row, column]) => colourOf(ctx, sheet, tileAt(WHOLE, row, column).picture)))
+    // The clip is red, green and blue for two seconds each; the last row has two cells nothing was put in.
+    expect(colours).toEqual(['red', 'red', 'green', 'green', 'blue', 'blue', 'black', 'black'])
+    expect(await bandOf(ctx, sheet, 13, tileAt(WHOLE, 0, 0).origin)).toEqual(BAND_HALF_SECOND)
+    // Every thumbnail carries the band of the frame a read of that one instant returns.
+    for (const [index, at] of [0.5, 1.5, 2.5, 3.5, 4.5, 5.5].entries()) {
+      const single = await readVideo(ctx, { file_path: 'colours.mp4', start: at, end: at })
+      const [row, column] = places[index]!
+      expect(await bandOf(ctx, sheet, 13, tileAt(WHOLE, row, column).origin)).toEqual(await bandOf(ctx, single.frames[0]!, 13))
+    }
+    await ctx.fiber.dispose()
+  })
+
+  it('starts a second sheet after sixteen thumbnails, with only the row its thumbnails need', async () => {
+    const ctx = await toolStack()
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'colours.mp4', frames: 20, overview: true })
+    expect(isError).toBe(false)
+    expect(text).toContain('20 thumbnails follow on 2 images, in this order, each a sheet of 4 columns read left to right and top to bottom, ')
+    expect(text).toContain('Their times, by sheet and row:\nsheet 1, row 1: 0.143 s, 0.429 s, 0.714 s, 1 s\n')
+    expect(text).toContain('\nsheet 1, row 4: 3.571 s, 3.857 s, 4.167 s, 4.5 s\nsheet 2, row 1: 4.833 s, 5.167 s, 5.5 s, 5.833 s\n</content>')
+    expect(frames.map(frame => [frame.width, frame.height, frame.name])).toEqual([
+      [1268, 4 * 256 + 5 * 4, 'colours.mp4 overview 1.jpg'],
+      [1268, 256 + 2 * 4, 'colours.mp4 overview 2.jpg'],
+    ])
+    // The first and the last thumbnail of the first sheet, and the last of the second.
+    expect(await colourOf(ctx, frames[0]!, tileAt(WHOLE, 0, 0).picture)).toBe('red')
+    expect(await colourOf(ctx, frames[0]!, tileAt(WHOLE, 3, 3).picture)).toBe('blue')
+    expect(await colourOf(ctx, frames[1]!, tileAt(WHOLE, 0, 3).picture)).toBe('blue')
+    // The eighth instant is the first past the change at two seconds.
+    expect(await colourOf(ctx, frames[0]!, tileAt(WHOLE, 1, 2).picture)).toBe('red')
+    expect(await colourOf(ctx, frames[0]!, tileAt(WHOLE, 1, 3).picture)).toBe('green')
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps every thumbnail of a picture narrower than its time, whatever the length of each time', async () => {
+    const ctx = await toolStack()
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'narrow.mkv', frames: 5, overview: true })
+    expect(isError).toBe(false)
+    // Times of one and of three characters: handed thumbnails of two widths, ffmpeg starts the sheet over.
+    expect(text).toContain('Their times, by row:\nrow 1: 0.2 s, 0.6 s, 1 s, 1.4 s\nrow 2: 1.8 s\n</content>')
+    // Each thumbnail is as wide as the longest time, 36 pixels, over a picture of 32 rows.
+    const thumbnail = { width: 36, height: 52 }
+    expect(frames.map(frame => [frame.width, frame.height])).toEqual([[4 * 36 + 5 * 4, 2 * 52 + 3 * 4]])
+    const places = [[0, 0], [0, 1], [0, 2], [0, 3], [1, 0], [1, 1]] as const
+    const pictures = places.map(([row, column]) => ({ ...tileAt(thumbnail, row, column).picture, width: 32 }))
+    expect(await Promise.all(pictures.map(picture => colourOf(ctx, frames[0]!, picture)))).toEqual(['green', 'green', 'green', 'green', 'green', 'black'])
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps every thumbnail of a video whose pixel format changes part way', async (test) => {
+    if (!hasMixedClip) test.skip()
+    const ctx = await toolStack()
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'mixed.mkv', frames: 4, overview: true })
+    expect(isError).toBe(false)
+    expect(text).toContain('h264 video, 320x240 px, 10 fps, 4 s, no audio track\n')
+    expect(text).toContain('Their times, by row:\nrow 1: 0.5 s, 1.5 s, 2.5 s, 3.5 s\n</content>')
+    expect(frames.map(frame => [frame.width, frame.height])).toEqual([[1268, 256 + 2 * 4]])
+    // Thumbnails encoded as their pictures are stored would be 4:2:0 and then 4:4:4. Handed those, ffmpeg starts the
+    // sheet over at the third and exits with 0: the two green ones in the first two cells, and nothing in the others.
+    const colours = await Promise.all([0, 1, 2, 3].map(column => colourOf(ctx, frames[0]!, tileAt(WHOLE, 0, column).picture)))
+    expect(colours).toEqual(['red', 'red', 'green', 'green'])
+    // A read by frames returns each picture as it is stored, on either side of the change.
+    const byFrames = await readVideo(ctx, { file_path: 'mixed.mkv', frames: 2 })
+    expect(byFrames.isError).toBe(false)
+    expect(await Promise.all(byFrames.frames.map(frame => colourOf(ctx, frame)))).toEqual(['red', 'green'])
+    await ctx.fiber.dispose()
+  })
+
+  it('takes the width as that of a sheet, and narrows the thumbnails for a sheet to have no more pixels than an image may', async () => {
+    const ctx = await toolStack()
+    const half = await readVideo(ctx, { file_path: 'uneven.mp4', overview: true, width: 640 })
+    expect(half.isError).toBe(false)
+    // Sixteen thumbnails of 152 by 114 under their bands, one in every shot and more in the long ones: with the gaps,
+    // a sheet of 628 pixels, the widest on the grid that is no wider than the 640 asked for.
+    expect(half.text).toContain('16 thumbnails follow on 1 image, ')
+    expect(half.frames.map(frame => [frame.width, frame.height])).toEqual([[4 * 152 + 5 * 4, 4 * 136 + 5 * 4]])
+    await ctx.fiber.dispose()
+
+    const tight = await toolStack({ maxImagePixels: 300_000 })
+    const fitted = await readVideo(tight, { file_path: 'uneven.mp4', overview: true })
+    expect(fitted.isError).toBe(false)
+    expect(fitted.text).toContain('16 thumbnails follow on 1 image, ')
+    const [sheet] = fitted.frames
+    // At 312 pixels a thumbnail the sheet would have 1,323,792.
+    expect(sheet!.width * sheet!.height).toBeLessThanOrEqual(300_000)
+    expect(sheet!.width * sheet!.height).toBeGreaterThan(280_000)
+    await tight.fiber.dispose()
+  })
+})
 
 describe.skipIf(!HAS_FFMPEG)('what is said in the range of a read, over the real ffmpeg', () => {
   it('returns the frames and says that the host has no recognizer', async () => {

@@ -14,12 +14,21 @@
  */
 
 import { extname } from 'node:path'
+import type { Writable } from 'node:stream'
 import type { Context } from '@neo/cordis'
 import type { SubprocessHandle, SubprocessOutcome, SubprocessSpawnSpec } from '@neo/subprocess'
 import type { ToolExecution } from '@neo/tools'
 
 /** Grace period (ms) of the subprocess seam's terminate escalation. */
 const MEDIA_GRACE_MS = 2_000
+
+/**
+ * Time (ms) the write of a program's input is given to settle once the program has ended. A program that read
+ * everything read the end of its input before it ended, but word that the write is done can come after word of the
+ * exit: from a provider that runs the program elsewhere, both are answers of that host. Input whose write has not
+ * settled by then counts as cut.
+ */
+const INPUT_SETTLE_MS = 500
 
 /** Cap on stdout collected as text; a probe's answer is a few hundred bytes. */
 const COLLECTED_OUTPUT_MAX_BYTES = 64 * 1024
@@ -66,8 +75,13 @@ function ignoreOutcome(): void {}
  */
 type StdoutSink = (chunk: Uint8Array) => boolean | Promise<boolean>
 
-/** Where a program's stdout goes, and how long the program may take. */
+/** What a program reads, where its stdout goes, and how long the program may take. */
 interface MediaIo {
+  /**
+   * What the program reads from its standard input, which is closed after the last byte. Without it the program has
+   * no standard input.
+   */
+  input?: Uint8Array
   /** Receives stdout as it arrives. Without one, stdout is collected as bounded text. */
   sink?: StdoutSink
   /**
@@ -89,6 +103,11 @@ interface MediaRun {
    * ended with exit code 0 as that time ran out finished its work, and is not counted as stopped.
    */
   isOverTime: boolean
+  /**
+   * True when the program was given input and ended before all of it had been written to it. What it then wrote
+   * was made from part of its input, whatever its exit code says.
+   */
+  isInputCut: boolean
   /** True when the decoder refused a picture larger than the pixel bound it was given. */
   isOverPixelLimit: boolean
   /** The first line of what the program wrote to stderr, stripped of control characters and bounded; empty when it wrote nothing. */
@@ -136,6 +155,8 @@ export interface MediaJob {
   confinement: readonly string[]
   /** The arguments ffprobe and ffmpeg take ahead of the input. */
   guards: readonly string[]
+  /** Most pixels a picture the programs decode may have. */
+  maxPixels: number
   /** The file as ffmpeg addresses it. */
   input: string
   /** The container parser in use. */
@@ -234,6 +255,7 @@ export async function openMediaJob(ctx: Context, exec: ToolExecution, source: Me
     ffmpeg: { name: 'ffmpeg', path: ffmpeg, isConfined: true },
     confinement,
     guards: inputGuards(source.demuxer, source.maxPixels),
+    maxPixels: source.maxPixels,
     // `file:` keeps a path with a colon or a leading dash from being read as a protocol or an option.
     input: `file:${source.processPath}`,
     demuxer: source.demuxer,
@@ -349,23 +371,66 @@ export function takeSpeechTurn<T>(medium: Medium, signal: AbortSignal, work: () 
 }
 
 /**
- * Run a program to completion with a plain argv vector. stdout is collected as
- * bounded text, or handed to a sink chunk by chunk; a sink that returns false
- * has the process terminated and sees nothing more. `exec.signal` is
- * forwarded, so the tool timeout and caller cancellation terminate the process
- * tree. A program given a time of its own is terminated when that runs out,
- * which is reported in the result and is not the end of the call: the call
- * goes on unless it was cancelled as well. It returns or throws only once the
- * process has ended, so a turn is never handed on with a program still alive.
+ * Write a program its input and close it. A program that ends before it has
+ * read everything fails the write; how the program ended says why, so the
+ * failure is taken here instead of being thrown at the whole process, and the
+ * run tells of input that was cut.
+ * @param handle - the running program, spawned with a pipe for its input.
+ * @param input - the bytes to write.
+ */
+function feedInput(handle: SubprocessHandle, input: Uint8Array): void {
+  const { stdin } = handle
+  if (stdin === undefined) {
+    // Nothing can be written, and a program that waits for its input would never end.
+    handle.terminate()
+    return
+  }
+  stdin.on('error', ignoreOutcome)
+  stdin.end(input)
+}
+
+/**
+ * Wait, for a short while, until the write of a program's input has settled: it was finished, it failed, or the
+ * pipe was closed.
+ * @param stdin - the standard input of a program that has ended.
+ * @returns once the write settled, or the time given for it was up.
+ */
+async function inputSettled(stdin: Writable): Promise<void> {
+  if (stdin.writableFinished || stdin.destroyed) return
+  const settled = Promise.withResolvers<undefined>()
+  const settle = (): void => { settled.resolve(undefined) }
+  const endings = ['finish', 'error', 'close'] as const
+  for (const ending of endings) stdin.once(ending, settle)
+  const timer = setTimeout(settle, INPUT_SETTLE_MS)
+  try {
+    await settled.promise
+  } finally {
+    clearTimeout(timer)
+    for (const ending of endings) stdin.off(ending, settle)
+  }
+}
+
+/**
+ * Run a program to completion with a plain argv vector. Input, when there is
+ * any, is written to its standard input, which is then closed. stdout is
+ * collected as bounded text, or handed to a sink chunk by chunk; a sink that
+ * returns false has the process terminated and sees nothing more.
+ * `exec.signal` is forwarded, so the tool timeout and caller cancellation
+ * terminate the process tree. A program given a time of its own is terminated
+ * when that runs out, which is reported in the result and is not the end of
+ * the call: the call goes on unless it was cancelled as well. It returns or
+ * throws only once the process has ended, so a turn is never handed on with a
+ * program still alive.
  * @param job - the guards and execution context of this call.
  * @param program - the program to run.
  * @param args - its arguments; no shell layer exists.
- * @param io - where its stdout goes, and how long it may run.
- * @returns the exit code, the collected stdout text, a stderr excerpt, and whether the program was stopped.
+ * @param io - what it reads, where its stdout goes, and how long it may run.
+ * @returns the exit code, the collected stdout text, a stderr excerpt, and whether the program was stopped or its
+ *   input cut.
  */
 export async function runMediaProgram(job: MediaJob, program: MediaProgram, args: readonly string[], io: MediaIo = {}): Promise<MediaRun> {
   const { ctx, exec } = job
-  const { sink, maxMs } = io
+  const { input, sink, maxMs } = io
   // Read anew each time: a cancellation can arrive during any of the waits below.
   const isCancelled = (): boolean => exec.signal.aborted
   if (isCancelled()) throw abortedError(job.medium)
@@ -380,7 +445,7 @@ export async function runMediaProgram(job: MediaJob, program: MediaProgram, args
       argv: [...program.isConfined ? job.confinement : [], program.path, ...args],
       cwd: exec.agent?.session.header.cwd ?? process.cwd(),
       stdio: {
-        stdin: 'ignore',
+        stdin: input === undefined ? 'ignore' : 'pipe',
         stdout: sink === undefined ? { maxBytes: COLLECTED_OUTPUT_MAX_BYTES } : 'pipe',
         stderr: { maxBytes: MEDIA_STDERR_MAX_BYTES },
       },
@@ -396,6 +461,7 @@ export async function runMediaProgram(job: MediaJob, program: MediaProgram, args
     // The outcome is awaited only once the pipe is drained. A failure that settles it sooner must not go unobserved
     // meanwhile: an unhandled rejection ends the whole process, and no provider is bound to observe it itself.
     const gone = handle.done.then(ignoreOutcome, ignoreOutcome).finally(() => { clearTimeout(timer) })
+    if (input !== undefined) feedInput(handle, input)
     if (sink !== undefined && handle.stdout !== undefined) {
       try {
         // Drained to the end even once cut short: an unread pipe would hold the process open.
@@ -421,6 +487,12 @@ export async function runMediaProgram(job: MediaJob, program: MediaProgram, args
     if (isCancelled()) throw abortedError(job.medium)
     throw new Error(`${WORDING[job.medium].tool} could not run ${program.name}`, { cause: error })
   }
+  // A program reads the end of its input only once the last byte was written, so one that used all of it leaves the
+  // pipe finished, if not yet at the moment its exit is known. Whatever is still waiting to be written to a program
+  // that ended is given up.
+  if (input !== undefined && handle.stdin !== undefined) await inputSettled(handle.stdin)
+  const isInputCut = input !== undefined && handle.stdin?.writableFinished !== true
+  handle.stdin?.destroy()
   // A cancelled program ends like any other, with an exit code or a signal: only the signal tells them apart.
   if (isCancelled()) throw abortedError(job.medium)
   const stderr = handle.collected.stderr?.readFrom(0).text ?? ''
@@ -431,6 +503,7 @@ export async function runMediaProgram(job: MediaJob, program: MediaProgram, args
     isCutShort,
     // A terminated program ends with a signal or with a code other than 0.
     isOverTime: ranOverTime() && outcome.exitCode !== 0,
+    isInputCut,
     isOverPixelLimit: OVER_PIXEL_LIMIT.test(stderr),
     diagnostic: diagnosticLine(stderr, 'first'),
     closing: diagnosticLine(stderr, 'last'),
