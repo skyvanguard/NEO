@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@neo/cordis'
-import { AttachmentId, AttachmentStore } from '@neo/attachment'
+import { AttachmentError, AttachmentId, AttachmentStore } from '@neo/attachment'
 import type {
   FileAttachmentRef,
   ImageAttachmentLimits,
@@ -40,6 +40,9 @@ const SLOW_VIDEO: FileAttachmentRef = { ...VIDEO, attachmentId: AttachmentId(`sh
 
 /** A reference whose stored file is one byte longer than the reference says. */
 const LONGER_VIDEO: FileAttachmentRef = { ...VIDEO, attachmentId: AttachmentId(`sha256:${'d'.repeat(64)}`) }
+
+/** A reference whose stored file fails the store's integrity check. */
+const CORRUPT_VIDEO: FileAttachmentRef = { ...VIDEO, attachmentId: AttachmentId(`sha256:${'e'.repeat(64)}`) }
 
 const IMAGE: ImageAttachmentRef = {
   attachmentId: AttachmentId(`sha256:${'a'.repeat(64)}`),
@@ -81,6 +84,8 @@ class MemoryAttachmentStore extends AttachmentStore {
       case LONGER_VIDEO.attachmentId:
         // A store that does not check its bytes against the reference.
         return Promise.resolve({ ref, data: Uint8Array.of(...VIDEO_BYTES, 0) })
+      case CORRUPT_VIDEO.attachmentId:
+        return Promise.reject(new AttachmentError('attachment bytes do not match their reference', 'ATTACHMENT_CORRUPT'))
       default:
         return Promise.resolve({ ref, data: VIDEO_BYTES })
     }
@@ -248,6 +253,61 @@ describe('video input on a chat-completions route', () => {
     ])
   })
 
+
+  it('writes the video into its own message when pi-ai adds a user message for a tool result\u2019s image', async () => {
+    // A tool message carries text only on this protocol, so pi-ai sends the
+    // image of a tool result in a user message it adds after it. That is the
+    // one user message of a request body that no harness message stands for,
+    // and it sits before the video's message.
+    const call = CallId('call-1')
+    const history = [
+      user([text('Take a screenshot.')]),
+      assistant([{ type: 'tool-call', id: call, name: 'screenshot', arguments: '{}' }]),
+      user([{ type: 'tool-result', toolCallId: call, content: [text('captured'), { type: 'image', attachment: IMAGE }] }]),
+    ]
+    const server = await mockServer([{ events: textEvents }, { events: textEvents }])
+    const ctx = await boot(server)
+
+    expect(await watch(ctx, [...history, user([text('Now watch this clip.'), video])])).toEqual({ kind: 'stop' })
+    expect(await ask(ctx, [...history, user([text('Now watch this clip.')])])).toEqual({ kind: 'stop' })
+
+    const sent = sentMessages(server) as { role: string; content: unknown }[]
+    expect(sent.map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'user', 'user'])
+    expect(sent.at(-1)).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Now watch this clip.' },
+        { type: 'input_video', input_video: { data: VIDEO_BASE64 } },
+      ],
+    })
+    // The message pi-ai added holds the image and nothing of the video,
+    expect(sent.at(-2)).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'Attached image(s) from tool result:' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AQ==' } },
+      ],
+    })
+    // and everything before the video's message is what the same history is sent as without a video.
+    expect(sent.slice(0, -1)).toEqual((sentMessages(server, 1) as unknown[]).slice(0, -1))
+  })
+
+  it('cleans an unpaired surrogate in the video\u2019s message by replacing it, where pi-ai removes one', async () => {
+    const lone = `a${String.fromCharCode(0xD800)}b`
+    const server = await mockServer([{ events: textEvents }, { events: textEvents }])
+    const ctx = await boot(server)
+
+    await ask(ctx, [user([text(lone)])])
+    await watch(ctx, [user([text(lone), video])])
+
+    // Both are well-formed, which is what a provider needs. They differ
+    // because the video's message is written by this adapter and not by pi-ai.
+    expect(sentMessages(server, 0)).toEqual([{ role: 'user', content: 'ab' }])
+    expect(sentMessages(server, 1)).toEqual([{
+      role: 'user',
+      content: [{ type: 'text', text: 'a\uFFFDb' }, { type: 'input_video', input_video: { data: VIDEO_BASE64 } }],
+    }])
+  })
 })
 
 describe('a video block in a request of another purpose', () => {
@@ -390,6 +450,23 @@ describe('video input refused before any provider request', () => {
       },
     })
     expect(fileReads).toEqual([LONGER_VIDEO])
+    expect(server.requests).toEqual([])
+  })
+
+  it('sends nothing when the file cannot be read, and reports the store\u2019s message without its code', async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await boot(server)
+
+    const finish = await watch(ctx, [user([text('Watch.'), { type: 'video', attachment: CORRUPT_VIDEO }])])
+
+    // The store's `ATTACHMENT_CORRUPT` does not reach the finish. The seam
+    // keeps the code of a `HarnessError` only, and `AttachmentError` is not
+    // one, so the failure is `UNKNOWN` with the store's message.
+    expect(finish).toEqual({
+      kind: 'error',
+      failure: { code: 'UNKNOWN', message: 'attachment bytes do not match their reference' },
+    })
+    expect(fileReads).toEqual([CORRUPT_VIDEO])
     expect(server.requests).toEqual([])
   })
 
