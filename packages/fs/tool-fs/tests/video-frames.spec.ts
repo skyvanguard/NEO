@@ -4,8 +4,18 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { createFrameIndex, createTimestampReader, frameTimes, parseVideoProbe } from '../src/video-frames.ts'
+import { createFrameIndex, createLineReader, createTimestampReader, formatSeconds, frameTimes, parseVideoProbe, secondsText } from '../src/video-frames.ts'
 import { PROBE_JSON, STREAM } from './read-video-kit.ts'
+
+describe('secondsText', () => {
+  it('writes seconds to the millisecond, without trailing zeros, and formatSeconds adds the unit', () => {
+    expect(secondsText(12.3456)).toBe('12.346')
+    expect(secondsText(60)).toBe('60')
+    expect(secondsText(0.0004)).toBe('0')
+    expect(formatSeconds(12.3456)).toBe('12.346 s')
+    expect(formatSeconds(60)).toBe('60 s')
+  })
+})
 
 describe('frameTimes', () => {
   it('samples the midpoints of equal slices of the range', () => {
@@ -58,6 +68,25 @@ describe('createFrameIndex', () => {
 
   it('has no samples for a video without frames', () => {
     expect(index([1, 2], [])).toEqual([])
+  })
+})
+
+describe('createLineReader', () => {
+  const read = (maxChars: number, chunks: string[]) => {
+    const lines: string[] = []
+    const reader = createLineReader(maxChars, line => void lines.push(line))
+    for (const chunk of chunks) reader.push(Buffer.from(chunk))
+    reader.end()
+    return lines
+  }
+
+  it('hands over each line once it is whole, and the unfinished one at the end', () => {
+    expect(read(8, ['one\ntw', 'o\n\nthr', 'ee'])).toEqual(['one', 'two', '', 'three'])
+    expect(read(8, [])).toEqual([''])
+  })
+
+  it('skips a line longer than its bound, however many chunks it came in', () => {
+    expect(read(4, ['12345\nabcd\n', 'x'.repeat(50), 'x'.repeat(50), '\nlast'])).toEqual(['abcd', 'last'])
   })
 })
 

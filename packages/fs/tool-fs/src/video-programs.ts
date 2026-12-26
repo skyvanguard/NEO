@@ -1,17 +1,65 @@
 /**
- * The three things `read_video` asks of the host's ffprobe and ffmpeg over one
- * file: its facts, the timestamp of every frame, and one frame as a JPEG.
- * `media-programs.ts` finds the programs, bounds them and runs them.
+ * The four things `read_video` asks of the host's ffprobe and ffmpeg over one
+ * file: its facts, the timestamp of every frame, where its picture changes,
+ * and one frame as a JPEG. `media-programs.ts` finds the programs, bounds them
+ * and runs them.
  * @module @neo/tool-fs/src/video-programs
  */
 
 import { runMediaProgram, statedLength, unreadableError } from './media-programs.ts'
 import type { MediaJob } from './media-programs.ts'
-import { createFrameIndex, createTimestampReader, formatSeconds, parseVideoProbe } from './video-frames.ts'
+import { fitLabelledWidth, timeLabel } from './time-label.ts'
+import type { PictureSize } from './time-label.ts'
+import { createFrameIndex, createTimestampReader, formatSeconds, parseVideoProbe, secondsText } from './video-frames.ts'
 import type { FrameSample, ReadCaution, VideoProbe } from './video-frames.ts'
+import { createCutList, createSceneReader } from './video-shots.ts'
+import type { SceneCut } from './video-shots.ts'
 
 /** How long the last frame counts as on screen when the file states neither a duration nor a frame rate. */
 const UNRATED_FRAME_SECONDS = 0.001
+
+/**
+ * The longest a video is taken to run, in seconds: about 115 days. Every instant of a read lies within the length
+ * of its video, so this bounds them all, far below the 1e21 from which a number is written with an exponent. The
+ * digits drawn above a frame and the ones in the list ahead of the frames are then the same text.
+ */
+export const VIDEO_MAX_SECONDS = 10_000_000
+
+/**
+ * Side in pixels of the square every picture is scaled to before it is compared with the one before it. A cut shows
+ * at any size and in any shape, and a size that does not follow the picture's own keeps a very tall or very wide
+ * one from being enlarged: scaled to 160 wide at its own shape, a picture of 8x65500 took 504 MB.
+ */
+const CUT_SEARCH_SIDE = 160
+
+/** Lowest `scene` score, on ffmpeg's scale of 0 to 1, that counts as a cut. */
+const CUT_MIN_SCORE = 0.1
+
+/** The most pixels a JPEG image has along either side, as ffmpeg's encoder takes it. */
+const JPEG_MAX_SIDE = 65500
+
+/** What bounds the image of a frame. */
+export interface FrameSize {
+  /** The widest the picture may be, in pixels; a narrower video is not enlarged. */
+  width: number
+  /** The size of the video's picture as displayed, in pixels. */
+  video: PictureSize
+  /** The most pixels the image may have, the band above the picture included. */
+  maxPixels: number
+}
+
+/** What a search for the picture changes of a range found. */
+export interface CutSearch {
+  /** The cuts held, in ascending order of time: merged, inside the range and bounded, as a `CutList` holds them. */
+  cuts: SceneCut[]
+  /** How many cuts the range showed, those the bounded list no longer holds included. */
+  count: number
+  /**
+   * False when the pass stopped before the end of the range, because the program failed or was still running
+   * after the time it was given: nothing is then known of the rest of the range.
+   */
+  isComplete: boolean
+}
 
 /** The frames to decode for a read, and whether listing them went cleanly. */
 export interface FrameSampling {
@@ -63,14 +111,16 @@ async function listFrameTimes(job: MediaJob, startSeconds: number, onFrame: (fra
 }
 
 /**
- * How long the video runs, in seconds from the container's start.
+ * How long the video runs, in seconds from the container's start; at most
+ * {@link VIDEO_MAX_SECONDS}. A file that states more than that is taken to
+ * state nothing, and one whose frames run past it is refused.
  * @param job - the programs, guards and refusal wording of this call.
  * @param probe - what the probe established.
- * @returns the stated duration, or the one its frames show when the file states none.
+ * @returns the stated duration, or the one its frames show when the file states none that can be believed.
  */
 export async function videoLength(job: MediaJob, probe: VideoProbe): Promise<number> {
   const stated = statedLength(job, probe)
-  if (stated !== undefined) return stated
+  if (stated !== undefined && stated <= VIDEO_MAX_SECONDS) return stated
   // A file written to a pipe, as a browser's recorder writes it, states no duration: its frames show how far it goes.
   let last = Number.NEGATIVE_INFINITY
   await listFrameTimes(job, probe.startSeconds, (frameSeconds) => {
@@ -78,7 +128,7 @@ export async function videoLength(job: MediaJob, probe: VideoProbe): Promise<num
   })
   // The last frame stays on screen for one frame interval, or for an instant when the file states no rate either.
   const measured = last + (probe.stream.frameRate === undefined ? UNRATED_FRAME_SECONDS : 1 / probe.stream.frameRate)
-  if (!(measured > 0)) throw new Error(`${job.refusal}: its duration could not be determined`)
+  if (!(measured > 0 && measured <= VIDEO_MAX_SECONDS)) throw new Error(`${job.refusal}: its duration could not be determined`)
   return Math.round(measured * 1000) / 1000
 }
 
@@ -103,26 +153,85 @@ export async function sampleFrames(job: MediaJob, startSeconds: number, instants
 }
 
 /**
- * Decode one frame as a JPEG no wider than `width`.
+ * Find where the picture changes abruptly in a range, by decoding it at a
+ * small fixed size and comparing each picture with the one before it, in
+ * colour: on brightness alone, a cut between two pictures that are equally
+ * bright is not seen. Frames no other frame is built from are not decoded
+ * (`-skip_frame noref`): a cut still shows at the next frame that is. A pass
+ * that fails, or that is still running after `maxMs`, does not fail the read:
+ * it gives the cuts it printed until then and says that it did not finish.
+ * With no time to run in, the program is not started and the search is one
+ * that did not finish.
+ * @param job - the programs, guards and refusal wording of this call.
+ * @param start - where the range starts, in seconds from the start of the video.
+ * @param end - where the range ends, in seconds from the start of the video.
+ * @param maxMs - how long the pass may run, in milliseconds; zero or less when the call has no time left.
+ * @returns the cuts found, and whether the pass reached the end of the range.
+ */
+export async function findCuts(job: MediaJob, start: number, end: number, maxMs: number): Promise<CutSearch> {
+  const warn = (found: number, reason: string): void => {
+    job.ctx.logger.warn('read_video: the search for picture changes in "%s" stopped after %d were found: %s', job.displayPath, found, reason)
+  }
+  if (maxMs <= 0) {
+    warn(0, 'the call had no time left to start it')
+    return { cuts: [], count: 0, isComplete: false }
+  }
+  const list = createCutList(start, end)
+  const reader = createSceneReader(start, list.add)
+  // Seeking ahead of the input makes the printed times count from `start`.
+  const pass = await runMediaProgram(job, job.ffmpeg, [
+    '-nostdin', '-filter_threads', '1', ...job.guards, '-skip_frame', 'noref',
+    '-ss', start.toFixed(6), '-t', (end - start).toFixed(6), '-i', job.input,
+    '-map', '0:v:0', '-an', '-sn', '-dn',
+    '-vf', `scale=${CUT_SEARCH_SIDE}:${CUT_SEARCH_SIDE},format=rgb24,select='gte(scene,${CUT_MIN_SCORE})',metadata=print:key=lavfi.scene_score:file=-`,
+    '-f', 'null', '-',
+  ], {
+    sink: (chunk) => {
+      reader.push(chunk)
+      return true
+    },
+    maxMs,
+  })
+  if (pass.isOverPixelLimit) throw new Error(job.pixelRefusal)
+  // A pass stopped on its time ends with a code other than 0, like one that failed.
+  const isComplete = pass.exitCode === 0
+  // A program that was stopped may have been half way through a line.
+  if (isComplete) reader.end()
+  const search: CutSearch = { cuts: list.cuts(), count: list.count(), isComplete }
+  if (isComplete) return search
+  const failure = pass.diagnostic === '' ? 'the program gave no reason' : pass.diagnostic
+  warn(search.count, pass.isOverTime ? `it was still running after the ${Math.round(maxMs)} ms it was given` : failure)
+  return search
+}
+
+/**
+ * Decode one frame as a JPEG, with the instant it answers for written in a
+ * band above the picture. The picture is as wide as asked for, and narrower
+ * by as much as it takes for the image, band included, to be one a JPEG can
+ * hold and the deployment accepts.
  * @param job - the programs, guards and refusal wording of this call.
  * @param sample - the frame to decode, by its own timestamp.
- * @param width - the widest the JPEG may be; a narrower video is not enlarged.
+ * @param size - what bounds the image.
  * @param maxBytes - the most bytes one image may have; a larger frame is refused.
  * @returns the JPEG bytes; empty when the decoder produced no picture at that timestamp.
  */
-export async function grabFrame(job: MediaJob, sample: FrameSample, width: number, maxBytes: number): Promise<Uint8Array> {
+export async function grabFrame(job: MediaJob, sample: FrameSample, size: FrameSize, maxBytes: number): Promise<Uint8Array> {
   const chunks: Uint8Array[] = []
-  let size = 0
-  // Seeking to a frame's own timestamp decodes up to that frame and returns it. One thread each for the filter and the encoder.
+  let bytes = 0
+  const text = secondsText(sample.atSeconds)
+  const bounds = { maxPixels: size.maxPixels, maxSide: JPEG_MAX_SIDE }
+  const width = fitLabelledWidth(text, size.video, Math.min(size.width, size.video.width), bounds)
+  const label = timeLabel(text, width)
+  // Seeking to a frame's own timestamp decodes up to that frame and returns it. One thread each for the filters and the encoder.
   const grab = await runMediaProgram(job, job.ffmpeg, [
     '-nostdin', '-filter_threads', '1', ...job.guards, '-ss', Math.max(0, sample.frameSeconds).toFixed(6), '-i', job.input,
     '-map', '0:v:0', '-an', '-sn', '-dn', '-frames:v', '1',
-    '-vf', `scale=w='min(${width},iw)':h=-2`,
+    '-vf', `scale=w='min(${width},iw)':h=-2,${label.filters}`,
     '-threads', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1',
   ], {
     sink: (chunk) => {
-      size += chunk.byteLength
-      if (size > maxBytes) return false
+      bytes += chunk.byteLength
+      if (bytes > maxBytes) return false
       chunks.push(chunk)
       return true
     },

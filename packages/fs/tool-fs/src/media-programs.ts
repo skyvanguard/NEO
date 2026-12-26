@@ -66,10 +66,15 @@ function ignoreOutcome(): void {}
  */
 type StdoutSink = (chunk: Uint8Array) => boolean | Promise<boolean>
 
-/** Where a program's stdout goes. */
+/** Where a program's stdout goes, and how long the program may take. */
 interface MediaIo {
   /** Receives stdout as it arrives. Without one, stdout is collected as bounded text. */
   sink?: StdoutSink
+  /**
+   * How long the program may run, in milliseconds. One still running then is stopped, and its run says so. Without
+   * a bound only the end of the call stops a program.
+   */
+  maxMs?: number
 }
 
 /** What one finished program left behind. */
@@ -79,6 +84,11 @@ interface MediaRun {
   text: string
   /** True when the sink ended the program early. */
   isCutShort: boolean
+  /**
+   * True when the program was stopped because it was still running after the time it was given. A program that
+   * ended with exit code 0 as that time ran out finished its work, and is not counted as stopped.
+   */
+  isOverTime: boolean
   /** True when the decoder refused a picture larger than the pixel bound it was given. */
   isOverPixelLimit: boolean
   /** The first line of what the program wrote to stderr, stripped of control characters and bounded; empty when it wrote nothing. */
@@ -285,23 +295,28 @@ export function takeSpeechTurn<T>(medium: Medium, signal: AbortSignal, work: () 
  * bounded text, or handed to a sink chunk by chunk; a sink that returns false
  * has the process terminated and sees nothing more. `exec.signal` is
  * forwarded, so the tool timeout and caller cancellation terminate the process
- * tree. It returns or throws only once the process has ended, so a turn is
- * never handed on with a program still alive.
+ * tree. A program given a time of its own is terminated when that runs out,
+ * which is reported in the result and is not the end of the call: the call
+ * goes on unless it was cancelled as well. It returns or throws only once the
+ * process has ended, so a turn is never handed on with a program still alive.
  * @param job - the guards and execution context of this call.
  * @param program - the program to run.
  * @param args - its arguments; no shell layer exists.
- * @param io - where its stdout goes.
- * @returns the exit code, the collected stdout text, and a stderr excerpt.
+ * @param io - where its stdout goes, and how long it may run.
+ * @returns the exit code, the collected stdout text, a stderr excerpt, and whether the program was stopped.
  */
 export async function runMediaProgram(job: MediaJob, program: MediaProgram, args: readonly string[], io: MediaIo = {}): Promise<MediaRun> {
   const { ctx, exec } = job
-  const { sink } = io
+  const { sink, maxMs } = io
   // Read anew each time: a cancellation can arrive during any of the waits below.
   const isCancelled = (): boolean => exec.signal.aborted
   if (isCancelled()) throw abortedError(job.medium)
   let handle: SubprocessHandle
   let outcome: SubprocessOutcome
   let isCutShort = false
+  let isOverTime = false
+  // Set from a timer, so it too is read anew each time.
+  const ranOverTime = (): boolean => isOverTime
   try {
     handle = ctx.subprocess.spawn({
       argv: [...program.isConfined ? job.confinement : [], program.path, ...args],
@@ -314,9 +329,15 @@ export async function runMediaProgram(job: MediaJob, program: MediaProgram, args
       graceMs: MEDIA_GRACE_MS,
       signal: exec.signal,
     } satisfies SubprocessSpawnSpec)
+    const timer = maxMs === undefined
+      ? undefined
+      : setTimeout(() => {
+        isOverTime = true
+        handle.terminate()
+      }, maxMs)
     // The outcome is awaited only once the pipe is drained. A failure that settles it sooner must not go unobserved
     // meanwhile: an unhandled rejection ends the whole process, and no provider is bound to observe it itself.
-    const gone = handle.done.then(ignoreOutcome, ignoreOutcome)
+    const gone = handle.done.then(ignoreOutcome, ignoreOutcome).finally(() => { clearTimeout(timer) })
     if (sink !== undefined && handle.stdout !== undefined) {
       try {
         // Drained to the end even once cut short: an unread pipe would hold the process open.
@@ -327,8 +348,8 @@ export async function runMediaProgram(job: MediaJob, program: MediaProgram, args
           }
         }
       } catch (error: unknown) {
-        // A provider may close the pipe under a terminated process: that is the cut asked for, not a failure.
-        if (!isCutShort) {
+        // A provider may close the pipe under a terminated process: that is the stop asked for, not a failure.
+        if (!isCutShort && !ranOverTime()) {
           // The pipe failed by itself, or under a cancelled call. Nothing more will be read, so the program is not
           // left running, and the failure is reported only once it is gone.
           handle.terminate()
@@ -350,6 +371,8 @@ export async function runMediaProgram(job: MediaJob, program: MediaProgram, args
     exitCode: outcome.exitCode ?? 1,
     text: handle.collected.stdout?.readFrom(0).text ?? '',
     isCutShort,
+    // A terminated program ends with a signal or with a code other than 0.
+    isOverTime: ranOverTime() && outcome.exitCode !== 0,
     isOverPixelLimit: OVER_PIXEL_LIMIT.test(stderr),
     diagnostic: diagnosticLine(stderr, 'first'),
     closing: diagnosticLine(stderr, 'last'),
