@@ -14,12 +14,21 @@
  */
 
 import { extname } from 'node:path'
+import type { Writable } from 'node:stream'
 import type { Context } from '@neo/cordis'
 import type { SubprocessHandle, SubprocessOutcome, SubprocessSpawnSpec } from '@neo/subprocess'
 import type { ToolExecution } from '@neo/tools'
 
 /** Grace period (ms) of the subprocess seam's terminate escalation. */
 const MEDIA_GRACE_MS = 2_000
+
+/**
+ * Time (ms) the write of a program's input is given to settle once the program has ended. A program that read
+ * everything read the end of its input before it ended, but word that the write is done can come after word of the
+ * exit: from a provider that runs the program elsewhere, both are answers of that host. Input whose write has not
+ * settled by then counts as cut.
+ */
+const INPUT_SETTLE_MS = 500
 
 /** Cap on stdout collected as text; a probe's answer is a few hundred bytes. */
 const COLLECTED_OUTPUT_MAX_BYTES = 64 * 1024
@@ -381,6 +390,27 @@ function feedInput(handle: SubprocessHandle, input: Uint8Array): void {
 }
 
 /**
+ * Wait, for a short while, until the write of a program's input has settled: it was finished, it failed, or the
+ * pipe was closed.
+ * @param stdin - the standard input of a program that has ended.
+ * @returns once the write settled, or the time given for it was up.
+ */
+async function inputSettled(stdin: Writable): Promise<void> {
+  if (stdin.writableFinished || stdin.destroyed) return
+  const settled = Promise.withResolvers<undefined>()
+  const settle = (): void => { settled.resolve(undefined) }
+  const endings = ['finish', 'error', 'close'] as const
+  for (const ending of endings) stdin.once(ending, settle)
+  const timer = setTimeout(settle, INPUT_SETTLE_MS)
+  try {
+    await settled.promise
+  } finally {
+    clearTimeout(timer)
+    for (const ending of endings) stdin.off(ending, settle)
+  }
+}
+
+/**
  * Run a program to completion with a plain argv vector. Input, when there is
  * any, is written to its standard input, which is then closed. stdout is
  * collected as bounded text, or handed to a sink chunk by chunk; a sink that
@@ -457,8 +487,10 @@ export async function runMediaProgram(job: MediaJob, program: MediaProgram, args
     if (isCancelled()) throw abortedError(job.medium)
     throw new Error(`${WORDING[job.medium].tool} could not run ${program.name}`, { cause: error })
   }
-  // A program reads the end of its input only once the last byte was written, so one that used all of it left the
-  // pipe finished. Whatever is still waiting to be written to a program that ended is given up.
+  // A program reads the end of its input only once the last byte was written, so one that used all of it leaves the
+  // pipe finished, if not yet at the moment its exit is known. Whatever is still waiting to be written to a program
+  // that ended is given up.
+  if (input !== undefined && handle.stdin !== undefined) await inputSettled(handle.stdin)
   const isInputCut = input !== undefined && handle.stdin?.writableFinished !== true
   handle.stdin?.destroy()
   // A cancelled program ends like any other, with an exit code or a signal: only the signal tells them apart.

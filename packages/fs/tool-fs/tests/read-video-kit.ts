@@ -132,6 +132,11 @@ export interface ScriptedRun {
   breaksInput?: Error
   /** The program never takes its input: the write is still waiting when the process ends. */
   stallsInput?: boolean
+  /**
+   * The program takes all of its input, and word that the write is done comes a moment after the process has ended,
+   * as it does from a host that is asked for both.
+   */
+  confirmsInputLate?: boolean
 }
 
 /**
@@ -205,7 +210,9 @@ export class FakeSubprocess extends SubprocessRuntime {
         },
         final: (finished) => {
           this.fed.push(Buffer.concat(taken))
-          finished()
+          // The process settles on the next turn of the timers; this is well past it.
+          if (run.confirmsInputLate === true) setTimeout(finished, 30)
+          else finished()
         },
       })
     const text = chunks.map(chunk => (typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))).join('')

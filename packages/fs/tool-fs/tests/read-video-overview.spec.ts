@@ -463,6 +463,17 @@ describe('a sheet that cannot be put together', () => {
     expect(subprocess.fed).toEqual([])
   })
 
+  it('takes a sheet whose thumbnails were all read, though word of that comes after the program has ended', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    // A host that runs the program elsewhere answers for the exit and for the end of the write separately.
+    subprocess.handler = tiles({ confirmsInputLate: true, stdout: [JPEG_16X16] })
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', overview: true, frames: 2 })
+    expect(result.isError).toBe(false)
+    expect(result.content.map(block => block.type)).toEqual(['text', 'image'])
+    expect(subprocess.fed).toEqual([Buffer.concat([JPEG_16X16, JPEG_16X16])])
+  })
+
   it('refuses a sheet made from part of its thumbnails, whatever the exit code says', async () => {
     const path = await clip()
     const { ctx, subprocess } = await setup()
