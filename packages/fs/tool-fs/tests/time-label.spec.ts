@@ -1,12 +1,12 @@
 /**
  * The time `read_video` writes above a frame: the ffmpeg filters that add the
- * band and draw the digits, the room they take, and how wide a frame can be
- * for the picture and the band to fit an image. `read-video.e2e.ts` runs the
- * filters through the host's ffmpeg.
+ * band and draw the digits, the room they take, how wide a frame can be for
+ * the picture and the band to fit an image, and the one size several frames
+ * are cut to. `read-video.e2e.ts` runs the filters through the host's ffmpeg.
  */
 
 import { describe, expect, it } from 'vitest'
-import { fitLabelledWidth, labelledSize, timeLabel } from '../src/time-label.ts'
+import { fitLabelledWidth, isWithin, labelledSize, timeLabel, uniformCut } from '../src/time-label.ts'
 
 /** The `drawbox` filters of a label, as their `x:y:w:h`. */
 function boxes(filters: string): string[] {
@@ -77,6 +77,41 @@ describe('timeLabel', () => {
   it('gives no room to a character it has no glyph for', () => {
     expect(timeLabel('1 s', 600)).toEqual(timeLabel('1', 600))
     expect(boxes(timeLabel('', 600).filters)).toEqual([])
+  })
+})
+
+describe('a frame cut to a size it shares with others', () => {
+  it('is put on a canvas of exactly that size, with the band and the digits where they always are', () => {
+    const free = timeLabel('1', 600)
+    const fixed = timeLabel('1', 600, { width: 640, height: 400 })
+    expect(fixed.filters.split(',drawbox=')[0]).toBe('pad=w=640:h=400:x=0:y=20:color=black')
+    expect(fixed.filters.split(',drawbox=').slice(1)).toEqual(free.filters.split(',drawbox=').slice(1))
+    expect([fixed.bandHeight, fixed.minWidth]).toEqual([free.bandHeight, free.minWidth])
+  })
+
+  it('has the picture at that width and a canvas with room for the longest of the times', () => {
+    // Pictures of 40 pixels: `2.5` takes 36 of the canvas and `12.5` takes 48.
+    expect(uniformCut(['2.5', '12.5'], { width: 640, height: 360 }, 40)).toEqual({ picture: { width: 40, height: 22 }, canvas: { width: 48, height: 44 } })
+    expect(uniformCut(['12.5', '2.5'], { width: 640, height: 360 }, 40).canvas).toEqual({ width: 48, height: 44 })
+    // A picture wider than every time is the width of the canvas.
+    expect(uniformCut(['2.5', '12.5'], { width: 640, height: 360 }, 320)).toEqual({ picture: { width: 320, height: 180 }, canvas: { width: 320, height: 200 } })
+  })
+
+  it('is, for one frame, the size that frame comes out as by itself', () => {
+    const picture = { width: 896, height: 504 }
+    expect(uniformCut(['30'], picture, 449).canvas).toEqual(labelledSize('30', picture, 449))
+    expect(uniformCut(['30'], picture, 449).picture).toEqual({ width: 449, height: 252 })
+  })
+})
+
+describe('isWithin', () => {
+  it('holds an image to the pixels it may have and to its longest side, each bound included', () => {
+    const bounds = { maxPixels: 10_000, maxSide: 200 }
+    expect(isWithin({ width: 100, height: 100 }, bounds)).toBe(true)
+    expect(isWithin({ width: 200, height: 50 }, bounds)).toBe(true)
+    expect(isWithin({ width: 101, height: 100 }, bounds)).toBe(false)
+    expect(isWithin({ width: 201, height: 10 }, bounds)).toBe(false)
+    expect(isWithin({ width: 10, height: 201 }, bounds)).toBe(false)
   })
 })
 
