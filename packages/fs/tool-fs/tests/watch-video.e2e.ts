@@ -69,6 +69,8 @@ beforeAll(async () => {
   )
   // The same six seconds in a container whose clock starts at 100 s.
   ffmpeg('-i', 'colours.mp4', '-c', 'copy', '-output_ts_offset', '100', 'late.mkv')
+  // The same six seconds of picture under ten seconds of sound: the file runs four seconds longer than its picture.
+  ffmpeg('-i', 'colours.mp4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=10', '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', 'longsound.mp4')
   // A picture with an odd width and an odd height.
   ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=323x241:r=10:d=3', '-c:v', 'mpeg4', '-q:v', '4', 'odd.mkv')
   // A picture taller than a clip is.
@@ -80,14 +82,17 @@ beforeAll(async () => {
     // ffmpeg before 6.0 has no -display_rotation; the rotation test skips itself.
   }
   try {
-    // The six seconds of colours storing one frame per colour: at 0 s, 2 s and 4 s. Screen recorders write files like it.
+    // The six seconds of colours storing one frame per colour, at 0 s, 2 s and 4 s, each held for two seconds. Screen recorders
+    // write files like it.
     ffmpeg(
       ...colour('red'), ...colour('green'), ...colour('blue'),
-      '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0,mpdecimate[v]', '-map', '[v]', '-fps_mode', 'vfr', '-c:v', 'mpeg4', '-q:v', '2', 'held.mp4',
+      '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0,mpdecimate[v]', '-map', '[v]', '-fps_mode', 'vfr', '-c:v', 'mpeg4', '-q:v', '2',
+      // Without this the last frame is stored as lasting a tenth of a second and the file as running 4.1 s.
+      '-bsf:v', 'setts=duration=2/TB', 'held.mp4',
     )
     hasHeldVideo = true
   } catch {
-    // ffmpeg before 5.1 has no -fps_mode; the held-picture test skips itself.
+    // ffmpeg before 5.1 has no -fps_mode; the held-picture tests skip themselves.
   }
 }, 120_000)
 
@@ -330,28 +335,25 @@ describe.skipIf(!HAS_ENCODER)('watch_video over the real ffmpeg', () => {
 })
 
 describe.skipIf(!HAS_ENCODER)('a video that stores a picture only when it changes', () => {
-  // Two known limits, written down in the README: `held.mp4` stores its pictures at 0 s, 2 s and 4 s.
-  it('opens its clip at the first picture stored in the stretch, not at the one on screen when the stretch starts', async ({ skip }) => {
+  // `held.mp4` stores its pictures at 0 s, 2 s and 4 s and runs six seconds.
+  it('opens its clip with the picture on screen when the stretch starts, at second zero of the clip', async ({ skip }) => {
     if (!hasHeldVideo) skip()
     const { ctx } = await toolStack()
     const watched = await watchVideo(ctx, { file_path: 'held.mp4', question: QUESTION, start: 1, end: 3 })
     expect(watched.isError).toBe(false)
     const ref = watched.ref as FileAttachmentRef
-    // Red is on screen from 1 s to 2 s of the video and the clip does not show it: every picture is the green stored at 2 s.
-    expect(await coloursOf(ctx, ref)).toEqual(['green', 'green', 'green', 'green'])
-    // And the clock of the clip starts at one second, where its first picture is, not at zero.
-    expect((await clipFacts(ctx, ref)).times).toEqual([1, 1.25, 1.5, 1.75])
+    // Red is on screen from 1 s to 2 s of the video, though it was stored at 0 s, and green after it.
+    expect(await coloursOf(ctx, ref)).toEqual([...Array<string>(4).fill('red'), ...Array<string>(4).fill('green')])
+    expect((await clipFacts(ctx, ref)).times).toEqual([0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75])
     await ctx.fiber.dispose()
   })
 
-  it('refuses a stretch in which no picture is stored, and sends nothing', async ({ skip }) => {
+  it('shows the picture that is held through a stretch in which none is stored', async ({ skip }) => {
     if (!hasHeldVideo) skip()
-    const { ctx, adapter } = await toolStack()
+    const { ctx } = await toolStack()
     const watched = await watchVideo(ctx, { file_path: 'held.mp4', question: QUESTION, start: 0.5, end: 1.5 })
-    expect(watched.isError).toBe(true)
-    expect(watched.text).toMatch(/cannot watch ".*held\.mp4": the video stores no picture from 0\.5 s to 1\.5 s, so there is no clip/)
-    expect(watched.text).toContain('so there is no clip to watch; what is on screen then was stored earlier and does not change, and read_video shows it')
-    expect(adapter.requests).toEqual([])
+    expect(watched.isError).toBe(false)
+    expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual(Array<string>(4).fill('red'))
     await ctx.fiber.dispose()
   })
 
@@ -362,6 +364,42 @@ describe.skipIf(!HAS_ENCODER)('a video that stores a picture only when it change
     expect(watched.isError).toBe(false)
     // Red from 0 s to 2 s and green from 2 s to 3 s, four pictures a second.
     expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual([...Array<string>(8).fill('red'), ...Array<string>(4).fill('green')])
+    await ctx.fiber.dispose()
+  })
+
+  it('holds the last picture the file stores to the end of a stretch that contains it', async ({ skip }) => {
+    if (!hasHeldVideo) skip()
+    const { ctx } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'held.mp4', question: QUESTION, start: 2.5, end: 6 })
+    expect(watched.isError).toBe(false)
+    const ref = watched.ref as FileAttachmentRef
+    // Green until 4 s of the video and the blue stored then until 6 s: fourteen pictures in three and a half seconds.
+    expect(await coloursOf(ctx, ref)).toEqual([...Array<string>(6).fill('green'), ...Array<string>(8).fill('blue')])
+    expect((await clipFacts(ctx, ref)).times).toHaveLength(14)
+    await ctx.fiber.dispose()
+  })
+
+  it('shows the last picture the file stores in a stretch that starts after it', async ({ skip }) => {
+    if (!hasHeldVideo) skip()
+    const { ctx } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'held.mp4', question: QUESTION, start: 4.5, end: 6 })
+    expect(watched.isError).toBe(false)
+    expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual(Array<string>(6).fill('blue'))
+    await ctx.fiber.dispose()
+  })
+})
+
+describe.skipIf(!HAS_ENCODER)('a file that runs longer than its picture', () => {
+  it('holds the last picture to the end of a stretch that starts while there is one', async () => {
+    const { ctx } = await toolStack()
+    // `longsound.mp4` has six seconds of picture under ten of sound, and states ten.
+    const watched = await watchVideo(ctx, { file_path: 'longsound.mp4', question: QUESTION, start: 5, end: 10 })
+    expect(watched.isError).toBe(false)
+    expect(watched.text).toContain('Watched as video from 5 s to 10 s; the whole video runs 10 s.')
+    const ref = watched.ref as FileAttachmentRef
+    // One second of blue from the file and four seconds of it held: five seconds at four pictures a second.
+    expect(await coloursOf(ctx, ref)).toEqual(Array<string>(20).fill('blue'))
+    expect((await clipFacts(ctx, ref)).streams.map(stream => stream.codec_type)).toEqual(['video'])
     await ctx.fiber.dispose()
   })
 })

@@ -252,9 +252,10 @@ ${ANSWER}
         '-of', 'json', `file:${path}`,
       ],
       [
-        ...CONFINED, '/usr/bin/ffmpeg', '-nostdin', '-filter_threads', '1', ...guards, '-ss', '10.000000', '-i', `file:${path}`,
+        ...CONFINED, '/usr/bin/ffmpeg', '-nostdin', '-filter_threads', '1', ...guards, '-noaccurate_seek', '-ss', '10.000000', '-i', `file:${path}`,
         '-t', '15.500000', '-map', '0:v:0', '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
-        '-vf', 'fps=4,scale=-2:\'2*trunc(min(360,ih)/2)\'',
+        // The picture is held from second zero of the clip and to the end of the stretch, which is second 25.5 of the video.
+        '-vf', 'fps=4:eof_action=pass,tpad=stop_mode=clone:stop_duration=25.500000,fps=4:start_time=0,scale=-2:\'2*trunc(min(360,ih)/2)\'',
         '-threads', '1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'matroska', 'pipe:1',
       ],
     ])
@@ -278,7 +279,7 @@ ${ANSWER}
     expect(result.isError).toBe(false)
     expect(subprocess.spawns.map(spec => spec.argv[0])).toEqual(['/usr/bin/ffprobe', '/usr/bin/ffmpeg'])
     const cut = subprocess.spawns.find(isClipCut)
-    expect(cut?.argv).toContain('fps=2,scale=-2:\'2*trunc(min(241,ih)/2)\'')
+    expect(cut?.argv).toContain('fps=2:eof_action=pass,tpad=stop_mode=clone:stop_duration=20.000000,fps=2:start_time=0,scale=-2:\'2*trunc(min(241,ih)/2)\'')
     // The height the clip comes out at, even, and the rate it was cut at.
     expect(result.value).toMatchObject({ clip: { height: 240, fps: 2 } })
   })
@@ -519,12 +520,12 @@ describe('a clip that cannot be cut', () => {
     expect(message).toMatch(new RegExp(`cannot watch "${path.replaceAll('\\', '\\\\')}": no clip could be cut of 0 s to 20 s$`))
   })
 
-  it('refuses a stretch the video stores no picture in, and says read_video shows what is on screen then', async () => {
+  it('refuses a stretch the video has no picture in, and says to ask for an earlier one', async () => {
     // What ffmpeg writes then, and ends well: the header of a Matroska file and no group of pictures.
     const { path, message } = await failing({ stdout: [CLIP.subarray(0, 6), CLIP.subarray(10)] })
     expect(message).toContain(
-      `cannot watch "${path}": the video stores no picture from 0 s to 20 s, so there is no clip to watch; `
-      + 'what is on screen then was stored earlier and does not change, and read_video shows it',
+      `cannot watch "${path}": the video has no picture from 0 s to 20 s, so there is no clip to watch; `
+      + 'its picture ends before that stretch, so ask for an earlier range',
     )
   })
 

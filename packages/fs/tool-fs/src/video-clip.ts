@@ -22,7 +22,7 @@ const MISSING_ENCODER = /Unknown encoder/
 
 /**
  * What opens every group of pictures in a Matroska file. ffmpeg ends well, with a header and no such group, when the
- * stretch holds no picture to encode: that file is no clip.
+ * picture of the file ends before the stretch does: that file is no clip.
  */
 const MATROSKA_CLUSTER_ID = Buffer.from([0x1F, 0x43, 0xB6, 0x75])
 
@@ -121,11 +121,29 @@ function clipRange(job: MediaJob, request: ClipRequest, durationSeconds: number)
 }
 
 /**
+ * The filters that turn what ffmpeg decodes into the pictures of a clip. The
+ * seek hands over every picture from the keyframe ahead of `start`, those
+ * before `start` at negative times. The first `fps` puts them at the clip's
+ * rate and, with `eof_action=pass`, keeps the last picture the file stores;
+ * `tpad` holds that picture for as long as the stretch can go on, which is
+ * always enough since the picture is at a time of zero or more, and `-t` ends
+ * the clip. The second `fps` drops what is before second zero and starts the
+ * clip with the picture on screen then. So a picture that the file stores once
+ * and holds is in the clip from its first second to its last.
+ * @param range - the stretch to encode.
+ * @param request - the rate of the clip.
+ * @returns the filter chain up to the scaling of the picture.
+ */
+function clipTiming(range: VideoRange, request: ClipRequest): string {
+  return `fps=${request.fps}:eof_action=pass,tpad=stop_mode=clone:stop_duration=${range.endSeconds.toFixed(6)},fps=${request.fps}:start_time=0`
+}
+
+/**
  * Encode one stretch of the video as a clip, into memory. Only the first
  * video stream is taken, and it is always encoded anew: scaled down to the
  * clip's height, at the clip's frame rate, as H.264 in Matroska. A clip that
  * outgrows `maxBytes` ends the program and is refused, and so is a stretch
- * the video stores no picture in.
+ * the file has no picture in.
  * @param job - the programs, guards and refusal wording of this call.
  * @param range - the stretch to encode.
  * @param request - the size, the rate and the byte bound of the clip.
@@ -134,13 +152,13 @@ function clipRange(job: MediaJob, request: ClipRequest, durationSeconds: number)
 async function encodeClip(job: MediaJob, range: VideoRange, request: ClipRequest): Promise<Uint8Array> {
   const chunks: Uint8Array[] = []
   let bytes = 0
-  // Seeking ahead of the input makes the clip's clock count from `start`. One thread each for the filters and the encoder, as for a frame.
+  // One thread each for the filters and the encoder, as for a frame.
   const run = await runMediaProgram(job, job.ffmpeg, [
-    '-nostdin', '-filter_threads', '1', ...job.guards, '-ss', range.startSeconds.toFixed(6), '-i', job.input,
+    '-nostdin', '-filter_threads', '1', ...job.guards, '-noaccurate_seek', '-ss', range.startSeconds.toFixed(6), '-i', job.input,
     '-t', (range.endSeconds - range.startSeconds).toFixed(6),
     '-map', '0:v:0', '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
     // The quotes keep the comma of `min()` from ending the filter; the height is halved and doubled to come out even.
-    '-vf', `fps=${request.fps},scale=-2:'2*trunc(min(${request.height},ih)/2)'`,
+    '-vf', `${clipTiming(range, request)},scale=-2:'2*trunc(min(${request.height},ih)/2)'`,
     '-threads', '1', '-c:v', CLIP_ENCODER, '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'matroska', 'pipe:1',
   ], {
     sink: (chunk) => {
@@ -163,11 +181,11 @@ async function encodeClip(job: MediaJob, range: VideoRange, request: ClipRequest
     throw new Error(`${refusal}: no clip could be cut of ${stretch}${run.diagnostic === '' ? '' : ` (${run.diagnostic})`}`)
   }
   const clip = Buffer.concat(chunks)
-  // A recording that stores a picture only when it changes has stretches without one: the seek drops the picture stored before them.
+  // A file can run on after its picture has ended, under a sound track that is longer: that stretch gives no picture to encode.
   if (!clip.includes(MATROSKA_CLUSTER_ID)) {
     throw new Error(
-      `${refusal}: the video stores no picture from ${stretch}, so there is no clip to watch; `
-      + 'what is on screen then was stored earlier and does not change, and read_video shows it',
+      `${refusal}: the video has no picture from ${stretch}, so there is no clip to watch; `
+      + 'its picture ends before that stretch, so ask for an earlier range',
     )
   }
   return clip
