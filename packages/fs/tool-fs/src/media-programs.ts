@@ -121,10 +121,13 @@ export interface MediaSource {
   maxPixels: number
 }
 
+/** What the programs of a read take from the call that runs them: its cancellation, and the session whose directory they start in. */
+export type MediaCall = Pick<ToolExecution, 'signal' | 'agent'>
+
 /** What every program of one call shares. */
 export interface MediaJob {
   ctx: Context
-  exec: ToolExecution
+  exec: MediaCall
   /** What the call takes from the file. */
   medium: Medium
   ffprobe: MediaProgram
@@ -154,14 +157,24 @@ export function abortedError(medium: Medium): Error {
   return new Error(`${WORDING[medium].tool} was aborted before completion (tool timeout or caller cancellation)`)
 }
 
+/**
+ * Make a piece of text safe to quote to the model on one line: control and
+ * format characters, which could redraw or reorder the text around the quote,
+ * become spaces, and what is left is cut at a length.
+ * @param text - what a program or an error said.
+ * @param maxChars - the most characters kept; a longer text ends in an ellipsis.
+ * @returns the text to quote.
+ */
+export function quotable(text: string, maxChars: number): string {
+  // Counted in whole characters, so the cut never leaves half of one behind.
+  const line = Array.from(text.replaceAll(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').trim())
+  return line.length > maxChars ? `${line.slice(0, maxChars).join('')}…` : line.join('')
+}
+
 /** One line of a program's stderr, the first or the last with anything on it, safe to quote to the model. */
 function diagnosticLine(stderr: string, from: 'first' | 'last'): string {
   const lines = stderr.split('\n').filter(candidate => candidate.trim().length > 0)
-  const chosen = (from === 'first' ? lines.at(0) : lines.at(-1)) ?? ''
-  // Control and format characters could redraw or reorder the text around the quote.
-  // Counted in whole characters, so the cut never leaves half of one behind.
-  const line = Array.from(chosen.replaceAll(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').trim())
-  return line.length > DIAGNOSTIC_MAX_CHARS ? `${line.slice(0, DIAGNOSTIC_MAX_CHARS).join('')}…` : line.join('')
+  return quotable((from === 'first' ? lines.at(0) : lines.at(-1)) ?? '', DIAGNOSTIC_MAX_CHARS)
 }
 
 /**
@@ -218,6 +231,42 @@ export async function openMediaJob(ctx: Context, exec: ToolExecution, source: Me
     displayPath: source.displayPath,
     refusal,
     pixelRefusal: `${refusal}: its pictures exceed the ${source.maxPixels} pixel limit for video frames`,
+  }
+}
+
+/** A job with a time of its own to end by. */
+export interface TimedJob {
+  /** The job to do the work under: it is cancelled when its call is, and when the time runs out. */
+  job: MediaJob
+  /**
+   * Whether the time ran out.
+   * @returns true once it has.
+   */
+  isOver(): boolean
+  /** Drop the timer; to be called once the work is done, whatever came of it. */
+  release(): void
+}
+
+/**
+ * Give a job a time of its own to end by, short of the end of its call. Under
+ * the job this returns, a turn that is being waited for is given up and a
+ * program that is running is stopped at that instant, as a cancelled call
+ * does to them, while the call itself goes on: its caller tells the two apart
+ * by asking the call's own job.
+ * @param job - the job of the call.
+ * @param deadlineAt - the instant to end by, on the clock of `performance.now()`.
+ * @returns the timed job; one whose instant is already past is over from the start.
+ */
+export function withDeadline(job: MediaJob, deadlineAt: number): TimedJob {
+  const own = new AbortController()
+  const leftMs = deadlineAt - performance.now()
+  if (leftMs <= 0) own.abort()
+  const timer = leftMs <= 0 ? undefined : setTimeout(() => { own.abort() }, leftMs)
+  const signal = AbortSignal.any([job.exec.signal, own.signal])
+  return {
+    job: { ...job, exec: { ...job.exec, signal } },
+    isOver: () => own.signal.aborted,
+    release: () => { clearTimeout(timer) },
   }
 }
 

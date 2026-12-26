@@ -19,8 +19,9 @@ import ToolRuntime, { RUN_CODE_NAME } from '@neo/tools'
 import LocalFileSystem from '@neo/fs-local'
 import * as ToolFs from '@neo/tool-fs'
 import {
-  AUDIO_DEFAULT_MAX_SECONDS, AUDIO_DEFAULT_THREADS, AUDIO_MAX_SECONDS, AUDIO_MIN_TIMEOUT_MS, audioDemuxerForPath, formatAudioReadOutput,
+  AUDIO_DEFAULT_MAX_SECONDS, AUDIO_DEFAULT_THREADS, AUDIO_MAX_SECONDS, audioDemuxerForPath, formatAudioReadOutput,
 } from '../src/read-audio.ts'
+import { SPEECH_MIN_TIMEOUT_MS } from '../src/audio-speech.ts'
 import { VIDEO_MAX_PIXELS } from '../src/read-video.ts'
 import {
   audioProbe, HEARD, programName, programsRun, readAudio, RECOGNIZER, RECOGNIZER_ARGS, recording, recordingFile, scratchCount, SEGMENTS,
@@ -558,7 +559,7 @@ describe('registration surface', () => {
     expect(ctx.tools.executionMode({
       signal: testToolSignal, callId: CallId('audio-parallel'), name: 'read_audio', arguments: { file_path: 'a.mp3' },
     })).toEqual({ kind: 'exclusive' })
-    expect(tool?.timeoutMs).toBe(AUDIO_MIN_TIMEOUT_MS)
+    expect(tool?.timeoutMs).toBe(SPEECH_MIN_TIMEOUT_MS)
     expect(tool?.presentCall?.({ file_path: 'demo.mp3' })).toEqual({
       card: 'generic',
       title: 'Read audio demo.mp3',
