@@ -1,0 +1,367 @@
+/**
+ * `watch_video` against the host's real ffmpeg and ffprobe, through the real
+ * subprocess, filesystem, attachment and session providers. The videos are
+ * generated here with ffmpeg's built-in sources, so no binary fixture is
+ * checked in, and the clip each call cuts is read back with ffprobe. The model
+ * is a scripted route, except in the last test, where the real `llm-pi-ai`
+ * adapter sends the clip to a loopback chat-completions server. The suite
+ * skips itself on a host without ffmpeg or whose ffmpeg has no libx264; no
+ * test needs a model or a network.
+ */
+
+import { execFileSync, spawnSync } from 'node:child_process'
+import type { ExecFileSyncOptions } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { Context } from '@neo/cordis'
+import type { FileAttachmentRef } from '@neo/attachment'
+import LocalAttachmentStore from '@neo/attachment-local'
+import LocalFileSystem from '@neo/fs-local'
+import { CallId, LlmRuntime } from '@neo/llm'
+import * as LlmPiAi from '@neo/llm-pi-ai'
+import SessionStore, { SessionId } from '@neo/session'
+import LocalSubprocessRuntime from '@neo/subprocess-local'
+import SystemPrompt from '@neo/system-prompt'
+import ToolRuntime from '@neo/tools'
+import * as ToolFs from '@neo/tool-fs'
+import { closeMockServers, mockServer, textEvents } from '../../../llm/llm-pi-ai/tests/mock-server.ts'
+import type { VideoWatchValue } from '../src/watch-video.ts'
+import { WatchAdapter } from './watch-video-kit.ts'
+
+const HAS_FFMPEG = spawnSync('ffmpeg', ['-version']).status === 0 && spawnSync('ffprobe', ['-version']).status === 0
+const HAS_ENCODER = HAS_FFMPEG && spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout.includes('libx264')
+
+const QUESTION = 'What does the picture show?'
+const KEY_ENV = 'WATCH_E2E_KEY'
+
+let dir: string
+let home: string
+/** True when this ffmpeg could write the quarter-turned video. */
+let hasTurnedVideo = false
+/** True when this ffmpeg could write the video that stores a frame only when the picture changes. */
+let hasHeldVideo = false
+
+function ffmpeg(...args: string[]): void {
+  execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-y', ...args], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] })
+}
+
+/** A solid colour for two seconds, as one lavfi input. */
+function colour(name: string): string[] {
+  return ['-f', 'lavfi', '-i', `color=c=${name}:s=320x240:r=10:d=2`]
+}
+
+beforeAll(async () => {
+  if (!HAS_ENCODER) return
+  dir = await mkdtemp(join(tmpdir(), 'neo-watch-video-e2e-'))
+  home = await mkdtemp(join(tmpdir(), 'neo-watch-video-e2e-home-'))
+  // Eight seconds of a moving pattern at 30 frames a second, with sound, a title and a chapter.
+  await writeFile(join(dir, 'chapters.txt'), ';FFMETADATA1\ntitle=Holiday at the lake\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=4000\ntitle=Arrival\n')
+  ffmpeg(
+    '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=8', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=8', '-i', 'chapters.txt',
+    '-map', '0:v', '-map', '1:a', '-map_metadata', '2', '-map_chapters', '2', '-c:v', 'mpeg4', '-q:v', '4', '-c:a', 'aac', 'pattern.mp4',
+  )
+  // Red, green, blue, two seconds each.
+  ffmpeg(
+    ...colour('red'), ...colour('green'), ...colour('blue'),
+    '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]', '-map', '[v]', '-c:v', 'mpeg4', '-q:v', '2', 'colours.mp4',
+  )
+  // The same six seconds in a container whose clock starts at 100 s.
+  ffmpeg('-i', 'colours.mp4', '-c', 'copy', '-output_ts_offset', '100', 'late.mkv')
+  // A picture with an odd width and an odd height.
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=323x241:r=10:d=3', '-c:v', 'mpeg4', '-q:v', '4', 'odd.mkv')
+  // A picture taller than a clip is.
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=10:d=2', '-c:v', 'mpeg4', '-q:v', '6', 'tall.mkv')
+  try {
+    ffmpeg('-display_rotation', '90', '-i', 'pattern.mp4', '-c', 'copy', '-an', '-t', '3', 'turned.mp4')
+    hasTurnedVideo = true
+  } catch {
+    // ffmpeg before 6.0 has no -display_rotation; the rotation test skips itself.
+  }
+  try {
+    // The six seconds of colours storing one frame per colour: at 0 s, 2 s and 4 s. Screen recorders write files like it.
+    ffmpeg(
+      ...colour('red'), ...colour('green'), ...colour('blue'),
+      '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0,mpdecimate[v]', '-map', '[v]', '-fps_mode', 'vfr', '-c:v', 'mpeg4', '-q:v', '2', 'held.mp4',
+    )
+    hasHeldVideo = true
+  } catch {
+    // ffmpeg before 5.1 has no -fps_mode; the held-picture test skips itself.
+  }
+}, 120_000)
+
+afterAll(async () => {
+  if (!HAS_ENCODER) return
+  await rm(dir, { recursive: true, force: true })
+  await rm(home, { recursive: true, force: true })
+})
+
+afterEach(async () => {
+  await closeMockServers()
+  vi.unstubAllEnvs()
+})
+
+/** What a test sets of the clip; the tool is on for twenty seconds a call in all of them. */
+type ClipSettings = Pick<ToolFs.Config, 'videoWatchHeight' | 'videoWatchFps' | 'videoWatchMaxBytes'>
+
+/** The part of a chat-completions body these tests read. */
+interface ChatBody {
+  messages: { role: string; content: { type: string; text?: string; input_video?: { data: string } }[] }[]
+}
+
+/** The real providers around a scripted route that declares video input. */
+async function toolStack(toolFs: ClipSettings = {}): Promise<{ ctx: Context; adapter: WatchAdapter }> {
+  const ctx = new Context()
+  await ctx.plugin(SystemPrompt)
+  await ctx.plugin(ToolRuntime, { mode: 'native' })
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(LocalFileSystem, { cwd: dir })
+  await ctx.plugin(LocalAttachmentStore, { neoHome: home })
+  await ctx.plugin(LocalSubprocessRuntime)
+  await ctx.plugin(LlmRuntime)
+  const adapter = new WatchAdapter()
+  ctx.llm.registerAdapter(['visual'], adapter)
+  await ctx.plugin(ToolFs, { videoWatchMaxSeconds: 20, ...toolFs })
+  return { ctx, adapter }
+}
+
+let callCounter = 0
+
+/** One call of the tool, by an agent on `route` whose session works in the directory of the suite. */
+async function watchVideo(ctx: Context, args: unknown, route = { provider: 'visual', model: 'watch-model' }) {
+  const id = ++callCounter
+  const session = ctx.sessions.create(SessionId(`watch-e2e-${id}`), { meta: { cwd: dir } })
+  const result = await ctx.tools.execute({
+    signal: new AbortController().signal,
+    callId: CallId(`watch-e2e-${id}`),
+    name: 'watch_video',
+    arguments: args,
+    agent: { options: route, session } as never,
+  })
+  const text = result.content.filter(block => block.type === 'text').map(block => (block as { text: string }).text).join('')
+  const record = session.events.find(event => event.type === 'video-watch/request')
+  const video = record?.type === 'video-watch/request' ? record.data.messages[0]?.content.find(block => block.type === 'video') : undefined
+  return {
+    isError: result.isError,
+    text,
+    value: (result.isError ? undefined : result.value) as VideoWatchValue | undefined,
+    /** The clip the request named, when one was sent. */
+    ref: (video as { attachment: FileAttachmentRef } | undefined)?.attachment,
+  }
+}
+
+/** What ffprobe reads in a stored clip. */
+interface ClipFacts {
+  format: { format_name: string; tags?: Record<string, string> }
+  streams: { codec_type: string; codec_name: string; pix_fmt: string; width: number; height: number; avg_frame_rate: string }[]
+  chapters: unknown[]
+  /** When each picture of the clip is shown, in seconds on the clock of the clip, in order. */
+  times: number[]
+}
+
+let clipCounter = 0
+
+/** Write a stored clip into the directory of the suite, where the programs can read it. */
+async function clipFile(ctx: Context, ref: FileAttachmentRef): Promise<string> {
+  const name = `stored-${++clipCounter}.mkv`
+  await writeFile(join(dir, name), (await ctx.attachments.readFile(ref)).data)
+  return name
+}
+
+/** Read a stored clip back with ffprobe. */
+async function clipFacts(ctx: Context, ref: FileAttachmentRef): Promise<ClipFacts> {
+  const name = await clipFile(ctx, ref)
+  const options: ExecFileSyncOptions = { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+  const shown = execFileSync('ffprobe', ['-v', 'error', '-show_format', '-show_streams', '-show_chapters', '-of', 'json', name], options) as string
+  const listed = execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', name], options) as string
+  const times = listed.trim().split(/\r?\n/).map(Number).toSorted((one, other) => one - other)
+  return { ...JSON.parse(shown) as Omit<ClipFacts, 'times'>, times }
+}
+
+/** Which of red, green and blue fills each picture of a stored clip, in the order the clip shows them. */
+async function coloursOf(ctx: Context, ref: FileAttachmentRef): Promise<string[]> {
+  const name = await clipFile(ctx, ref)
+  // Every picture averaged down to one pixel, three bytes each.
+  const pixels = execFileSync(
+    'ffmpeg',
+    ['-nostdin', '-v', 'error', '-i', name, '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+    { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] },
+  )
+  return Array.from({ length: pixels.length / 3 }, (_, picture) => {
+    const [red = 0, green = 0, blue = 0] = pixels.subarray(picture * 3, picture * 3 + 3)
+    if (red > green && red > blue) return 'red'
+    return green > blue ? 'green' : 'blue'
+  })
+}
+
+describe.skipIf(!HAS_ENCODER)('watch_video over the real ffmpeg', () => {
+  it('cuts the stretch as H.264 in Matroska at the height and the rate set, and leaves sound, title and chapters behind', async () => {
+    const { ctx } = await toolStack({ videoWatchHeight: 240, videoWatchFps: 4 })
+    const watched = await watchVideo(ctx, { file_path: 'pattern.mp4', question: QUESTION, start: 2, end: 5 })
+    expect(watched.isError).toBe(false)
+    expect(watched.text).toContain('Watched as video from 2 s to 5 s; the whole video runs 8 s.')
+
+    const ref = watched.ref as FileAttachmentRef
+    expect(ref).toMatchObject({ mediaType: 'video/x-matroska', name: 'pattern.mp4 2-5 s.mkv' })
+    const facts = await clipFacts(ctx, ref)
+    expect(facts.format.format_name).toBe('matroska,webm')
+    // One stream, and it is the picture: no sound came along.
+    expect(facts.streams.map(stream => stream.codec_type)).toEqual(['video'])
+    expect(facts.streams[0]).toMatchObject({ codec_name: 'h264', pix_fmt: 'yuv420p', height: 240, avg_frame_rate: '4/1' })
+    // 640x360 at a height of 240 is 426.67 wide: the nearest even width.
+    expect(facts.streams[0]?.width).toBe(426)
+    // Three seconds at four pictures a second, on a clock that starts at zero.
+    expect(facts.times).toEqual([0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75])
+    expect(facts.chapters).toEqual([])
+    expect(JSON.stringify(facts.format.tags ?? {})).not.toContain('Holiday')
+    // What the call reports of the clip is what the clip is.
+    expect(watched.value?.clip).toEqual({ bytes: ref.bytes, height: 240, fps: 4, seconds: 3 })
+    await ctx.fiber.dispose()
+  })
+
+  it('watches to the end of the video when no end is given and the video is shorter than a call goes', async () => {
+    const { ctx } = await toolStack({ videoWatchFps: 2 })
+    const watched = await watchVideo(ctx, { file_path: 'pattern.mp4', question: QUESTION, start: 6.5 })
+    expect(watched.text).toContain('Watched as video from 6.5 s to 8 s; the whole video runs 8 s.')
+    const facts = await clipFacts(ctx, watched.ref as FileAttachmentRef)
+    expect(facts.times).toEqual([0, 0.5, 1])
+    // The video is as tall as a clip is: its height is kept.
+    expect(facts.streams[0]).toMatchObject({ width: 640, height: 360 })
+    await ctx.fiber.dispose()
+  })
+
+  it('cuts the stretch that was asked for, in a container whose clock starts late too', async () => {
+    const { ctx } = await toolStack()
+    for (const file of ['colours.mp4', 'late.mkv']) {
+      const watched = await watchVideo(ctx, { file_path: file, question: QUESTION, start: 2.5, end: 5 })
+      expect(watched.isError).toBe(false)
+      const ref = watched.ref as FileAttachmentRef
+      // Green until 4 s of the video, which is 1.5 s of the clip at four pictures a second, and blue after it.
+      expect(await coloursOf(ctx, ref)).toEqual([...Array<string>(6).fill('green'), ...Array<string>(4).fill('blue')])
+      expect((await clipFacts(ctx, ref)).times).toEqual([0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25])
+    }
+    await ctx.fiber.dispose()
+  })
+
+  it('cuts a video whose height and width are odd, at an even size', async () => {
+    const { ctx } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'odd.mkv', question: QUESTION })
+    expect(watched.isError).toBe(false)
+    const facts = await clipFacts(ctx, watched.ref as FileAttachmentRef)
+    // 241 rows are not enlarged to 360: they come out as 240, and the 323 columns as 322.
+    expect(facts.streams[0]).toMatchObject({ codec_name: 'h264', width: 322, height: 240 })
+    expect(watched.value?.clip).toMatchObject({ height: 240, seconds: 3 })
+    expect(facts.times).toHaveLength(12)
+    await ctx.fiber.dispose()
+  })
+
+  it('scales a taller video down to the height of a clip', async () => {
+    const { ctx } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'tall.mkv', question: QUESTION })
+    const facts = await clipFacts(ctx, watched.ref as FileAttachmentRef)
+    expect(facts.streams[0]).toMatchObject({ width: 640, height: 360 })
+    expect(watched.value?.clip.height).toBe(360)
+    await ctx.fiber.dispose()
+  })
+
+  it('cuts a quarter-turned video the way it is displayed', async ({ skip }) => {
+    if (!hasTurnedVideo) skip()
+    const { ctx } = await toolStack({ videoWatchHeight: 320 })
+    const watched = await watchVideo(ctx, { file_path: 'turned.mp4', question: QUESTION, end: 1 })
+    expect(watched.isError).toBe(false)
+    const facts = await clipFacts(ctx, watched.ref as FileAttachmentRef)
+    // Stored 640x360 and shown 360x640: the clip is upright, 320 tall.
+    expect(facts.streams[0]).toMatchObject({ width: 180, height: 320 })
+    expect(watched.value?.clip.height).toBe(320)
+    await ctx.fiber.dispose()
+  })
+
+  it('refuses a clip larger than the deployment accepts, and sends nothing', async () => {
+    const { ctx, adapter } = await toolStack({ videoWatchMaxBytes: 4000 })
+    const watched = await watchVideo(ctx, { file_path: 'pattern.mp4', question: QUESTION })
+    expect(watched.isError).toBe(true)
+    expect(watched.text).toMatch(/cannot watch ".*pattern\.mp4": the clip of 0 s to 8 s is larger than the 4000 bytes/)
+    expect(watched.text).toContain('is larger than the 4000 bytes this deployment accepts for one clip; ask for a shorter range')
+    expect(adapter.requests).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('refuses a file that is no video in the words read_video uses for it', async () => {
+    await writeFile(join(dir, 'notes.mp4'), 'these are notes, not a video\n')
+    const { ctx, adapter } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'notes.mp4', question: QUESTION })
+    expect(watched.isError).toBe(true)
+    expect(watched.text).toMatch(/cannot read ".*notes\.mp4" as a video: it is not a readable \.mp4 file/)
+    expect(adapter.requests).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('sends through the real adapter the clip ffmpeg cut, between the two texts', async () => {
+    vi.stubEnv(KEY_ENV, 'test-key')
+    const server = await mockServer([{ events: textEvents }])
+    const { ctx } = await toolStack()
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        'acme-gateway': {
+          apiKeyEnv: KEY_ENV,
+          api: 'openai-completions',
+          baseURL: `${server.url}/v1`,
+          videoInputMaxBytes: 4 * 1024 * 1024,
+          models: [{ id: 'acme-watch', contextWindow: 65_536, maxTokens: 4096, input: ['text', 'image', 'video'] }],
+        },
+      },
+    })
+    const watched = await watchVideo(ctx, { file_path: 'colours.mp4', question: QUESTION, start: 1, end: 3 }, { provider: 'acme-gateway', model: 'acme-watch' })
+    expect(watched.isError).toBe(false)
+    expect(watched.text).toContain('hello')
+
+    const [body] = server.requests as ChatBody[]
+    const parts = body?.messages[1]?.content ?? []
+    expect(parts.map(part => part.type)).toEqual(['text', 'input_video', 'text'])
+    expect(parts[0]?.text).toBe('The clip that follows is the stretch from 1 s to 3 s of the video "colours.mp4": second 0 of the clip is second 1 of the video.')
+    expect(parts[2]?.text).toBe(QUESTION)
+    const sent = Buffer.from(parts[1]?.input_video?.data ?? '', 'base64')
+    // A Matroska file, and byte for byte the one the store holds.
+    expect(sent.subarray(0, 4)).toEqual(Buffer.from([0x1A, 0x45, 0xDF, 0xA3]))
+    expect(sent.equals(Buffer.from((await ctx.attachments.readFile(watched.ref as FileAttachmentRef)).data))).toBe(true)
+    await ctx.fiber.dispose()
+  })
+})
+
+describe.skipIf(!HAS_ENCODER)('a video that stores a picture only when it changes', () => {
+  // Two known limits, written down in the README: `held.mp4` stores its pictures at 0 s, 2 s and 4 s.
+  it('opens its clip at the first picture stored in the stretch, not at the one on screen when the stretch starts', async ({ skip }) => {
+    if (!hasHeldVideo) skip()
+    const { ctx } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'held.mp4', question: QUESTION, start: 1, end: 3 })
+    expect(watched.isError).toBe(false)
+    const ref = watched.ref as FileAttachmentRef
+    // Red is on screen from 1 s to 2 s of the video and the clip does not show it: every picture is the green stored at 2 s.
+    expect(await coloursOf(ctx, ref)).toEqual(['green', 'green', 'green', 'green'])
+    // And the clock of the clip starts at one second, where its first picture is, not at zero.
+    expect((await clipFacts(ctx, ref)).times).toEqual([1, 1.25, 1.5, 1.75])
+    await ctx.fiber.dispose()
+  })
+
+  it('refuses a stretch in which no picture is stored, and sends nothing', async ({ skip }) => {
+    if (!hasHeldVideo) skip()
+    const { ctx, adapter } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'held.mp4', question: QUESTION, start: 0.5, end: 1.5 })
+    expect(watched.isError).toBe(true)
+    expect(watched.text).toMatch(/cannot watch ".*held\.mp4": the video stores no picture from 0\.5 s to 1\.5 s, so there is no clip/)
+    expect(watched.text).toContain('so there is no clip to watch; what is on screen then was stored earlier and does not change, and read_video shows it')
+    expect(adapter.requests).toEqual([])
+    await ctx.fiber.dispose()
+  })
+
+  it('shows a picture for as long as it is held once the stretch holds the moment it was stored', async ({ skip }) => {
+    if (!hasHeldVideo) skip()
+    const { ctx } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'held.mp4', question: QUESTION, end: 3 })
+    expect(watched.isError).toBe(false)
+    // Red from 0 s to 2 s and green from 2 s to 3 s, four pictures a second.
+    expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual([...Array<string>(8).fill('red'), ...Array<string>(4).fill('green')])
+    await ctx.fiber.dispose()
+  })
+})
