@@ -11,7 +11,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import type { ExecFileSyncOptions } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -85,6 +85,10 @@ beforeAll(async () => {
       '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', file,
     )
   }
+  // Thirty seconds that state thirty and hold ten: a download that stopped. The index comes first, so the file still opens.
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=10:d=30', '-c:v', 'mpeg4', '-q:v', '6', '-movflags', '+faststart', 'whole.mp4')
+  const whole = await readFile(join(dir, 'whole.mp4'))
+  await writeFile(join(dir, 'cutshort.mp4'), whole.subarray(0, Math.floor(whole.length / 3)))
   // A picture with an odd width and an odd height.
   ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=323x241:r=10:d=3', '-c:v', 'mpeg4', '-q:v', '4', 'odd.mkv')
   // A picture taller than a clip is.
@@ -501,6 +505,28 @@ describe.skipIf(!HAS_ENCODER)('a file whose picture starts after the file does',
       expect(watched.isError).toBe(false)
       expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual([...Array<string>(2).fill('black'), ...Array<string>(6).fill('red')])
     }
+    await ctx.fiber.dispose()
+  })
+})
+
+describe.skipIf(!HAS_ENCODER)('a file that holds less than it states', () => {
+  it('cuts a clip of the whole stretch and warns that ffmpeg reported errors reading it', async () => {
+    const { ctx } = await toolStack()
+    // `cutshort.mp4` states thirty seconds and holds the first ten.
+    const watched = await watchVideo(ctx, { file_path: 'cutshort.mp4', question: QUESTION, start: 0, end: 20 })
+    expect(watched.isError).toBe(false)
+    const caution = watched.value?.caution
+    expect(caution).toEqual(expect.any(String))
+    expect(caution).not.toBe('')
+    expect(watched.text).toContain(
+      'Watched as video from 0 s to 20 s; the whole video runs 30 s.\n'
+      + `Warning: ffmpeg reported errors while it read that stretch (${caution}). The file may be damaged or cut short, `
+      + 'and the clip may show a still or black picture where the file gave none.\n',
+    )
+    // The clip runs the twenty seconds all the same: what the file did not give is a picture that stands still.
+    const { times } = await clipFacts(ctx, watched.ref as FileAttachmentRef)
+    expect(times).toHaveLength(80)
+    expect(times.at(-1)).toBe(19.75)
     await ctx.fiber.dispose()
   })
 })

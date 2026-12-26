@@ -78,7 +78,16 @@ export interface CutClip {
   range: VideoRange
   /** The size of the clip's picture, in pixels. */
   size: PictureSize
+  /**
+   * What ffmpeg complained of while it read the stretch, when it complained and still ended well: one line, safe
+   * to quote. The file may be damaged or cut short, and the clip then shows a still or a black picture where the
+   * file gave none.
+   */
+  caution?: string
 }
+
+/** What one ffmpeg run made of a stretch. */
+type EncodedClip = Pick<CutClip, 'data' | 'caution'>
 
 /**
  * The opening of every refusal `watch_video` words itself. What the shared
@@ -195,14 +204,15 @@ function clipGraph(seconds: string, size: PictureSize, fps: number): string {
  * Encode one stretch of the video as a clip, into memory. Only the first
  * video stream is taken, and it is always encoded anew: scaled to the clip's
  * size, at the clip's frame rate, as H.264 in Matroska. A clip that outgrows
- * `maxBytes` ends the program and is refused.
+ * `maxBytes` ends the program and is refused. ffmpeg ends well on a file it
+ * could not read whole, and what it wrote about that goes back with the clip.
  * @param job - the programs, guards and refusal wording of this call.
  * @param range - the stretch to encode.
  * @param size - the size of the clip's picture.
  * @param request - the rate and the byte bound of the clip.
- * @returns the bytes of the clip.
+ * @returns the bytes of the clip, and what ffmpeg complained of when it did.
  */
-async function encodeClip(job: MediaJob, range: VideoRange, size: PictureSize, request: ClipRequest): Promise<Uint8Array> {
+async function encodeClip(job: MediaJob, range: VideoRange, size: PictureSize, request: ClipRequest): Promise<EncodedClip> {
   const chunks: Uint8Array[] = []
   let bytes = 0
   const seconds = (range.endSeconds - range.startSeconds).toFixed(6)
@@ -235,7 +245,8 @@ async function encodeClip(job: MediaJob, range: VideoRange, size: PictureSize, r
   if (run.exitCode !== 0 || bytes === 0) {
     throw new Error(`${refusal}: no clip could be cut of ${stretch}${run.diagnostic === '' ? '' : ` (${run.diagnostic})`}`)
   }
-  return Buffer.concat(chunks)
+  // A file that states more than it holds, or holds what no decoder reads, still gives a clip: the base fills in for it.
+  return { data: Buffer.concat(chunks), ...run.diagnostic === '' ? {} : { caution: run.diagnostic } }
 }
 
 /**
@@ -250,8 +261,8 @@ async function cutClip(job: MediaJob, request: ClipRequest): Promise<CutClip> {
   const durationSeconds = await videoLength(job, probe)
   const range = clipRange(job, request, durationSeconds)
   const size = clipSize(request.height, probe.stream)
-  const data = await encodeClip(job, range, size, request)
-  return { data, durationSeconds, range, size }
+  const encoded = await encodeClip(job, range, size, request)
+  return { ...encoded, durationSeconds, range, size }
 }
 
 /**
