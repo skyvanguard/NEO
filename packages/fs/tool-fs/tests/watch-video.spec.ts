@@ -25,7 +25,7 @@ import { applyWatchVideoTool, formatVideoWatchOutput } from '../src/watch-video.
 import type { VideoWatchValue, WatchVideoOptions } from '../src/watch-video.ts'
 import { clip, CONFINED, FakeSubprocess, homeDir, testToolSignal, text, useVideoWorkspace, workDir } from './read-video-kit.ts'
 import {
-  CLIP, cuts, isClipCut, routedWatcher, setupWatch, USAGE, WATCH_ABORTED, WATCH_ON, watcherOn, watchRecords, watchVideo,
+  CLIP, cuts, isClipCut, probeOf, routedWatcher, setupWatch, USAGE, WATCH_ABORTED, WATCH_ON, watcherOn, watchRecords, watchVideo,
 } from './watch-video-kit.ts'
 
 useVideoWorkspace()
@@ -380,10 +380,49 @@ describe('the stretch one call watches', () => {
   it('refuses a start at or past the end of the video', async () => {
     const path = await clip()
     const { ctx, subprocess } = await setupWatch()
+    for (const start of [60, 75]) {
+      const result = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start })
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain(`cannot watch "${path}": start (${start} s) is at or past its end (60 s)`)
+    }
+    expect(subprocess.spawns.filter(isClipCut)).toEqual([])
+  })
+
+  it('refuses a start within a thousandth of a second of the end of a video that runs a hair past a whole second', async () => {
+    const path = await clip()
+    const { ctx, subprocess, adapter } = await setupWatch()
+    // The start is before the stated end, and the end to the millisecond is the start: there is nothing to cut.
+    subprocess.handler = cuts(undefined, probeOf('60.000363'))
     const result = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start: 60 })
     expect(result.isError).toBe(true)
     expect(text(result)).toContain(`cannot watch "${path}": start (60 s) is at or past its end (60 s)`)
     expect(subprocess.spawns.filter(isClipCut)).toEqual([])
+    expect(adapter.requests).toEqual([])
+  })
+
+  it('refuses a stretch shorter than one picture of the clip, at the end of the video or anywhere in it', async () => {
+    const path = await clip()
+    const { ctx, subprocess, adapter } = await setupWatch()
+    subprocess.handler = cuts(undefined, probeOf('60.050000'))
+    const tooShort = 'is shorter than one picture of a clip, which lasts 0.25 s at 4 pictures a second; ask for a longer range, with an earlier start if the video ends there'
+    // What is left of the video after its sixtieth second is a twentieth of a second.
+    const atTheEnd = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start: 60 })
+    expect(atTheEnd.isError).toBe(true)
+    expect(text(atTheEnd)).toContain(`cannot watch "${path}": 60 s to 60.05 s ${tooShort}`)
+    // A tenth of a second at four pictures a second.
+    const within = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start: 5, end: 5.1 })
+    expect(within.isError).toBe(true)
+    expect(text(within)).toContain(`cannot watch "${path}": 5 s to 5.1 s ${tooShort}`)
+    expect(subprocess.spawns.filter(isClipCut)).toEqual([])
+    expect(adapter.requests).toEqual([])
+  })
+
+  it('cuts a stretch of exactly one picture', async () => {
+    await clip()
+    const { ctx, subprocess } = await setupWatch()
+    const result = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start: 5, end: 5.25 })
+    expect(result.isError).toBe(false)
+    expect(cutStretch(subprocess)).toEqual(['5.000000', '0.250000'])
   })
 })
 

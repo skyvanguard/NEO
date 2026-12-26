@@ -17,7 +17,7 @@ import LocalAttachmentStore from '@neo/attachment-local'
 import type { SubprocessSpawnSpec } from '@neo/subprocess'
 import * as ToolFs from '@neo/tool-fs'
 import type { VideoWatchRequestEventData } from '../src/video-watch-request.ts'
-import { defaultRun, FakeSubprocess, homeDir, programOf, testToolSignal, workDir } from './read-video-kit.ts'
+import { clipWith, FakeSubprocess, homeDir, PROBE_JSON, programOf, STEADY, testToolSignal, workDir } from './read-video-kit.ts'
 import type { ScriptedRun } from './read-video-kit.ts'
 
 /** What the scripted ffmpeg writes for a clip: the opening of a Matroska file, the opening of a group of pictures, and a few bytes more. */
@@ -122,12 +122,22 @@ export function isClipCut(spec: SubprocessSpawnSpec): boolean {
 /** What the scripted host does with one program it is asked to run. */
 type Scripted = (spec: SubprocessSpawnSpec) => ScriptedRun
 
-/** A handler for a healthy one-minute video whose clip is cut as scripted. */
-export function cuts(run: ScriptedRun | Scripted = { stdout: [CLIP] }): Scripted {
+/** A handler for a healthy video whose clip is cut as scripted: one minute of 640x360, or what `probe` says of it. */
+export function cuts(run: ScriptedRun | Scripted = { stdout: [CLIP] }, probe = PROBE_JSON): Scripted {
+  const healthy = clipWith(STEADY, 0, probe)
   return (spec) => {
-    if (!isClipCut(spec)) return defaultRun(spec)
+    if (!isClipCut(spec)) return healthy(spec)
     return typeof run === 'function' ? run(spec) : run
   }
+}
+
+/** What ffprobe says of a 640x360 video that states `duration` seconds. */
+export function probeOf(duration: string): string {
+  return JSON.stringify({
+    programs: [],
+    streams: [{ codec_name: 'h264', codec_type: 'video', width: 640, height: 360, avg_frame_rate: '25/1', duration }],
+    format: { start_time: '0.000000', duration },
+  })
 }
 
 interface WatchSetupOptions {

@@ -126,23 +126,34 @@ export function clipSize(maxShortSide: number, video: PictureSize): PictureSize 
  * or as far as one call goes when that comes first. An `end` past the end of
  * the video is taken as that end, and a stretch that is then still longer
  * than one call goes is refused, not shortened: the caller asked about all of
- * it, and an answer about part of it would not say so.
+ * it, and an answer about part of it would not say so. A stretch that leaves
+ * no room for one picture of the clip is refused too, before ffmpeg is asked
+ * for a clip of no length.
  * @param job - the refusal wording of this call.
  * @param request - the validated arguments and the deployment's bounds.
  * @param durationSeconds - how long the video runs.
  * @returns the stretch, to the millisecond.
  */
 function clipRange(job: MediaJob, request: ClipRequest, durationSeconds: number): VideoRange {
-  const { start, maxSeconds } = request
+  const { start, maxSeconds, fps } = request
   const refusal = watchRefusal(job.displayPath)
-  if (start >= durationSeconds) {
+  const end = roundSeconds(Math.min(request.end ?? start + maxSeconds, durationSeconds))
+  // Asked after the end is settled to the millisecond: a video that runs a hair past a whole second has nothing left there.
+  if (end <= start) {
     throw new Error(`${refusal}: start (${formatSeconds(start)}) is at or past its end (${formatSeconds(durationSeconds)})`)
   }
-  const end = roundSeconds(Math.min(request.end ?? start + maxSeconds, durationSeconds))
-  if (roundSeconds(end - start) > maxSeconds) {
+  const stretch = `${formatSeconds(start)} to ${formatSeconds(end)}`
+  const seconds = roundSeconds(end - start)
+  if (seconds > maxSeconds) {
     throw new Error(
-      `${refusal}: ${formatSeconds(start)} to ${formatSeconds(end)} is ${formatSeconds(end - start)} of video, and one call watches ${maxSeconds} seconds at most; `
+      `${refusal}: ${stretch} is ${formatSeconds(seconds)} of video, and one call watches ${maxSeconds} seconds at most; `
       + 'watch it in several calls, each over a range that short',
+    )
+  }
+  if (seconds < 1 / fps) {
+    throw new Error(
+      `${refusal}: ${stretch} is shorter than one picture of a clip, which lasts ${formatSeconds(1 / fps)} at ${fps} pictures a second; `
+      + 'ask for a longer range, with an earlier start if the video ends there',
     )
   }
   return { startSeconds: start, endSeconds: end }
