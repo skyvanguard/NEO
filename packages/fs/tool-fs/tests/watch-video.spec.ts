@@ -38,7 +38,10 @@ const OPTIONS: WatchVideoOptions = {
   maxSeconds: 20, height: 360, fps: 4, maxBytes: 16 * 1024 * 1024, maxTokens: 16_000, requestSeconds: 300,
 }
 
-/** The stretch the scripted ffmpeg was asked to cut: where it starts and how long it runs. */
+/**
+ * The stretch the scripted ffmpeg was asked to cut: where its input starts, which is half a picture of the clip into the
+ * stretch, and how long it runs.
+ */
 function cutStretch(subprocess: FakeSubprocess): string[] {
   const { argv } = subprocess.spawns.find(isClipCut) as { argv: readonly string[] }
   return [argv[argv.indexOf('-ss') + 1] as string, argv[argv.indexOf('-t') + 1] as string]
@@ -351,11 +354,12 @@ Each line that starts with "> " is the report of the model that watched that cli
       ],
       [
         ...CONFINED, '/usr/bin/ffmpeg', '-nostdin', '-filter_threads', '1', '-filter_complex_threads', '1', ...guards,
-        '-noaccurate_seek', '-ss', '10.000000', '-i', `file:${path}`, '-t', '15.500000',
+        // The input starts half a picture of the clip into the stretch: an eighth of a second at four pictures a second.
+        '-noaccurate_seek', '-ss', '10.125000', '-i', `file:${path}`, '-t', '15.500000',
         '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
         // The picture of the video over a black base, which lasts the stretch and ticks at the rate of the clip.
         '-filter_complex',
-        'color=c=black:s=640x360:r=4:d=15.500000[base];[0:v:0]setpts=\'max(PTS,-2/TB)\',fps=4:eof_action=pass,scale=640:360[picture];[base][picture]overlay=eof_action=repeat[clip]',
+        'color=c=black:s=640x360:r=4:d=15.500000[base];[0:v:0]scale=640:360[picture];[base][picture]overlay=eof_action=repeat[clip]',
         '-map', '[clip]',
         '-threads', '1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-fflags', '+bitexact', '-f', 'matroska', 'pipe:1',
       ],
@@ -382,8 +386,10 @@ Each line that starts with "> " is the report of the model that watched that cli
     const cut = subprocess.spawns.find(isClipCut)
     // The 640x360 picture at a height of 241: 240 rows, and the even number of columns under 428.44.
     expect(cut?.argv).toContain(
-      'color=c=black:s=428x240:r=2:d=20.000000[base];[0:v:0]setpts=\'max(PTS,-2/TB)\',fps=2:eof_action=pass,scale=428:240[picture];[base][picture]overlay=eof_action=repeat[clip]',
+      'color=c=black:s=428x240:r=2:d=20.000000[base];[0:v:0]scale=428:240[picture];[base][picture]overlay=eof_action=repeat[clip]',
     )
+    // Half a picture at two a second is a quarter of a second.
+    expect(cutStretch(subprocess)).toEqual(['0.250000', '20.000000'])
     // The size the clip comes out at and the rate it was cut at.
     expect(result.value).toMatchObject({ clip: { width: 428, height: 240, fps: 2 } })
   })
@@ -447,7 +453,7 @@ describe('the stretch one call watches', () => {
     await clip()
     const { ctx, subprocess } = await setupWatch()
     const result = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION })
-    expect(cutStretch(subprocess)).toEqual(['0.000000', '20.000000'])
+    expect(cutStretch(subprocess)).toEqual(['0.125000', '20.000000'])
     expect(text(result)).toContain('Watched as video from 0 s to 20 s; the whole video runs 60 s.')
     expect(result.value).toMatchObject({ durationSeconds: 60, range: { startSeconds: 0, endSeconds: 20 }, clip: { seconds: 20 } })
   })
@@ -457,7 +463,7 @@ describe('the stretch one call watches', () => {
     const { ctx, subprocess } = await setupWatch()
     const open = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start: 50 })
     expect(text(open)).toContain('Watched as video from 50 s to 60 s; the whole video runs 60 s.')
-    expect(cutStretch(subprocess)).toEqual(['50.000000', '10.000000'])
+    expect(cutStretch(subprocess)).toEqual(['50.125000', '10.000000'])
 
     const past = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start: 45, end: 900 })
     expect(text(past)).toContain('Watched as video from 45 s to 60 s; the whole video runs 60 s.')
@@ -481,7 +487,7 @@ describe('the stretch one call watches', () => {
     const { ctx, subprocess } = await setupWatch()
     const result = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start: 10.0004, end: 30.0004 })
     expect(result.isError).toBe(false)
-    expect(cutStretch(subprocess)).toEqual(['10.000000', '20.000000'])
+    expect(cutStretch(subprocess)).toEqual(['10.125000', '20.000000'])
   })
 
   it('refuses a start at or past the end of the video', async () => {
@@ -529,7 +535,7 @@ describe('the stretch one call watches', () => {
     const { ctx, subprocess } = await setupWatch()
     const result = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start: 5, end: 5.25 })
     expect(result.isError).toBe(false)
-    expect(cutStretch(subprocess)).toEqual(['5.000000', '0.250000'])
+    expect(cutStretch(subprocess)).toEqual(['5.125000', '0.250000'])
   })
 
   it('refuses a stretch under the length it says a picture lasts, at a rate whose picture is no whole number of milliseconds', async () => {
@@ -546,7 +552,8 @@ describe('the stretch one call watches', () => {
     // The length the refusal names is one that is cut.
     const exact = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start: 5, end: 5.334 })
     expect(exact.isError).toBe(false)
-    expect(cutStretch(subprocess)).toEqual(['5.000000', '0.334000'])
+    // Half a picture at three a second is a sixth of a second.
+    expect(cutStretch(subprocess)).toEqual(['5.166667', '0.334000'])
   })
 })
 

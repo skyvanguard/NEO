@@ -22,14 +22,6 @@ const CLIP_ENCODER = 'libx264'
 const MISSING_ENCODER = /Unknown encoder/
 
 /**
- * How long before a clip every picture stored ahead of its stretch is put, in seconds. The seek hands those
- * pictures over at negative times, as far back as the file stored them, and the `fps` filter makes a picture for
- * every instant between two it is given. Two seconds back is earlier than any instant that filter rounds to zero
- * at the rates a clip may have, 1 to 8 pictures a second.
- */
-const BEFORE_CLIP_SECONDS = 2
-
-/**
  * The most the longer side of a clip is to its shorter one: a widescreen picture, 16 to 9. A wider or taller video is
  * scaled until its longer side fits, so that no shape of video makes a clip of more pixels than a widescreen one.
  */
@@ -175,18 +167,20 @@ function clipRange(job: MediaJob, request: ClipRequest, durationSeconds: number)
 /**
  * The filter graph that makes the pictures of a clip: the picture of the video
  * over a black base. The base lasts exactly the stretch and ticks at the
- * clip's rate, so a clip always has its length times its rate in pictures, on
- * a clock that starts at zero. `overlay` puts on each of them the last picture
- * of the video whose time is not past it. The picture on screen when the
- * stretch starts, which the seek hands over at a negative time, shows from
- * second zero. The base shows for as long as the file has given no picture,
- * which is what a player shows of a file whose picture starts after its sound.
- * The last picture the file stores is held to the end (`eof_action=repeat`).
+ * clip's rate, so the clock of a clip starts at zero and it has one picture
+ * for each tick. `overlay` puts on each of them the last picture of the video
+ * whose time is not past the tick. The picture on screen when the input
+ * starts, which the seek hands over at a negative time, shows from the first
+ * tick. The base shows for as long as the file has given no picture, which is
+ * what a player shows of a file whose picture starts after its sound. The
+ * last picture the file stores is held to the end (`eof_action=repeat`).
  *
- * `setpts` gathers what was stored before the stretch at two seconds before
- * it, so that `fps` makes no pictures for a gap of any length ahead of the
- * stretch. `fps` comes before `scale` so that only the pictures that are used
- * are scaled, and with `eof_action=pass` it keeps the last one.
+ * The picture of the video is only scaled on its way to the base, every
+ * picture of it, and `overlay` does the choosing. An `fps` filter ahead of
+ * `scale` would leave fewer pictures to scale, and is left out for what it
+ * does at the edges of what a file stores: it makes a picture for every tick
+ * of a gap, and it drops a picture that is held from before the stretch to
+ * the end of the file, which leaves the clip black.
  * @param seconds - how long the stretch is, as ffmpeg is told it.
  * @param size - the size of the clip's picture.
  * @param fps - the rate of the clip.
@@ -196,10 +190,21 @@ function clipGraph(seconds: string, size: PictureSize, fps: number): string {
   const { width, height } = size
   return [
     `color=c=black:s=${width}x${height}:r=${fps}:d=${seconds}[base]`,
-    // The quotes keep the comma of `max()` from ending the filter.
-    `[0:v:0]setpts='max(PTS,-${BEFORE_CLIP_SECONDS}/TB)',fps=${fps}:eof_action=pass,scale=${width}:${height}[picture]`,
+    `[0:v:0]scale=${width}:${height}[picture]`,
     '[base][picture]overlay=eof_action=repeat[clip]',
   ].join(';')
+}
+
+/**
+ * Where the input of a clip starts: half a picture of the clip after the
+ * start of its stretch, so the tick of each picture falls at the middle of
+ * the time that picture stands for.
+ * @param startSeconds - where the stretch starts, in seconds from the start of the video.
+ * @param fps - the rate of the clip.
+ * @returns the time to seek to, as ffmpeg is told it.
+ */
+function clipSeek(startSeconds: number, fps: number): string {
+  return (startSeconds + 1 / (2 * fps)).toFixed(6)
 }
 
 /**
@@ -208,6 +213,14 @@ function clipGraph(seconds: string, size: PictureSize, fps: number): string {
  * size, at the clip's frame rate, as H.264 in Matroska. A clip that outgrows
  * `maxBytes` ends the program and is refused. ffmpeg ends well on a file it
  * could not read whole, and what it wrote about that goes back with the clip.
+ *
+ * Each picture of a clip stands for one tick of its rate, a quarter of a
+ * second at four a second, and shows what was on screen at the middle of
+ * that time: the input starts half a picture into the stretch
+ * ({@link clipSeek}). What happens in the video is then seen within half a
+ * picture of when it happened, where the start of the time would show it up
+ * to a whole picture late, and a file whose first picture is stored a few
+ * milliseconds after its start does not open its clip with a black one.
  * @param job - the programs, guards and refusal wording of this call.
  * @param range - the stretch to encode.
  * @param size - the size of the clip's picture.
@@ -221,7 +234,7 @@ async function encodeClip(job: MediaJob, range: VideoRange, size: PictureSize, r
   // One thread each for the filters and the encoder, as for a frame.
   const run = await runMediaProgram(job, job.ffmpeg, [
     '-nostdin', '-filter_threads', '1', '-filter_complex_threads', '1', ...job.guards,
-    '-noaccurate_seek', '-ss', range.startSeconds.toFixed(6), '-i', job.input, '-t', seconds,
+    '-noaccurate_seek', '-ss', clipSeek(range.startSeconds, request.fps), '-i', job.input, '-t', seconds,
     '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
     // The size is worked out here and handed over as two whole numbers, so the graph has nothing to compute from the file.
     '-filter_complex', clipGraph(seconds, size, request.fps), '-map', '[clip]',

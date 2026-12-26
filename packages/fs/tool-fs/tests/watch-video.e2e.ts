@@ -52,9 +52,9 @@ function ffmpeg(...args: string[]): void {
   execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-y', ...args], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] })
 }
 
-/** A solid colour for two seconds, or for `seconds`, as one lavfi input. */
-function colour(name: string, seconds = 2): string[] {
-  return ['-f', 'lavfi', '-i', `color=c=${name}:s=320x240:r=10:d=${seconds}`]
+/** A solid colour for two seconds, or for `seconds`, at ten pictures a second, or at `rate`, as one lavfi input. */
+function colour(name: string, seconds = 2, rate = 10): string[] {
+  return ['-f', 'lavfi', '-i', `color=c=${name}:s=320x240:r=${rate}:d=${seconds}`]
 }
 
 beforeAll(async () => {
@@ -76,6 +76,12 @@ beforeAll(async () => {
   ffmpeg('-i', 'colours.mp4', '-c', 'copy', '-output_ts_offset', '100', 'late.mkv')
   // The same six seconds of picture under ten seconds of sound: the file runs four seconds longer than its picture.
   ffmpeg('-i', 'colours.mp4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=10', '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', 'longsound.mp4')
+  // Two and a half seconds at 30 pictures a second that turn from red to blue at 1.1 s and from blue to green at 1.9 s:
+  // the first a little before the middle of a picture of a clip of four a second, the second a little after one.
+  ffmpeg(
+    ...colour('red', 1.1, 30), ...colour('blue', 0.8, 30), ...colour('green', 0.6, 30),
+    '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]', '-map', '[v]', '-c:v', 'mpeg4', '-q:v', '2', 'step.mp4',
+  )
   // Eleven seconds of sound over a picture that starts at 5 s: red until 8 s, blue until 11 s. A copy cut out of a longer
   // file can start like that, in either container.
   ffmpeg(...colour('red', 3), ...colour('blue', 3), '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]', '-map', '[v]', '-c:v', 'mpeg4', '-q:v', '2', 'redblue.mp4')
@@ -111,6 +117,15 @@ beforeAll(async () => {
       '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0,mpdecimate[v]', '-map', '[v]', '-fps_mode', 'vfr', '-c:v', 'mpeg4', '-q:v', '2',
       // Without this the last frame is stored as lasting a tenth of a second and the file as running 4.1 s.
       '-bsf:v', 'setts=duration=2/TB', 'held.mp4',
+    )
+    // The same three pictures under twelve seconds of sound: the last one, stored at 4 s, stays on screen to the end.
+    ffmpeg('-i', 'held.mp4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=12', '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', 'heldsound.mp4')
+    // Three pictures in Matroska, at 0 s, 2 s and 4.1 s, under seven seconds of sound. Matroska does not say how long a
+    // picture stays, and the last one is stored a little before the middle of a picture of a clip of four a second.
+    ffmpeg(
+      ...colour('red'), ...colour('green', 2.1), ...colour('blue', 1.9), '-f', 'lavfi', '-i', 'sine=frequency=440:duration=7',
+      '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0,mpdecimate[v]', '-map', '[v]', '-map', '3:a', '-fps_mode', 'vfr',
+      '-c:v', 'mpeg4', '-q:v', '2', '-c:a', 'aac', 'heldlast.mkv',
     )
     hasHeldVideo = true
   } catch {
@@ -290,6 +305,19 @@ describe.skipIf(!HAS_ENCODER)('watch_video over the real ffmpeg', () => {
     await ctx.fiber.dispose()
   })
 
+  it('shows on each picture of a clip what was on screen at the middle of the time it stands for', async () => {
+    const { ctx } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'step.mp4', question: QUESTION })
+    expect(watched.isError).toBe(false)
+    // A picture of the clip stands for a quarter of a second. `step.mp4` turns blue at 1.1 s, so the picture for 1 s to
+    // 1.25 s is blue, as the screen is at 1.125 s; it turns green at 1.9 s, so the one for 1.75 s to 2 s is still blue, as
+    // the screen is at 1.875 s. Four red, four blue and two green.
+    expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual(
+      [...Array<string>(4).fill('red'), ...Array<string>(4).fill('blue'), ...Array<string>(2).fill('green')],
+    )
+    await ctx.fiber.dispose()
+  })
+
   it('cuts a video whose height and width are odd, at an even size', async () => {
     const { ctx } = await toolStack()
     const watched = await watchVideo(ctx, { file_path: 'odd.mkv', question: QUESTION })
@@ -451,6 +479,29 @@ describe.skipIf(!HAS_ENCODER)('a video that stores a picture only when it change
     expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual(Array<string>(6).fill('blue'))
     await ctx.fiber.dispose()
   })
+
+  it('shows the last picture seconds after it was stored, where the file runs on under it', async ({ skip }) => {
+    if (!hasHeldVideo) skip()
+    const { ctx } = await toolStack()
+    // `heldsound.mp4` stores its last picture at 4 s and runs twelve: at 9 s that picture has been on screen for five seconds.
+    const watched = await watchVideo(ctx, { file_path: 'heldsound.mp4', question: QUESTION, start: 9, end: 11 })
+    expect(watched.isError).toBe(false)
+    expect(watched.text).toContain('Watched as video from 9 s to 11 s; the whole video runs 12 s.')
+    expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual(Array<string>(8).fill('blue'))
+    await ctx.fiber.dispose()
+  })
+
+  it('shows the last picture of a Matroska file from the picture of the clip it is on screen in, and holds it', async ({ skip }) => {
+    if (!hasHeldVideo) skip()
+    const { ctx } = await toolStack()
+    // `heldlast.mkv` stores its last picture at 4.1 s and nothing after it that would tell how long it stays.
+    const watched = await watchVideo(ctx, { file_path: 'heldlast.mkv', question: QUESTION, start: 2.5, end: 6 })
+    expect(watched.isError).toBe(false)
+    // Green on the six pictures for 2.5 s to 4 s, and blue from the one for 4 s to 4.25 s on: at its middle, 4.125 s, the
+    // blue picture is on screen. Eight of them, to the end of the stretch.
+    expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual([...Array<string>(6).fill('green'), ...Array<string>(8).fill('blue')])
+    await ctx.fiber.dispose()
+  })
 })
 
 describe.skipIf(!HAS_ENCODER)('a file that runs longer than its picture', () => {
@@ -464,6 +515,15 @@ describe.skipIf(!HAS_ENCODER)('a file that runs longer than its picture', () => 
     // One second of blue from the file and four seconds of it held: five seconds at four pictures a second.
     expect(await coloursOf(ctx, ref)).toEqual(Array<string>(20).fill('blue'))
     expect((await clipFacts(ctx, ref)).streams.map(stream => stream.codec_type)).toEqual(['video'])
+    await ctx.fiber.dispose()
+  })
+
+  it('holds the last picture in a stretch that starts seconds after the picture ended', async () => {
+    const { ctx } = await toolStack()
+    // The picture of `longsound.mp4` ends at 6 s: the stretch starts two seconds after that.
+    const watched = await watchVideo(ctx, { file_path: 'longsound.mp4', question: QUESTION, start: 8, end: 10 })
+    expect(watched.isError).toBe(false)
+    expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual(Array<string>(8).fill('blue'))
     await ctx.fiber.dispose()
   })
 })
