@@ -69,6 +69,14 @@ export interface TimedLine {
   line: string
 }
 
+/** How the envelope tells of the images of a read. */
+export interface ImageListing {
+  /** The line that announces the images and opens the list, colon included. */
+  following: string
+  /** The lines of the list, in the order of the video. */
+  lines: string[]
+}
+
 /** The reason each stop of a transcription that failed is told as. */
 const STOP_REASONS: Readonly<Record<Exclude<SpeechStop, 'no-sound'>, TranscriptGapReason>> = {
   sound: 'sound-unreadable',

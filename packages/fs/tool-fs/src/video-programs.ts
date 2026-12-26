@@ -1,17 +1,19 @@
 /**
- * The four things `read_video` asks of the host's ffprobe and ffmpeg over one
- * file: its facts, the timestamp of every frame, where its picture changes,
- * and one frame as a JPEG. `media-programs.ts` finds the programs, bounds them
- * and runs them.
+ * What `read_video` asks of the host's ffprobe and ffmpeg. Four things over
+ * the file: its facts, the timestamp of every frame, where its picture
+ * changes, and one frame as a JPEG. And one over frames already decoded: a
+ * sheet of them, for an overview. `media-programs.ts` finds the programs,
+ * bounds them and runs them.
  * @module @neo/tool-fs/src/video-programs
  */
 
 import { runMediaProgram, statedLength, unreadableError } from './media-programs.ts'
 import type { MediaJob } from './media-programs.ts'
 import { fitLabelledWidth, timeLabel } from './time-label.ts'
-import type { PictureSize } from './time-label.ts'
+import type { PictureSize, UniformCut } from './time-label.ts'
 import { createFrameIndex, createTimestampReader, formatSeconds, parseVideoProbe, secondsText } from './video-frames.ts'
 import type { FrameSample, ReadCaution, VideoProbe } from './video-frames.ts'
+import { tileFilter } from './video-sheets.ts'
 import { createCutList, createSceneReader } from './video-shots.ts'
 import type { SceneCut } from './video-shots.ts'
 
@@ -36,7 +38,7 @@ const CUT_SEARCH_SIDE = 160
 const CUT_MIN_SCORE = 0.1
 
 /** The most pixels a JPEG image has along either side, as ffmpeg's encoder takes it. */
-const JPEG_MAX_SIDE = 65500
+export const JPEG_MAX_SIDE = 65500
 
 /** What bounds the image of a frame. */
 export interface FrameSize {
@@ -205,28 +207,41 @@ export async function findCuts(job: MediaJob, start: number, end: number, maxMs:
 }
 
 /**
+ * The filters that scale a frame and write its time above it.
+ * @param text - the time, as the list ahead of the images writes it.
+ * @param size - what bounds the image, or the one size the frame is cut to with others.
+ * @returns the filters, joined with commas.
+ */
+function frameFilters(text: string, size: FrameSize | UniformCut): string {
+  if ('canvas' in size) {
+    // An exact size, not one that follows the picture ffmpeg decodes: every frame cut this way comes out the same.
+    return `scale=w=${size.picture.width}:h=${size.picture.height},${timeLabel(text, size.picture.width, size.canvas).filters}`
+  }
+  const bounds = { maxPixels: size.maxPixels, maxSide: JPEG_MAX_SIDE }
+  const width = fitLabelledWidth(text, size.video, Math.min(size.width, size.video.width), bounds)
+  return `scale=w='min(${width},iw)':h=-2,${timeLabel(text, width).filters}`
+}
+
+/**
  * Decode one frame as a JPEG, with the instant it answers for written in a
  * band above the picture. The picture is as wide as asked for, and narrower
  * by as much as it takes for the image, band included, to be one a JPEG can
- * hold and the deployment accepts.
+ * hold and the deployment accepts. A frame cut to a size it shares with
+ * others, as the thumbnails of a sheet are, comes out at exactly that size.
  * @param job - the programs, guards and refusal wording of this call.
  * @param sample - the frame to decode, by its own timestamp.
- * @param size - what bounds the image.
+ * @param size - what bounds the image, or the one size the frame is cut to with others.
  * @param maxBytes - the most bytes one image may have; a larger frame is refused.
  * @returns the JPEG bytes; empty when the decoder produced no picture at that timestamp.
  */
-export async function grabFrame(job: MediaJob, sample: FrameSample, size: FrameSize, maxBytes: number): Promise<Uint8Array> {
+export async function grabFrame(job: MediaJob, sample: FrameSample, size: FrameSize | UniformCut, maxBytes: number): Promise<Uint8Array> {
   const chunks: Uint8Array[] = []
   let bytes = 0
-  const text = secondsText(sample.atSeconds)
-  const bounds = { maxPixels: size.maxPixels, maxSide: JPEG_MAX_SIDE }
-  const width = fitLabelledWidth(text, size.video, Math.min(size.width, size.video.width), bounds)
-  const label = timeLabel(text, width)
   // Seeking to a frame's own timestamp decodes up to that frame and returns it. One thread each for the filters and the encoder.
   const grab = await runMediaProgram(job, job.ffmpeg, [
     '-nostdin', '-filter_threads', '1', ...job.guards, '-ss', Math.max(0, sample.frameSeconds).toFixed(6), '-i', job.input,
     '-map', '0:v:0', '-an', '-sn', '-dn', '-frames:v', '1',
-    '-vf', `scale=w='min(${width},iw)':h=-2,${label.filters}`,
+    '-vf', frameFilters(secondsText(sample.atSeconds), size),
     '-threads', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1',
   ], {
     sink: (chunk) => {
@@ -243,6 +258,46 @@ export async function grabFrame(job: MediaJob, sample: FrameSample, size: FrameS
   }
   if (grab.exitCode !== 0) {
     throw new Error(`${job.refusal}: the frame at ${at} could not be decoded${grab.diagnostic === '' ? '' : ` (${grab.diagnostic})`}`)
+  }
+  return Buffer.concat(chunks)
+}
+
+/**
+ * Put thumbnails on one sheet: a grid filled left to right and top to bottom,
+ * with as many rows as they need. ffmpeg reads them from its standard input,
+ * one JPEG after another, and may open nothing else. The thumbnails have to be
+ * of one size: handed one of another, ffmpeg starts the sheet over and says
+ * nothing. A sheet made from part of its input is refused, whatever ffmpeg's
+ * exit code says: it would show fewer thumbnails than the read lists.
+ * @param job - the programs, guards and refusal wording of this call.
+ * @param thumbnails - the JPEG bytes of each thumbnail, in the order they are read on the sheet; one at least, and
+ *   no more than a sheet holds.
+ * @param maxBytes - the most bytes one image may have; a larger sheet is refused.
+ * @returns the JPEG bytes of the sheet.
+ */
+export async function tileSheet(job: MediaJob, thumbnails: readonly Uint8Array[], maxBytes: number): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = []
+  let bytes = 0
+  // The input is what this call's own ffmpeg encoded, and still a picture decoder's input: bounded and capped like the file.
+  const pass = await runMediaProgram(job, job.ffmpeg, [
+    '-hide_banner', '-v', 'error', '-protocol_whitelist', 'pipe', '-max_pixels', String(job.maxPixels), '-threads', '1',
+    '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-an', '-sn', '-dn',
+    '-vf', tileFilter(thumbnails.length), '-frames:v', '1',
+    '-threads', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1',
+  ], {
+    input: Buffer.concat(thumbnails),
+    sink: (chunk) => {
+      bytes += chunk.byteLength
+      if (bytes > maxBytes) return false
+      chunks.push(chunk)
+      return true
+    },
+  })
+  if (pass.isCutShort) {
+    throw new Error(`${job.refusal}: a sheet of its thumbnails is larger than the ${maxBytes} bytes this deployment accepts for one image; ask for a smaller width`)
+  }
+  if (pass.exitCode !== 0 || pass.isInputCut || bytes === 0) {
+    throw new Error(`${job.refusal}: its thumbnails could not be put on a sheet${pass.diagnostic === '' ? '' : ` (${pass.diagnostic})`}`)
   }
   return Buffer.concat(chunks)
 }

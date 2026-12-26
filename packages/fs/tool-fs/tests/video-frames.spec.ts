@@ -4,7 +4,9 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { createFrameIndex, createLineReader, createTimestampReader, formatSeconds, frameTimes, parseVideoProbe, secondsText } from '../src/video-frames.ts'
+import {
+  createFrameIndex, createLineReader, createTimestampReader, formatSeconds, frameSpan, frameTimes, parseVideoProbe, secondsText, spanText,
+} from '../src/video-frames.ts'
 import { PROBE_JSON, STREAM } from './read-video-kit.ts'
 
 describe('secondsText', () => {
@@ -14,6 +16,18 @@ describe('secondsText', () => {
     expect(secondsText(0.0004)).toBe('0')
     expect(formatSeconds(12.3456)).toBe('12.346 s')
     expect(formatSeconds(60)).toBe('60 s')
+  })
+})
+
+describe('frameSpan and spanText', () => {
+  it('tell when a frame was on screen without the timestamp it is decoded by', () => {
+    expect(frameSpan({ atSeconds: 31.25, frameSeconds: 31.2 })).toEqual({ atSeconds: 31.25 })
+    expect(frameSpan({ atSeconds: 31.25, untilSeconds: 53.75, frameSeconds: 30 })).toEqual({ atSeconds: 31.25, untilSeconds: 53.75 })
+  })
+
+  it('write one instant as its second, and several in a row as the span the picture held', () => {
+    expect(spanText({ atSeconds: 31.25 })).toBe('31.25 s')
+    expect(spanText({ atSeconds: 31.25, untilSeconds: 53.75 })).toBe('31.25 s to 53.75 s (unchanged)')
   })
 })
 

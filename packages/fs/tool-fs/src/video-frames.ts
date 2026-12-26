@@ -97,6 +97,24 @@ export function formatSeconds(value: number): string {
 }
 
 /**
+ * The instants a sampled frame answers for, without the timestamp it is decoded by.
+ * @param sample - the frame chosen for those instants.
+ * @returns when it was on screen.
+ */
+export function frameSpan(sample: FrameSample): FrameSpan {
+  return { atSeconds: sample.atSeconds, ...sample.untilSeconds === undefined ? {} : { untilSeconds: sample.untilSeconds } }
+}
+
+/**
+ * Render when a returned frame was on screen, among the sampled instants.
+ * @param span - the instants the frame answers for.
+ * @returns the instant, such as `31.25 s`, or `31.25 s to 53.75 s (unchanged)` for a frame on screen at several in a row.
+ */
+export function spanText(span: FrameSpan): string {
+  return `${formatSeconds(span.atSeconds)}${span.untilSeconds === undefined ? '' : ` to ${formatSeconds(span.untilSeconds)} (unchanged)`}`
+}
+
+/**
  * The instants to sample: the midpoints of equal slices of the range, so the
  * first and last frames are never a fade or a black lead-in. A range with no
  * length yields the single instant it names.

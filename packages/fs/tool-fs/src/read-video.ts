@@ -22,12 +22,15 @@
  * Where the deployment has a speech recognizer, `video-speech.ts` has the same
  * range transcribed once the frames are stored, and that list holds what is
  * said as well, each line at the second it starts.
+ *
+ * A call that asks for an overview gets its instants as thumbnails on sheets,
+ * several to an image, through `video-overview.ts`.
  * @module @neo/tool-fs/src/read-video
  */
 
 import { basename, extname } from 'node:path'
 import type { Context } from '@neo/cordis'
-import type { AttachmentStore, ImageAttachmentRef } from '@neo/attachment'
+import type { AttachmentStore } from '@neo/attachment'
 import { createUserMessage } from '@neo/llm'
 import type { ContentBlock } from '@neo/llm'
 import { defineTool } from '@neo/tools'
@@ -35,18 +38,21 @@ import type { GenericCallView } from '@neo/tools'
 import type {} from '@neo/fs'
 import { speechTimeoutMs, TRANSCRIPT_SCHEMA } from './audio-speech.ts'
 import type { SpeechOptions } from './audio-speech.ts'
-import { assertImageCapableRoute, imageRefFromValue } from './read-image.ts'
+import { assertImageCapableRoute, IMAGE_VALUE_SCHEMA, imageRefFromValue, imageValueFromRef } from './read-image.ts'
 import type { ImageReadValue } from './read-image.ts'
 import { resolveRegularReadTarget } from './read-target.ts'
-import { formatSeconds, frameTimes } from './video-frames.ts'
+import { formatSeconds, frameSpan, frameTimes, spanText } from './video-frames.ts'
 import type { FrameSample, FrameSpan, ReadCaution, VideoFacts } from './video-frames.ts'
+import { OVERVIEW_DEFAULT_FRAMES, OVERVIEW_DEFAULT_WIDTH, OVERVIEW_MAX_FRAMES, overviewListing, storeSheets } from './video-overview.ts'
+import type { SheetTiles, StoredSheet } from './video-overview.ts'
+import { SHEET_MAX_TILES } from './video-sheets.ts'
 import { CUT_MIN_GAP_SECONDS, cutSearchLimit, shotTimes, strongestCuts } from './video-shots.ts'
 import { openMediaJob, takeMediaTurn, withDeadline } from './media-programs.ts'
 import type { MediaJob } from './media-programs.ts'
 import { findCuts, grabFrame, probeVideo, sampleFrames, videoLength } from './video-programs.ts'
 import type { FrameSize } from './video-programs.ts'
 import { listOpening, soundLines, timeline, TRANSCRIPT_GAP_REASONS, transcribeRange } from './video-speech.ts'
-import type { VideoSaid } from './video-speech.ts'
+import type { ImageListing, VideoSaid } from './video-speech.ts'
 
 /**
  * Extensions `read_video` accepts, each with the one container parser ffmpeg is
@@ -157,7 +163,10 @@ export interface VideoFindings extends VideoSaid {
 export interface VideoReadValue extends VideoFindings {
   path: string
   video: VideoFacts
+  /** One entry per image of a read by frames, in order; empty for an overview, whose images are its sheets. */
   frames: (FrameSpan & { image: ImageReadValue['image'] })[]
+  /** The sheets of an overview, in the order they follow as images; absent for a read by frames. */
+  sheets?: StoredSheet[]
 }
 
 /** What the deployment fixes for the tool. */
@@ -179,13 +188,22 @@ const TRANSCRIPT_PARAMETER = {
   transcript: { type: 'boolean', description: 'Whether to transcribe what is said in the range. Defaults to true.' },
 } as const
 
+/** How an output schema declares when a frame was on screen. */
+const FRAME_SPAN_SCHEMA = {
+  atSeconds: { type: 'number', required: true },
+  untilSeconds: { type: 'number' },
+} as const
+
 /** Validated `read_video` arguments after defaulting. */
 interface VideoRequest {
   demuxer: string
   start: number
   end: number | undefined
   frames: number
+  /** The width of a frame, or of a whole sheet in an overview. */
   width: number
+  /** True when the instants are to come as thumbnails on sheets. */
+  overview: boolean
   /** False when the call asked for the frames alone. */
   transcript: boolean
 }
@@ -242,17 +260,34 @@ function soundWords(video: VideoFacts, findings: VideoFindings, canTranscribe: b
 }
 
 /**
- * Format a video read as the model-facing envelope ahead of its frames.
+ * How the envelope announces the frames of a read and lists their times.
+ * @param frames - when each frame that follows was on screen, in ascending order; at least one.
+ * @param transcript - what is said in the range, when it was transcribed.
+ * @returns the announcement and the list, one numbered line per frame.
+ */
+function frameListing(frames: readonly FrameSpan[], transcript: VideoFindings['transcript']): ImageListing {
+  const following = frames.length === 1
+    ? `1 frame follows as an image, with its time in seconds in a band above the picture${listOpening('the frame, numbered', transcript)}`
+    : `${frames.length} frames follow as images, in this order, each with its time in seconds in a band above the picture${listOpening('the frames, numbered', transcript)}`
+  const listed = frames.map((frame, index) => ({ atSeconds: frame.atSeconds, line: `${index + 1}. ${spanText(frame)}` }))
+  return { following, lines: timeline(listed, transcript) }
+}
+
+/**
+ * Format a video read as the model-facing envelope ahead of its images.
  * @param displayPath - the backend-resolved path rendered in the envelope's `<path>` element.
  * @param video - the probed facts to summarize.
- * @param frames - when each frame that follows was on screen, in ascending order; at least one.
+ * @param frames - when each frame that follows was on screen, in ascending order; at least one, unless the read is
+ *   an overview.
  * @param findings - what else the read found out: a file not read cleanly, the picture changes of the range, and
  *   what is said in it.
  * @param canTranscribe - true when `read_audio` can be called for the sound.
- * @returns the model-facing envelope; the frames follow as image blocks in the listed order.
+ * @param sheets - the thumbnails of each sheet of an overview, which then follow in place of frames.
+ * @returns the model-facing envelope; the frames or the sheets follow as image blocks in the listed order.
  */
 export function formatVideoReadOutput(
   displayPath: string, video: VideoFacts, frames: readonly FrameSpan[], findings: VideoFindings = {}, canTranscribe = false,
+  sheets: readonly SheetTiles[] = [],
 ): string {
   const { caution, transcript } = findings
   const rate = video.frameRate === undefined ? '' : `, ${video.frameRate} fps`
@@ -260,33 +295,28 @@ export function formatVideoReadOutput(
     ? ''
     : `\nWarning: the file was not read cleanly (${caution.complaint}); it may be incomplete. Its last readable frame is at ${formatSeconds(caution.lastFrameSeconds)}, `
       + 'and whatever is listed past that time is that frame again, not what the video held then.'
-  const following = frames.length === 1
-    ? `1 frame follows as an image, with its time in seconds in a band above the picture${listOpening('the frame, numbered', transcript)}`
-    : `${frames.length} frames follow as images, in this order, each with its time in seconds in a band above the picture${listOpening('the frames, numbered', transcript)}`
-  const listed = frames.map((frame, index) => {
-    const held = frame.untilSeconds === undefined ? '' : ` to ${formatSeconds(frame.untilSeconds)} (unchanged)`
-    return { atSeconds: frame.atSeconds, line: `${index + 1}. ${formatSeconds(frame.atSeconds)}${held}` }
-  })
+  const listing = sheets.length === 0 ? frameListing(frames, transcript) : overviewListing(sheets, transcript)
   const facts = `${video.codec} video, ${video.width}x${video.height} px${rate}, ${formatSeconds(video.durationSeconds)}, ${soundWords(video, findings, canTranscribe)}`
   return `<path>${displayPath}</path>
 <type>video</type>
 <content>
 ${facts}${warning}${placementLine(findings)}${soundLines(findings)}
-${following}
-${timeline(listed, transcript).join('\n')}
+${listing.following}
+${listing.lines.join('\n')}
 </content>`
 }
 
 /**
- * Project one canonical video read into its model-facing envelope and frames.
+ * Project one canonical video read into its model-facing envelope and images.
  * @param value - the canonical video-read outcome.
  * @param canTranscribe - true when `read_audio` can be called for the sound.
- * @returns the content blocks used by native and nested dispatches.
+ * @returns the content blocks used by native and nested dispatches: the envelope, then the frames or the sheets.
  */
 function videoReadContent(value: VideoReadValue, canTranscribe: boolean): ContentBlock[] {
+  const sheets = value.sheets ?? []
   return [
-    { type: 'text', text: formatVideoReadOutput(value.path, value.video, value.frames, value, canTranscribe) },
-    ...value.frames.map((frame): ContentBlock => ({ type: 'image', attachment: imageRefFromValue(frame.image) })),
+    { type: 'text', text: formatVideoReadOutput(value.path, value.video, value.frames, value, canTranscribe, sheets) },
+    ...[...value.frames, ...sheets].map((shown): ContentBlock => ({ type: 'image', attachment: imageRefFromValue(shown.image) })),
   ]
 }
 
@@ -297,15 +327,49 @@ interface VideoArgs {
   end?: number
   frames?: number
   width?: number
+  overview?: boolean
   /** Declared only where the deployment has a speech recognizer. */
   transcript?: boolean
+}
+
+/** What a call may ask for, and gets when it does not say: one set for a read by frames, one for an overview. */
+interface VideoBounds {
+  /** The most frames one call returns. */
+  maxFrames: number
+  /** Frames returned when the call names no count. */
+  frames: number
+  /** Width in pixels when the call names none. */
+  width: number
+  /** How many of them one image of the result holds. */
+  perImage: number
+  /** What a deployment that accepts fewer images in a message is told the bound is. */
+  fewer: string
+}
+
+/** The bounds of a read that returns one image per frame. */
+const FRAME_BOUNDS: VideoBounds = {
+  maxFrames: VIDEO_MAX_FRAMES,
+  frames: VIDEO_DEFAULT_FRAMES,
+  width: VIDEO_DEFAULT_WIDTH,
+  perImage: 1,
+  fewer: ' (the most images this deployment accepts in one message)',
+}
+
+/** The bounds of an overview, whose frames are thumbnails on sheets. */
+const OVERVIEW_BOUNDS: VideoBounds = {
+  maxFrames: OVERVIEW_MAX_FRAMES,
+  frames: OVERVIEW_DEFAULT_FRAMES,
+  width: OVERVIEW_DEFAULT_WIDTH,
+  perImage: SHEET_MAX_TILES,
+  fewer: ' (what fits on the images this deployment accepts in one message)',
 }
 
 /**
  * Validate the value constraints the schema DSL does not express, before any I/O.
  * The tool runtime has already refused non-finite numbers and non-integer `frames`/`width`.
  * @param args - the arguments of the call.
- * @param maxImages - how many images the deployment accepts in one message; a call returns no more frames.
+ * @param maxImages - how many images the deployment accepts in one message; a call returns no more frames, and an
+ *   overview no more sheets.
  */
 function parseVideoArgs(args: VideoArgs, maxImages: number): VideoRequest {
   if (args.file_path.trim().length === 0) throw new Error('file_path must be a non-empty string')
@@ -318,17 +382,18 @@ function parseVideoArgs(args: VideoArgs, maxImages: number): VideoRequest {
   if (args.end !== undefined && args.end < start) {
     throw new Error('end must be a number of seconds, not less than start')
   }
-  const mostFrames = Math.min(VIDEO_MAX_FRAMES, maxImages)
-  const frames = args.frames ?? Math.min(VIDEO_DEFAULT_FRAMES, mostFrames)
+  const overview = args.overview ?? false
+  const bounds = overview ? OVERVIEW_BOUNDS : FRAME_BOUNDS
+  const mostFrames = Math.min(bounds.maxFrames, maxImages * bounds.perImage)
+  const frames = args.frames ?? Math.min(bounds.frames, mostFrames)
   if (frames < 1 || frames > mostFrames) {
-    const why = mostFrames < VIDEO_MAX_FRAMES ? ' (the most images this deployment accepts in one message)' : ''
-    throw new Error(`frames must be an integer between 1 and ${mostFrames}${why}`)
+    throw new Error(`frames must be an integer between 1 and ${mostFrames}${mostFrames < bounds.maxFrames ? bounds.fewer : ''}`)
   }
-  const width = args.width ?? VIDEO_DEFAULT_WIDTH
+  const width = args.width ?? bounds.width
   if (width < VIDEO_MIN_WIDTH || width > VIDEO_MAX_WIDTH) {
     throw new Error(`width must be an integer between ${VIDEO_MIN_WIDTH} and ${VIDEO_MAX_WIDTH}`)
   }
-  return { demuxer, start, end: args.end, frames, width, transcript: args.transcript ?? true }
+  return { demuxer, start, end: args.end, frames, width, overview, transcript: args.transcript ?? true }
 }
 
 /**
@@ -352,23 +417,12 @@ async function storeFrames(job: MediaJob, samples: readonly FrameSample[], size:
       throw new Error(`${job.refusal}: its frames exceed the ${maxMessageImageBytes} bytes of images this deployment accepts in one message; ask for fewer frames or a smaller width`)
     }
     // Persist before returning: every image block must reference a durably committed object.
-    const ref: ImageAttachmentRef = await attachments.saveImage({
+    const ref = await attachments.saveImage({
       data,
       mediaType: 'image/jpeg',
       name: `${basename(job.displayPath)} at ${formatSeconds(sample.atSeconds)}.jpg`,
     })
-    frames.push({
-      atSeconds: sample.atSeconds,
-      ...sample.untilSeconds === undefined ? {} : { untilSeconds: sample.untilSeconds },
-      image: {
-        attachmentId: ref.attachmentId,
-        mediaType: ref.mediaType,
-        bytes: ref.bytes,
-        width: ref.width,
-        height: ref.height,
-        ...ref.name === undefined ? {} : { name: ref.name },
-      },
-    })
+    frames.push({ ...frameSpan(sample), image: imageValueFromRef(ref) })
   }
   return frames
 }
@@ -440,12 +494,13 @@ function rangeEnd(request: VideoRequest, video: VideoFacts): number {
 
 /**
  * Everything a read does with the media programs: probe the file, place the
- * instants of the range, and decode and store the frames on screen at them.
+ * instants of the range, and decode the frames on screen at them and store
+ * them, each as an image or, for an overview, as thumbnails on sheets.
  * @param job - the programs, guards and refusal wording of this call.
  * @param request - the validated arguments.
- * @param attachments - where the frames are stored, and the limits they must fit.
+ * @param attachments - where the images are stored, and the limits they must fit.
  * @param bounds - what bounds the search for picture changes.
- * @returns the facts, the stored frames and what else the read found out.
+ * @returns the facts, the stored frames or sheets and what else the read found out.
  */
 async function readFrames(
   job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: FrameBounds,
@@ -459,11 +514,13 @@ async function readFrames(
   const { instants, ...placed } = await placeFrames(job, video, request, end, bounds)
   const { samples, caution } = await sampleFrames(job, probe.startSeconds, instants)
   const size = { width: request.width, video, maxPixels: attachments.imageLimits.maxImagePixels }
-  const frames = await storeFrames(job, samples, size, attachments)
-  if (frames.length === 0) {
+  const stored: Pick<VideoReadValue, 'frames' | 'sheets'> = request.overview
+    ? { frames: [], sheets: await storeSheets(job, samples, size, attachments) }
+    : { frames: await storeFrames(job, samples, size, attachments) }
+  if (stored.frames.length === 0 && (stored.sheets ?? []).length === 0) {
     throw new Error(`${job.refusal}: no frame could be decoded between ${formatSeconds(request.start)} and ${formatSeconds(end)}`)
   }
-  return { video, frames, ...caution === undefined ? {} : { caution }, ...placed }
+  return { video, ...stored, ...caution === undefined ? {} : { caution }, ...placed }
 }
 
 /**
@@ -512,17 +569,25 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
   const placed = cutSearchSeconds === 0
     ? ''
     : ' Frames follow the changes of picture where the range is short enough to look for them, and are evenly spaced otherwise; each read says which.'
+  const overview = `With overview, up to ${SHEET_MAX_TILES} frames share one image as thumbnails: enough to find where something happens before reading that range closely.`
   ctx.tools.register(defineTool({
     name: 'read_video',
-    description: `Watch an MP4/M4V/MOV/MKV/WebM/AVI file: returns ${sampled} as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size.${placed} ${sound} Start with the whole video, then narrow the range to look closer. Requires the current model to accept image input and ffmpeg on the host.`,
+    description: `Watch an MP4/M4V/MOV/MKV/WebM/AVI file: returns ${sampled} as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size.${placed} ${overview} ${sound} Start with the whole video, then narrow the range to look closer. Requires the current model to accept image input and ffmpeg on the host.`,
     parameters: {
       file_path: { type: 'string', required: true, description: 'Path to the video file, resolved by the filesystem backend.' },
       start: { type: 'number', description: 'Start of the range to sample, in seconds. Defaults to 0.' },
       end: { type: 'number', description: 'End of the range to sample, in seconds. Defaults to the end of the video. Equal to start for the single frame at that instant.' },
-      frames: { type: 'integer', description: `How many frames to return, 1 to ${VIDEO_MAX_FRAMES}. Defaults to ${VIDEO_DEFAULT_FRAMES}.` },
+      frames: {
+        type: 'integer',
+        description: `How many frames to return, 1 to ${VIDEO_MAX_FRAMES}. Defaults to ${VIDEO_DEFAULT_FRAMES}. With overview, 1 to ${OVERVIEW_MAX_FRAMES}, and ${OVERVIEW_DEFAULT_FRAMES} by default.`,
+      },
       width: {
         type: 'integer',
-        description: `Frame width in pixels, ${VIDEO_MIN_WIDTH} to ${VIDEO_MAX_WIDTH}; frames are never enlarged. Defaults to ${VIDEO_DEFAULT_WIDTH}. Small on-screen text needs more; the context cost of a frame grows with its area.`,
+        description: `Frame width in pixels, ${VIDEO_MIN_WIDTH} to ${VIDEO_MAX_WIDTH}; frames are never enlarged. Defaults to ${VIDEO_DEFAULT_WIDTH}. Small on-screen text needs more; the context cost of a frame grows with its area. With overview, the width of a whole sheet, whose thumbnails are a quarter as wide; ${OVERVIEW_DEFAULT_WIDTH} by default.`,
+      },
+      overview: {
+        type: 'boolean',
+        description: `Whether to return the frames as thumbnails on sheets of up to ${SHEET_MAX_TILES}, one image a sheet, instead of one image each. Defaults to false.`,
       },
       ...speech === undefined ? {} : TRANSCRIPT_PARAMETER,
     },
@@ -551,22 +616,18 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
             items: {
               type: 'object',
               additionalProperties: false,
+              properties: { ...FRAME_SPAN_SCHEMA, image: IMAGE_VALUE_SCHEMA },
+            },
+          },
+          sheets: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
               properties: {
-                atSeconds: { type: 'number', required: true },
-                untilSeconds: { type: 'number' },
-                image: {
-                  type: 'object',
-                  additionalProperties: false,
-                  required: true,
-                  properties: {
-                    attachmentId: { type: 'string', required: true },
-                    mediaType: { type: 'string', enum: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], required: true },
-                    bytes: { type: 'integer', required: true },
-                    width: { type: 'integer', required: true },
-                    height: { type: 'integer', required: true },
-                    name: { type: 'string' },
-                  },
-                },
+                image: IMAGE_VALUE_SCHEMA,
+                columns: { type: 'integer', required: true },
+                tiles: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: FRAME_SPAN_SCHEMA } },
               },
             },
           },
