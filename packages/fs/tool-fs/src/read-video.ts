@@ -434,7 +434,7 @@ interface FramePlacement extends Omit<VideoFindings, 'caution'> {
 }
 
 /** What bounds the frames of one call, and its search for picture changes. */
-interface FrameBounds {
+interface FrameTimeBounds {
   /** The deployment's budget for the search, in seconds of 1280x720 video at 30 frames a second; 0 turns the search off. */
   budgetSeconds: number
   /**
@@ -465,7 +465,7 @@ interface FrameBounds {
  * @returns the instants, with the changes found or the limit that kept the range from being searched.
  */
 async function placeFrames(
-  job: MediaJob, video: VideoFacts, request: VideoRequest, end: number, bounds: FrameBounds,
+  job: MediaJob, video: VideoFacts, request: VideoRequest, end: number, bounds: FrameTimeBounds,
 ): Promise<FramePlacement> {
   const { start, frames } = request
   const even = frameTimes(start, end, frames)
@@ -503,7 +503,7 @@ function rangeEnd(request: VideoRequest, video: VideoFacts): number {
  * @returns the facts, the stored frames or sheets and what else the read found out.
  */
 async function readFrames(
-  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: FrameBounds,
+  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: FrameTimeBounds,
 ): Promise<Omit<VideoReadValue, 'path'>> {
   const probe = await probeVideo(job)
   const video: VideoFacts = { durationSeconds: await videoLength(job, probe), ...probe.stream }
@@ -537,7 +537,7 @@ async function readFrames(
  * @returns the facts, the stored frames and what else the read found out.
  */
 async function readFramesInTime(
-  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: FrameBounds,
+  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: FrameTimeBounds,
 ): Promise<Omit<VideoReadValue, 'path'>> {
   const timed = withDeadline(job, bounds.deadlineAt)
   try {
@@ -663,7 +663,7 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
     async execute(args: VideoArgs, exec) {
       const startedAt = performance.now()
       // The frames, and the search for picture changes among them, have the time of the frames, whatever the sound adds to the call.
-      const bounds: FrameBounds = { budgetSeconds: cutSearchSeconds, deadlineAt: startedAt + VIDEO_TIMEOUT_MS }
+      const bounds: FrameTimeBounds = { budgetSeconds: cutSearchSeconds, deadlineAt: startedAt + VIDEO_TIMEOUT_MS }
       // Every gate runs before any filesystem or process I/O.
       const attachments = ctx.get('attachments')
       if (attachments === undefined) {
