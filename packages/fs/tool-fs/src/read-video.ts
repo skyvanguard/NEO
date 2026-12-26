@@ -74,8 +74,11 @@ export const VIDEO_DEFAULT_FRAMES = 8
 /** Most frames one call returns; each is an image the model keeps in context. */
 export const VIDEO_MAX_FRAMES = 20
 
-/** Frame width in pixels when the call names none: wide enough to read ordinary on-screen text. */
+/** Frame width in pixels when the call names none: wide enough for 20-pixel text of a 720p screen recording. */
 export const VIDEO_DEFAULT_WIDTH = 896
+
+/** The width the description names for the text of a screen recording: the narrowest measured that read 14-pixel text of a 1080p screen. */
+const SCREEN_TEXT_WIDTH = 1280
 
 /** Narrowest frame the tool produces. */
 const VIDEO_MIN_WIDTH = 160
@@ -583,7 +586,7 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
       },
       width: {
         type: 'integer',
-        description: `Frame width in pixels, ${VIDEO_MIN_WIDTH} to ${VIDEO_MAX_WIDTH}; frames are never enlarged. Defaults to ${VIDEO_DEFAULT_WIDTH}. Small on-screen text needs more; the context cost of a frame grows with its area. With overview, the width of a whole sheet of four thumbnails across, ${OVERVIEW_DEFAULT_WIDTH} by default; a sheet is wider than asked only where its thumbnails would be narrower than their times.`,
+        description: `Frame width in pixels, ${VIDEO_MIN_WIDTH} to ${VIDEO_MAX_WIDTH}; frames are never enlarged. Defaults to ${VIDEO_DEFAULT_WIDTH}. Reading the text of a screen recording takes about ${SCREEN_TEXT_WIDTH}; the context cost of a frame grows with its area. With overview, the width of a whole sheet of four thumbnails across, ${OVERVIEW_DEFAULT_WIDTH} by default; a sheet is wider than asked only where its thumbnails would be narrower than their times.`,
       },
       overview: {
         type: 'boolean',
