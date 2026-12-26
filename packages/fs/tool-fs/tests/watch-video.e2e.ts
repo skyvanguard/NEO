@@ -345,7 +345,8 @@ describe.skipIf(!HAS_ENCODER)('watch_video over the real ffmpeg', () => {
     })
     const watched = await watchVideo(ctx, { file_path: 'colours.mp4', question: QUESTION, start: 1, end: 3 }, { provider: 'acme-gateway', model: 'acme-watch' })
     expect(watched.isError).toBe(false)
-    expect(watched.text).toContain('hello')
+    // The answer of the endpoint, marked as the report it is.
+    expect(watched.text).toContain('\n> hello\n</content>')
 
     const [body] = server.requests as ChatBody[]
     const parts = body?.messages[1]?.content ?? []
