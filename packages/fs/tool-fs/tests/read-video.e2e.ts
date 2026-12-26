@@ -201,23 +201,38 @@ async function readVideo(ctx: Context, args: unknown) {
   return { isError: result.isError, text, frames }
 }
 
-/** Which of red, green and blue fills a stored frame, as ffmpeg itself averages it down to one pixel. */
-async function colourOf(ctx: Context, frame: ImageAttachmentRef): Promise<string> {
+/** A part of a stored image, in pixels from its top left corner. */
+interface Region {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * Which of red, green and blue fills a stored frame, or a part of a stored
+ * image, as ffmpeg itself averages it down to one pixel; `black` for one that
+ * holds no picture.
+ */
+async function colourOf(ctx: Context, frame: ImageAttachmentRef, part?: Region): Promise<string> {
   const stored = await ctx.attachments.readImage(frame)
+  const crop = part === undefined ? '' : `crop=${part.width}:${part.height}:${part.x}:${part.y},`
   const pixel = execFileSync(
     'ffmpeg',
-    ['-nostdin', '-v', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-vf', 'scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+    ['-nostdin', '-v', 'error', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-vf', `${crop}scale=1:1`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
     { input: stored.data, stdio: ['pipe', 'pipe', 'pipe'] },
   )
-  return ['red', 'green', 'blue'][pixel.indexOf(Math.max(...pixel))] as string
+  const brightest = Math.max(...pixel)
+  return brightest < 64 ? 'black' : ['red', 'green', 'blue'][pixel.indexOf(brightest)] as string
 }
 
 /**
  * What is written in the band above a stored frame of a 320-pixel-wide clip,
  * read back cell by cell: the digits are drawn two cells in from the left and
- * one down from the top, in cells of two pixels.
+ * one down from the top, in cells of two pixels. For a thumbnail on a sheet,
+ * `origin` is where the thumbnail starts on it.
  */
-async function bandOf(ctx: Context, frame: ImageAttachmentRef, columns: number): Promise<string[]> {
+async function bandOf(ctx: Context, frame: ImageAttachmentRef, columns: number, origin = { x: 0, y: 0 }): Promise<string[]> {
   const stored = await ctx.attachments.readImage(frame)
   const gray = execFileSync(
     'ffmpeg',
@@ -226,7 +241,7 @@ async function bandOf(ctx: Context, frame: ImageAttachmentRef, columns: number):
   )
   const cell = 2
   return Array.from({ length: 7 }, (_, row) => Array.from({ length: columns }, (__, column) => {
-    const lit = gray[((1 + row) * cell + 1) * frame.width + (2 + column) * cell + 1] as number
+    const lit = gray[(origin.y + (1 + row) * cell + 1) * frame.width + origin.x + (2 + column) * cell + 1] as number
     return lit > 128 ? '#' : '.'
   }).join(''))
 }
@@ -490,6 +505,103 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
 function speechConfig(program: string, speechMaxSeconds = 600): ToolFs.Config {
   return { speechProgram: program, speechModel: join(dir, 'no-model'), speechVadModel: join(dir, 'no-vad.onnx'), speechMaxSeconds }
 }
+
+/**
+ * Where the thumbnail at a row and a column of a sheet lies, both counted from 0: four pixels of black lie between
+ * every two thumbnails and around them all.
+ * @param size - the size of each thumbnail, band included.
+ * @returns the thumbnail's picture, under its band of twenty pixels, and where the thumbnail starts.
+ */
+function tileAt(size: { width: number; height: number }, row: number, column: number): { picture: Region; origin: Pick<Region, 'x' | 'y'> } {
+  const origin = { x: 4 + column * (size.width + 4), y: 4 + row * (size.height + 4) }
+  return { picture: { x: origin.x, y: origin.y + 20, width: size.width, height: size.height - 20 }, origin }
+}
+
+describe.skipIf(!HAS_FFMPEG)('an overview read over the real ffmpeg', () => {
+  /** A thumbnail of the 320x240 clips at its own width: the picture under a band of twenty pixels. */
+  const WHOLE = { width: 320, height: 260 }
+
+  it('puts the thumbnails of a read on one sheet, each where the list says and with its second above it', async () => {
+    const ctx = await toolStack()
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'colours.mp4', frames: 6, overview: true })
+    expect(isError).toBe(false)
+    expect(text).toContain(
+      `; ${PER_SHOT}\n6 thumbnails follow on 1 image, a sheet of 4 columns read left to right and top to bottom, each with its time in seconds in a band above its picture. `
+      + 'Their times, by row:\nrow 1: 0.5 s, 1.5 s, 2.5 s, 3.5 s\nrow 2: 4.5 s, 5.5 s\n</content>',
+    )
+    // One image, the sheet: four thumbnails across and two rows of them, with the gaps.
+    expect(frames).toEqual([expect.objectContaining({ mediaType: 'image/jpeg', width: 4 * 320 + 5 * 4, height: 2 * 260 + 3 * 4, name: 'colours.mp4 overview 1.jpg' })])
+    const sheet = frames[0]!
+    const places = [[0, 0], [0, 1], [0, 2], [0, 3], [1, 0], [1, 1], [1, 2], [1, 3]] as const
+    const colours = await Promise.all(places.map(([row, column]) => colourOf(ctx, sheet, tileAt(WHOLE, row, column).picture)))
+    // The clip is red, green and blue for two seconds each; the last row has two cells nothing was put in.
+    expect(colours).toEqual(['red', 'red', 'green', 'green', 'blue', 'blue', 'black', 'black'])
+    expect(await bandOf(ctx, sheet, 13, tileAt(WHOLE, 0, 0).origin)).toEqual(BAND_HALF_SECOND)
+    // Every thumbnail carries the band of the frame a read of that one instant returns.
+    for (const [index, at] of [0.5, 1.5, 2.5, 3.5, 4.5, 5.5].entries()) {
+      const single = await readVideo(ctx, { file_path: 'colours.mp4', start: at, end: at })
+      const [row, column] = places[index]!
+      expect(await bandOf(ctx, sheet, 13, tileAt(WHOLE, row, column).origin)).toEqual(await bandOf(ctx, single.frames[0]!, 13))
+    }
+    await ctx.fiber.dispose()
+  })
+
+  it('starts a second sheet after sixteen thumbnails, with only the row its thumbnails need', async () => {
+    const ctx = await toolStack()
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'colours.mp4', frames: 20, overview: true })
+    expect(isError).toBe(false)
+    expect(text).toContain('20 thumbnails follow on 2 images, in this order, each a sheet of 4 columns read left to right and top to bottom, ')
+    expect(text).toContain('Their times, by sheet and row:\nsheet 1, row 1: 0.143 s, 0.429 s, 0.714 s, 1 s\n')
+    expect(text).toContain('\nsheet 1, row 4: 3.571 s, 3.857 s, 4.167 s, 4.5 s\nsheet 2, row 1: 4.833 s, 5.167 s, 5.5 s, 5.833 s\n</content>')
+    expect(frames.map(frame => [frame.width, frame.height, frame.name])).toEqual([
+      [1300, 4 * 260 + 5 * 4, 'colours.mp4 overview 1.jpg'],
+      [1300, 260 + 2 * 4, 'colours.mp4 overview 2.jpg'],
+    ])
+    // The first and the last thumbnail of the first sheet, and the last of the second.
+    expect(await colourOf(ctx, frames[0]!, tileAt(WHOLE, 0, 0).picture)).toBe('red')
+    expect(await colourOf(ctx, frames[0]!, tileAt(WHOLE, 3, 3).picture)).toBe('blue')
+    expect(await colourOf(ctx, frames[1]!, tileAt(WHOLE, 0, 3).picture)).toBe('blue')
+    // The eighth instant is the first past the change at two seconds.
+    expect(await colourOf(ctx, frames[0]!, tileAt(WHOLE, 1, 2).picture)).toBe('red')
+    expect(await colourOf(ctx, frames[0]!, tileAt(WHOLE, 1, 3).picture)).toBe('green')
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps every thumbnail of a picture narrower than its time, whatever the length of each time', async () => {
+    const ctx = await toolStack()
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'narrow.mkv', frames: 5, overview: true })
+    expect(isError).toBe(false)
+    // Times of one and of three characters: handed thumbnails of two widths, ffmpeg starts the sheet over.
+    expect(text).toContain('Their times, by row:\nrow 1: 0.2 s, 0.6 s, 1 s, 1.4 s\nrow 2: 1.8 s\n</content>')
+    // Each thumbnail is as wide as the longest time, 36 pixels, over a picture of 32 rows.
+    const thumbnail = { width: 36, height: 52 }
+    expect(frames.map(frame => [frame.width, frame.height])).toEqual([[4 * 36 + 5 * 4, 2 * 52 + 3 * 4]])
+    const places = [[0, 0], [0, 1], [0, 2], [0, 3], [1, 0], [1, 1]] as const
+    const pictures = places.map(([row, column]) => ({ ...tileAt(thumbnail, row, column).picture, width: 32 }))
+    expect(await Promise.all(pictures.map(picture => colourOf(ctx, frames[0]!, picture)))).toEqual(['green', 'green', 'green', 'green', 'green', 'black'])
+    await ctx.fiber.dispose()
+  })
+
+  it('takes the width as that of a sheet, and narrows the thumbnails for a sheet to have no more pixels than an image may', async () => {
+    const ctx = await toolStack()
+    const half = await readVideo(ctx, { file_path: 'uneven.mp4', overview: true, width: 640 })
+    expect(half.isError).toBe(false)
+    // Sixteen thumbnails of 160 by 120 under their bands, one in every shot and more in the long ones.
+    expect(half.text).toContain('16 thumbnails follow on 1 image, ')
+    expect(half.frames.map(frame => [frame.width, frame.height])).toEqual([[4 * 160 + 5 * 4, 4 * 140 + 5 * 4]])
+    await ctx.fiber.dispose()
+
+    const tight = await toolStack({ maxImagePixels: 300_000 })
+    const fitted = await readVideo(tight, { file_path: 'uneven.mp4', overview: true })
+    expect(fitted.isError).toBe(false)
+    expect(fitted.text).toContain('16 thumbnails follow on 1 image, ')
+    const [sheet] = fitted.frames
+    // At 320 pixels a thumbnail the sheet would have 1,378,000.
+    expect(sheet!.width * sheet!.height).toBeLessThanOrEqual(300_000)
+    expect(sheet!.width * sheet!.height).toBeGreaterThan(280_000)
+    await tight.fiber.dispose()
+  })
+})
 
 describe.skipIf(!HAS_FFMPEG)('what is said in the range of a read, over the real ffmpeg', () => {
   it('returns the frames and says that the host has no recognizer', async () => {
