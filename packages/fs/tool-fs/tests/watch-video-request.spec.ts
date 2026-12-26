@@ -1,0 +1,371 @@
+/**
+ * The request `watch_video` asks a model about its clip with, over the real
+ * session store and a scripted model route: what the request holds, that it is
+ * logged before it is sent and exactly as sent, how each way a request can end
+ * comes back to the caller, and what cancels it.
+ */
+
+import { describe, expect, it, vi } from 'vitest'
+import type { FileAttachmentRef } from '@neo/attachment'
+import { CallId } from '@neo/llm'
+import type { FinishReason, GenerateOptions, StreamChunk } from '@neo/llm'
+import { clipIntroduction, WATCH_SYSTEM_PROMPT } from '../src/video-watch-request.ts'
+import { applyWatchVideoTool } from '../src/watch-video.ts'
+import type { WatchVideoOptions } from '../src/watch-video.ts'
+import { clip, text, useVideoWorkspace } from './read-video-kit.ts'
+import { answer, hangs, reasoningOnly, setupWatch, USAGE, WATCH_ABORTED, watcherOn, watchRecords, watchVideo } from './watch-video-kit.ts'
+
+useVideoWorkspace()
+
+const QUESTION = 'How many times does the red light flash?'
+const ARGS = { file_path: 'clip.mp4', question: QUESTION, start: 10, end: 30 }
+
+/** One call on a healthy clip whose request plays `chunks`, and the pieces a test reads afterwards. */
+async function asking(chunks: StreamChunk[], config: Parameters<typeof setupWatch>[0] = {}, model = 'watch-model') {
+  const path = await clip()
+  const { ctx, adapter } = await setupWatch(config)
+  adapter.play = () => chunks
+  const agent = watcherOn(ctx, model)
+  const result = await watchVideo(ctx, ARGS, agent)
+  return { path, ctx, adapter, agent, result, message: text(result) }
+}
+
+/** A response that ends in `reason` without a word. */
+function ending(reason: FinishReason): StreamChunk[] {
+  return [{ type: 'finish', reason }]
+}
+
+describe('what the request says', () => {
+  it('is the system prompt the clock of the answers was measured with', () => {
+    expect(WATCH_SYSTEM_PROMPT).toBe(
+      'You watch a video clip for an assistant that cannot see it and report what the clip shows. '
+      + 'Answer the question from what you see, give every time in seconds on the clock of the video the clip was cut from, '
+      + 'and say so when the clip does not show what is asked.',
+    )
+  })
+
+  it('tells which stretch of which video the clip is, and how its clock maps to the video\u2019s', () => {
+    expect(clipIntroduction('/work/takes/demo.mp4', { startSeconds: 10, endSeconds: 30.5 })).toBe(
+      'The clip that follows is the stretch from 10 s to 30.5 s of the video "demo.mp4": second 0 of the clip is second 10 of the video.',
+    )
+  })
+
+  it('quotes a file name on one line, without what could redraw the text around it, and no longer than it has room for', () => {
+    expect(clipIntroduction('/work/a\u202Eb\nc.mp4', { startSeconds: 0, endSeconds: 5 })).toContain('of the video "a b c.mp4": second 0')
+    const long = clipIntroduction(`/work/${'n'.repeat(400)}.mp4`, { startSeconds: 0, endSeconds: 5 })
+    expect(long).toContain(`of the video "${'n'.repeat(120)}\u2026": second 0`)
+  })
+})
+
+describe('the request about a clip', () => {
+  it('is one user message, text then the clip then the question as asked, with a system prompt and neither tools nor history', async () => {
+    const { adapter, agent, result } = await asking(answer('Six times.'))
+    expect(result.isError).toBe(false)
+    expect(adapter.requests).toHaveLength(1)
+    const request = adapter.requests[0] as GenerateOptions
+    expect(request).toMatchObject({
+      provider: 'visual',
+      model: 'watch-model',
+      system: WATCH_SYSTEM_PROMPT,
+      maxTokens: 16_000,
+      purpose: 'video-watch',
+      sessionId: agent.session.id,
+    })
+    expect(request.signal).toBeInstanceOf(AbortSignal)
+    expect('tools' in request).toBe(false)
+    expect('temperature' in request).toBe(false)
+    // The model offers a choice of effort and names no default: the request names none either.
+    expect('reasoningEffort' in request).toBe(false)
+    expect(Object.isFrozen(request)).toBe(true)
+
+    expect(request.messages).toHaveLength(1)
+    const [message] = request.messages
+    expect(message).toMatchObject({ role: 'user', source: { kind: 'plugin', plugin: 'tool-fs' } })
+    expect(message?.content.map(block => block.type)).toEqual(['text', 'video', 'text'])
+    expect(message?.content[0]).toEqual({
+      type: 'text',
+      text: 'The clip that follows is the stretch from 10 s to 30 s of the video "clip.mp4": second 0 of the clip is second 10 of the video.',
+    })
+    expect(message?.content[2]).toEqual({ type: 'text', text: QUESTION })
+  })
+
+  it('sends the question as it was asked, surrounding space included', async () => {
+    const path = await clip()
+    const { ctx, adapter } = await setupWatch()
+    await watchVideo(ctx, { ...ARGS, question: '  Is the door open?\n' })
+    expect(adapter.requests[0]?.messages[0]?.content[2]).toEqual({ type: 'text', text: '  Is the door open?\n' })
+    expect(path).toContain('clip.mp4')
+  })
+
+  it('is on record in the session before it is sent, exactly as sent', async () => {
+    const path = await clip()
+    const { ctx, adapter } = await setupWatch()
+    const agent = watcherOn(ctx)
+    let recordedAtDispatch = -1
+    adapter.onDispatch = () => { recordedAtDispatch = watchRecords(agent).length }
+    const result = await watchVideo(ctx, ARGS, agent, undefined, 'call-under-test')
+    expect(result.isError).toBe(false)
+
+    // The record was there when the route was asked, not put in afterwards.
+    expect(recordedAtDispatch).toBe(1)
+    const request = adapter.requests[0] as GenerateOptions
+    expect(watchRecords(agent)).toEqual([{
+      toolCallId: 'call-under-test',
+      path,
+      range: { startSeconds: 10, endSeconds: 30 },
+      route: { provider: 'visual', model: 'watch-model' },
+      system: request.system,
+      messages: request.messages,
+      maxTokens: request.maxTokens,
+    }])
+    // The record holds the clip by the reference the store returned, and nothing of its bytes.
+    const [video] = (watchRecords(agent)[0]?.messages[0]?.content ?? []).filter(block => block.type === 'video')
+    const ref = (video as { attachment: FileAttachmentRef }).attachment
+    expect(ref.attachmentId).toMatch(/^sha256:[\da-f]{64}$/)
+    expect((await ctx.attachments.readFile(ref)).ref).toEqual(ref)
+    // It is a record and nothing else: no message of the conversation carries the clip.
+    expect(agent.session.events.map(event => event.type)).toEqual(['video-watch/request'])
+  })
+
+  it('stays on record when the request then fails', async () => {
+    const { agent, result } = await asking(ending({ kind: 'error', failure: { code: 'HTTP_500', message: 'upstream fell over', status: 500 } }))
+    expect(result.isError).toBe(true)
+    expect(watchRecords(agent)).toHaveLength(1)
+  })
+})
+
+describe('the reasoning effort of the request', () => {
+  it('is the one the deployment set, in the request, in its record and in the result', async () => {
+    const { adapter, agent, result } = await asking(answer('Six times.'), { toolFs: { videoWatchMaxSeconds: 20, videoWatchReasoningEffort: 'low' } })
+    expect(result.isError).toBe(false)
+    expect(adapter.requests[0]?.reasoningEffort).toBe('low')
+    expect(watchRecords(agent)[0]?.reasoningEffort).toBe('low')
+    expect(result.value).toMatchObject({ route: { provider: 'visual', model: 'watch-model', reasoningEffort: 'low' } })
+  })
+
+  it('is the default of the model when the deployment sets none, named in the record so the record is exact', async () => {
+    const { adapter, agent, result } = await asking(answer('Six times.'), {}, 'settled-model')
+    expect(adapter.requests[0]?.reasoningEffort).toBe('medium')
+    expect(watchRecords(agent)[0]?.reasoningEffort).toBe('medium')
+    expect(result.value).toMatchObject({ route: { reasoningEffort: 'medium' } })
+  })
+
+  it('is left out for a model that offers no choice of effort', async () => {
+    const { adapter, agent, result } = await asking(answer('Six times.'), {}, 'plain-model')
+    expect(result.isError).toBe(false)
+    expect('reasoningEffort' in (adapter.requests[0] as GenerateOptions)).toBe(false)
+    expect('reasoningEffort' in (watchRecords(agent)[0] as object)).toBe(false)
+    expect(result.value).toMatchObject({ route: { provider: 'visual', model: 'plain-model' } })
+  })
+
+  it('fails the call, naming what the model offers, when the deployment set one the model does not have', async () => {
+    const config = { toolFs: { videoWatchMaxSeconds: 20, videoWatchReasoningEffort: 'max' } }
+    const offered = await asking(answer('unused'), config)
+    expect(offered.result.isError).toBe(true)
+    expect(offered.message).toContain('cannot watch "clip.mp4": this deployment has videos watched at reasoning effort "max", and model "watch-model" offers low, medium, high')
+    expect(offered.adapter.requests).toEqual([])
+
+    const none = await asking(answer('unused'), config, 'plain-model')
+    expect(none.message).toContain('cannot watch "clip.mp4": this deployment has videos watched at reasoning effort "max", and model "plain-model" offers no choice of effort')
+    expect(none.adapter.requests).toEqual([])
+  })
+})
+
+describe('how a request ends', () => {
+  it('returns the text and drops the reasoning', async () => {
+    const { result, message } = await asking([
+      { type: 'block-start', index: 0, blockType: 'reasoning' },
+      { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'I count them one by one.' } },
+      { type: 'block-start', index: 1, blockType: 'text' },
+      { type: 'block-end', index: 1, block: { type: 'text', text: '  Six times.' } },
+      { type: 'block-start', index: 2, blockType: 'text' },
+      { type: 'block-end', index: 2, block: { type: 'text', text: 'The last one is at 38 s.\n' } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+    expect(result.isError).toBe(false)
+    expect(message).toContain('whole video:\nSix times.\nThe last one is at 38 s.\n</content>')
+    expect(message).not.toContain('one by one')
+    // A route that reports no cost leaves none in the result.
+    expect(result.value).toMatchObject({ answer: 'Six times.\nThe last one is at 38 s.', isCutShort: false })
+    expect('usage' in (result.value as object)).toBe(false)
+  })
+
+  it('returns an answer the output limit cut, marked as cut', async () => {
+    const { result, message } = await asking(answer('Six flashes, at 12, 15', { kind: 'max-tokens' }), { toolFs: { videoWatchMaxSeconds: 20, videoWatchMaxTokens: 900 } })
+    expect(result.isError).toBe(false)
+    expect(message).toContain(
+      'Six flashes, at 12, 15\nThe report stops there: the model reached its limit of 900 output tokens. Ask about a shorter range or ask a narrower question for a whole one.\n</content>',
+    )
+    expect(result.value).toMatchObject({ answer: 'Six flashes, at 12, 15', isCutShort: true, maxTokens: 900, usage: USAGE })
+  })
+
+  it('fails when the model used its output tokens before it answered', async () => {
+    const { path, result, message } = await asking(reasoningOnly({ kind: 'max-tokens' }))
+    expect(result.isError).toBe(true)
+    expect(message).toContain(`cannot watch "${path}": the model used its 16000 output tokens before it answered; ask about a shorter range or ask a narrower question`)
+    expect(message).not.toContain('needle')
+  })
+
+  it('fails when the model stopped without a word of text', async () => {
+    const { path, result, message } = await asking(reasoningOnly({ kind: 'stop' }))
+    expect(result.isError).toBe(true)
+    expect(message).toContain(`cannot watch "${path}": the model answered with no text`)
+  })
+
+  it('fails when the model asks for a tool, which the request does not offer', async () => {
+    const call: StreamChunk[] = [
+      { type: 'block-start', index: 0, blockType: 'tool-call' },
+      { type: 'block-end', index: 0, block: { type: 'tool-call', id: CallId('call-1'), name: 'read_video', arguments: '{}' } },
+    ]
+    const refused = 'the model asked for a tool instead of answering, and the request offers none'
+    const finished = await asking([...call, { type: 'finish', reason: { kind: 'tool-calls' } }])
+    expect(finished.result.isError).toBe(true)
+    expect(finished.message).toContain(`cannot watch "${finished.path}": ${refused}`)
+    // A route that reports the call and still says the response stopped by itself.
+    const stopped = await asking([...answer('Let me look.').slice(0, 3), ...call.map(chunk => ({ ...chunk, index: 1 })), { type: 'finish', reason: { kind: 'stop' } }])
+    expect(stopped.result.isError).toBe(true)
+    expect(stopped.message).toContain(refused)
+  })
+
+  it('fails with the cause of a failed request, cut to a few hundred characters', async () => {
+    // A provider may answer with part of the body it was sent, which holds the whole clip in base64.
+    const echoed = `invalid request body: {"messages":[{"role":"user","content":[{"type":"input_video","input_video":{"data":"${'QUJD'.repeat(5000)}"}}]}]}`
+    const { path, result, message } = await asking(ending({ kind: 'error', failure: { code: 'HTTP_400', message: echoed, status: 400 } }))
+    expect(result.isError).toBe(true)
+    expect(message).toContain(`cannot watch "${path}": the request about its clip failed (invalid request body: {"messages":`)
+    expect(message).toContain('\u2026)')
+    expect(message.length).toBeLessThan(700)
+    expect(message).not.toContain('shorter range')
+  })
+
+  it('says to ask for a shorter range when the route refused the clip for its size', async () => {
+    const tooLarge = 'pi-ai video input of 9000000 bytes exceeds the videoInputMaxBytes of provider "acme-gateway", 8388608'
+    const refused = await asking(ending({ kind: 'error', failure: { code: 'UNSUPPORTED_CONTENT', message: tooLarge } }))
+    expect(refused.message).toContain(`cannot watch "${refused.path}": the request about its clip failed (${tooLarge}); ask for a shorter range`)
+
+    // A refusal of the same class that is not about size: less of the video would not help.
+    const unsupported = await asking(ending({ kind: 'error', failure: { code: 'UNSUPPORTED_CONTENT', message: 'pi-ai model "acme-read" does not support video input' } }))
+    expect(unsupported.message).toContain('the request about its clip failed (pi-ai model "acme-read" does not support video input)')
+    expect(unsupported.message).not.toContain('shorter range')
+
+    // An endpoint, or a proxy ahead of it, that refuses the body for its size.
+    const proxied = await asking(ending({ kind: 'error', failure: { code: 'HTTP_413', message: 'Request Entity Too Large', status: 413 } }))
+    expect(proxied.message).toContain('the request about its clip failed (Request Entity Too Large); ask for a shorter range')
+  })
+
+  it('names the code of a failure that came without a message', async () => {
+    const { message } = await asking(ending({ kind: 'error', failure: { code: 'STREAM_IDLE', message: ' \n' } }))
+    expect(message).toContain('the request about its clip failed (STREAM_IDLE)')
+  })
+
+  it('fails with the cause when the route gave the request up by itself', async () => {
+    const { result, message } = await asking(ending({ kind: 'aborted', failure: { code: 'ABORTED', message: 'the stream went idle' } }))
+    expect(result.isError).toBe(true)
+    expect(message).toContain('the request about its clip failed (the stream went idle)')
+    expect(message).not.toContain(WATCH_ABORTED)
+  })
+
+  it('fails on a way of ending it does not know, instead of taking it for an answer', async () => {
+    const unknown = { kind: 'content-filter' } as unknown as FinishReason
+    const { path, result, message } = await asking([...answer('Six times.').slice(0, 3), { type: 'finish', reason: unknown }])
+    expect(result.isError).toBe(true)
+    expect(message).toContain(`cannot watch "${path}": the request about its clip ended in a way that is not an answer (content-filter)`)
+  })
+})
+
+describe('what ends a request early', () => {
+  it('ends as a cancelled call when the call is cancelled while the model answers', async () => {
+    await clip()
+    const { ctx, adapter } = await setupWatch()
+    const controller = new AbortController()
+    adapter.play = (options) => {
+      setTimeout(() => { controller.abort() }, 5)
+      return hangs(options)
+    }
+    const agent = watcherOn(ctx)
+    const result = await watchVideo(ctx, ARGS, agent, controller.signal)
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(WATCH_ABORTED)
+    // The route was told: the signal it was given ended with the call.
+    expect(adapter.requests[0]?.signal?.aborted).toBe(true)
+    // The request had been sent, so it is on record.
+    expect(watchRecords(agent)).toHaveLength(1)
+  })
+
+  it('stops reading a route that goes on after the call was cancelled, and takes nothing it sends then for an answer', async () => {
+    await clip()
+    const { ctx, adapter } = await setupWatch()
+    const controller = new AbortController()
+    let wasClosed = false
+    adapter.play = async function* () {
+      try {
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        controller.abort()
+        yield * answer('Six times.')
+      } finally {
+        wasClosed = true
+      }
+    }
+    const result = await watchVideo(ctx, ARGS, watcherOn(ctx), controller.signal)
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(WATCH_ABORTED)
+    expect(text(result)).not.toContain('Six times.')
+    expect(wasClosed).toBe(true)
+  })
+
+  it('drops a request that has taken the time the deployment gives it, and says what to ask instead', async () => {
+    const path = await clip()
+    const { ctx, adapter } = await setupWatch({ toolFs: {} })
+    // A deployment sets whole seconds; a fraction of one keeps the test short.
+    const options: WatchVideoOptions = { maxSeconds: 20, height: 360, fps: 4, maxBytes: 1024, maxTokens: 16_000, requestSeconds: 0.03 }
+    applyWatchVideoTool(ctx, options)
+    adapter.play = hangs
+    const agent = watcherOn(ctx)
+    const result = await watchVideo(ctx, ARGS, agent)
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(
+      `cannot watch "${path}": the model had not answered 0.03 seconds after it was sent the clip of 10 s to 30 s, and the request was dropped; `
+      + 'ask about a shorter range or ask a narrower question',
+    )
+    expect(text(result)).not.toContain(WATCH_ABORTED)
+    expect(adapter.requests[0]?.signal?.aborted).toBe(true)
+    expect(watchRecords(agent)).toHaveLength(1)
+  })
+
+  it('takes an answer that was whole when the time ran out', async () => {
+    await clip()
+    const { ctx, adapter } = await setupWatch({ toolFs: {} })
+    applyWatchVideoTool(ctx, { maxSeconds: 20, height: 360, fps: 4, maxBytes: 1024, maxTokens: 16_000, requestSeconds: 0.03 })
+    // The whole response has arrived; the route is slow to close the stream behind it.
+    adapter.play = async function* () {
+      const chunks = answer('Six times.')
+      yield * chunks.slice(0, -1)
+      yield chunks.at(-1) as StreamChunk
+    }
+    const timers = vi.spyOn(globalThis, 'clearTimeout')
+    const result = await watchVideo(ctx, ARGS)
+    expect(result.isError).toBe(false)
+    expect(text(result)).toContain('Six times.')
+    // The timer of the request is dropped once the answer is in.
+    expect(timers).toHaveBeenCalled()
+    timers.mockRestore()
+  })
+
+  it('sends nothing, and records nothing, when the call is cancelled while its clip is stored', async () => {
+    await clip()
+    const { ctx, adapter } = await setupWatch()
+    const controller = new AbortController()
+    const save = ctx.attachments.saveFile.bind(ctx.attachments)
+    ctx.attachments.saveFile = async (input) => {
+      const ref = await save(input)
+      controller.abort()
+      return ref
+    }
+    const agent = watcherOn(ctx)
+    const result = await watchVideo(ctx, ARGS, agent, controller.signal)
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(WATCH_ABORTED)
+    expect(adapter.requests).toEqual([])
+    expect(watchRecords(agent)).toEqual([])
+  })
+})
