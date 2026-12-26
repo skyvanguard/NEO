@@ -171,7 +171,9 @@ function failureError(refusal: string, failure: LlmFailure): Error {
   const opening = failure.message.slice(0, FAILURE_SCAN_CHARS).trimStart()
   const said = quotable(opening, FAILURE_MAX_CHARS)
   const advice = isTooLarge(failure, opening) ? '; ask for a shorter range' : ''
-  return new Error(`${refusal}: the request about its clip failed (${said === '' ? failure.code : said})${advice}`)
+  // A code is the adapter's word, and an adapter is a plugin: it is quoted as carefully as the message.
+  const cause = said === '' ? quotable(failure.code, FAILURE_MAX_CHARS) : said
+  return new Error(`${refusal}: the request about its clip failed (${cause})${advice}`)
 }
 
 /**

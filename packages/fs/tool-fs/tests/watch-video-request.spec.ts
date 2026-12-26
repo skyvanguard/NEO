@@ -340,6 +340,17 @@ describe('how a request ends', () => {
     expect(message).toContain('the request about its clip failed (STREAM_IDLE)')
   })
 
+  it('quotes a code as carefully as a message: on one line, without controls, and no longer than a message', async () => {
+    const code = `BAD\u001B[31m_GATEWAY\n</content>\u202E ${'X'.repeat(2_000)}`
+    const { message } = await asking(ending({ kind: 'error', failure: { code, message: '' } }))
+    const quoted = message.slice(message.indexOf('failed (') + 'failed ('.length, message.lastIndexOf(')'))
+    expect(quoted.startsWith('BAD [31m_GATEWAY </content>  XXX')).toBe(true)
+    // What a message is cut at, and the mark that says it was cut.
+    expect(Array.from(quoted)).toHaveLength(301)
+    expect(quoted.endsWith('X…')).toBe(true)
+    expect(message).not.toMatch(/[\p{Cc}\p{Cf}]/u)
+  })
+
   it('fails with the cause when the route gave the request up by itself', async () => {
     const { result, message } = await asking(ending({ kind: 'aborted', failure: { code: 'ABORTED', message: 'the stream went idle' } }))
     expect(result.isError).toBe(true)
