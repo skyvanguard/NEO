@@ -152,6 +152,22 @@ function speechOptions(config: ResolvedConfig): SpeechOptions | undefined {
   }
 }
 
+/**
+ * How long a range `read_video` searches for picture changes, once checked.
+ * @param config - the resolved plugin config.
+ * @returns the seconds the deployment set.
+ */
+function cutSearchOption(config: ResolvedConfig): number {
+  // Zero is a setting of its own: a deployment that places every frame evenly.
+  if (!Number.isInteger(config.videoCutSearchSeconds) || config.videoCutSearchSeconds < 0) {
+    throw new Error('tool-fs: videoCutSearchSeconds must be a non-negative integer')
+  }
+  if (config.videoCutSearchSeconds > VIDEO_MAX_CUT_SEARCH_SECONDS) {
+    throw new Error(`tool-fs: videoCutSearchSeconds must be at most ${VIDEO_MAX_CUT_SEARCH_SECONDS}`)
+  }
+  return config.videoCutSearchSeconds
+}
+
 /** An integer setting that has a least and a greatest value: outside them the plugin does not load. */
 function assertIntegerBetween(name: string, value: number, min: number, max: number): void {
   if (!Number.isInteger(value) || value < min || value > max) {
@@ -203,13 +219,7 @@ export function apply(ctx: Context, config: Config): void {
   assertPositiveInteger('readMaxLineLength', resolved.readMaxLineLength)
   assertPositiveInteger('readMaxBytes', resolved.readMaxBytes)
   assertPositiveInteger('readStreamMinSize', resolved.readStreamMinSize)
-  // Zero is a setting of its own: a deployment that places every frame evenly.
-  if (!Number.isInteger(resolved.videoCutSearchSeconds) || resolved.videoCutSearchSeconds < 0) {
-    throw new Error('tool-fs: videoCutSearchSeconds must be a non-negative integer')
-  }
-  if (resolved.videoCutSearchSeconds > VIDEO_MAX_CUT_SEARCH_SECONDS) {
-    throw new Error(`tool-fs: videoCutSearchSeconds must be at most ${VIDEO_MAX_CUT_SEARCH_SECONDS}`)
-  }
+  const cutSearchSeconds = cutSearchOption(resolved)
   const speech = speechOptions(resolved)
   const watch = watchOptions(resolved)
   applyReadTool(ctx, {
@@ -228,10 +238,9 @@ export function apply(ctx: Context, config: Config): void {
   // read_video needs both a durable home for its frames and a way to run
   // ffmpeg; whether ffmpeg is installed is only known when a call runs it.
   ctx.inject(['attachments', 'subprocess'], (videoCtx) => {
-    applyReadVideoTool(videoCtx, { ...speech === undefined ? {} : { speech }, cutSearchSeconds: resolved.videoCutSearchSeconds })
+    applyReadVideoTool(videoCtx, { ...speech === undefined ? {} : { speech }, cutSearchSeconds })
   })
-  // watch_video stores a clip, cuts it with ffmpeg and asks the model of the conversation about it; a deployment
-  // turns it on by saying how long a stretch one call watches.
+  // watch_video cuts a clip, stores it and asks the model about it; a deployment turns it on by setting its longest stretch.
   if (watch !== undefined) {
     ctx.inject(['attachments', 'subprocess', 'llm'], (watchCtx) => {
       applyWatchVideoTool(watchCtx, watch)
