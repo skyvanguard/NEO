@@ -44,15 +44,15 @@ ffmpeg -filter_threads 1 -hide_banner -v error -protocol_whitelist pipe -max_pix
 
 | Images | Image tokens | Shots in view | Shots named | Second right | Code right | Code of the 0.6 s shot | Time to answer |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 sheet of 16 thumbnails of 320, evenly spaced, time without the band | 1,198 | 11 | 11.0 | 3/3 | 0/3 | not in view | 35.8 s |
-| 1 sheet of 16 thumbnails of 320, by shot, time without the band | 1,198 | 15 | 15.0 | 3/3 | 2/3 | 0/3 | 38.9 s |
+| 1 sheet of 16 thumbnails of 320, evenly spaced, time drawn over the picture as minutes:seconds | 1,198 | 11 | 11.0 | 3/3 | 0/3 | not in view | 35.8 s |
+| 1 sheet of 16 thumbnails of 320, by shot, time drawn over the picture as minutes:seconds | 1,198 | 15 | 15.0 | 3/3 | 2/3 | 0/3 | 38.9 s |
 | 1 sheet of 16 thumbnails of 320, by shot, band | 1,336 | 15 | 15.0 | 3/3 | 0/3 | 0/3 | 44.2 s |
-| 1 sheet of 36 thumbnails of 224, by shot, time without the band | 1,374 | 15 | 10.0 | 2/3 | 0/3 | 0/3 | 45.1 s |
+| 1 sheet of 36 thumbnails of 224, by shot, time drawn over the picture as minutes:seconds | 1,374 | 15 | 10.0 | 2/3 | 0/3 | 0/3 | 45.1 s |
 | 16 frames of 448, by shot, band | 2,592 | 15 | 15.0 | 3/3 | 3/3 | 2/3 | 9.8 s |
 | 16 frames of 640, by shot, band | 4,608 | 15 | 15.0 | 3/3 | 3/3 | 3/3 | 12.0 s |
 | 16 frames of 896, by shot, band | 9,760 | 15 | 15.0 | 3/3 | 3/3 | 3/3 | 11.4 s |
 
-No form invented a shot. Sixteen thumbnails cost about 1,200 to 1,340 tokens: half of sixteen frames of 448 pixels and an eighth of sixteen of 896. The model named every shot in view and read the second written on a thumbnail. It did not reliably read text inside a thumbnail, the code being right in 0 of 3, 2 of 3 and 0 of 3 runs, and it took about four times as long to answer, 34 to 45 seconds against 8.5 to 12, with 2,500 to 2,800 tokens generated in reasoning about the grid. With 36 thumbnails of 224 pixels it named 10 of the 15 shots: those are too small. So an overview is for finding where something happens at little cost in context, and not for reading what is on screen.
+No form invented a shot. Sixteen thumbnails cost about 1,200 to 1,340 tokens: half of sixteen frames of 448 pixels and an eighth of sixteen of 896. The model named every shot in view and read the time written on a thumbnail. It did not reliably read text inside a thumbnail, the code being right in 0 of 3, 2 of 3 and 0 of 3 runs, and it took about four times as long to answer, 34 to 45 seconds against 8.5 to 12, with 2,500 to 2,800 tokens generated in reasoning about the grid. With 36 thumbnails of 224 pixels it named 10 of the 15 shots: those are too small. So an overview is for finding where something happens at little cost in context, and not for reading what is on screen.
 
 A second clip has movement and no text: 40 seconds at 640x360 in which a needle moves one step clockwise every 3 seconds, a red flash of 0.6 seconds comes six times, and a blue square appears before a green one. The model was asked which way the needle turns, how many flashes there are and which square comes first, with 6,000 tokens at most to answer in, three runs a form. Three sheets with 48 thumbnails of 320 pixels (4,008 image tokens) gave the direction and the order right in 3 of 3 runs and counted five of the six flashes each time, in 27 to 48 seconds. Sixteen frames of 448 pixels (2,592 tokens) gave the direction wrong in 3 of 3, one flash and no order, in 65 to 72 seconds. One sheet of sixteen (1,336 tokens) and 32 frames of 320 pixels (2,528 tokens) reached the limit of tokens without an answer in five of their six runs. For movement, many small instants did better than few large frames, and an overview of 48 thumbnails is the form that answered.
 
