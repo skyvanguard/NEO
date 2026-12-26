@@ -91,7 +91,7 @@ How a thinking level travels — `reasoning_effort` alone, z.ai's `thinking` obj
 
 A model neither the entry nor the installed catalog sizes takes the route's `defaultContextWindow` (262,144) and `defaultMaxTokens` (32,768), so a listing that discloses nothing but ids still yields a serviceable route. Both fallbacks are guesses by construction, which is why they are route fields a deployment whose gateway serves smaller models corrects once rather than constants buried in the adapter; the fallback sizes the model and never becomes a per-request cap.
 
-Request modalities resolve entry `input` → installed catalog entry → route `defaultInput` (default `[text]`), the same order and the same fallback role the capacities above use. So a catalog model keeps the modalities the catalog records for it, and a narrower route default never strips them; a gateway whose *undescribed* models all take images declares `[text, image]` once at the route instead of on every entry. An entry's empty list means the same as an absent one — it describes a model accepting nothing, so it states no answer and resolution continues past it, which is what keeps a catalog model's own modalities when a `models` entry names it without declaring any. The route's may not be empty, since nothing sits below it to answer instead.
+Request modalities resolve entry `input` → installed catalog entry → route `defaultInput` (default `[text]`), the same order and the same fallback role the capacities above use. So a catalog model keeps the modalities the catalog records for it, and a narrower route default never strips them; a gateway whose *undescribed* models all take images declares `[text, image]` once at the route instead of on every entry. An entry's empty list means the same as an absent one — it describes a model accepting nothing, so it states no answer and resolution continues past it, which is what keeps a catalog model's own modalities when a `models` entry names it without declaring any. The route's may not be empty, since nothing sits below it to answer instead. `video` is declared in the same lists and resolves in the same order; [Video input](#video-input) states what else declaring it requires.
 
 `[text]` is the absence of a declaration rather than a guess at the endpoint, which is why the fallback here is conservative where the capacity fallbacks are merely plausible. Nothing interrogates a gateway for what it accepts, and the two wrong answers do not cost the same: the harness refuses an image before it is attached when a model's modalities omit one, so under-claiming costs a refusal naming the model, while over-claiming admits an image the provider then rejects mid-turn — after the message is durable, which leaves the session repeating a request that cannot succeed.
 
@@ -100,6 +100,87 @@ Resolution still fails loud, naming the offending route and model, when a route 
 `baseURL` sets the endpoint of every model on the route, so private proxies such as `https://proxy.example.com:8443` remain supported; a catalog route that omits it keeps each catalog model's own endpoint. Naming `api` on a catalog route repoints the whole route at that protocol, which is how a deployment moves a provider between, say, Responses and Chat Completions.
 
 `supportedProtocols()` is deliberately narrower than pi-ai's full streaming API set: it holds only the protocols a profile can *completely* describe with a key, an endpoint, and headers. Bedrock signs with SigV4 over AWS credentials and a region, Vertex needs a project, a location, and application-default credentials, Azure needs provider environment plus an api-version, and Codex authenticates through OAuth — offering those would hand back a route that cannot authenticate. Catalog routes still reach them through their own provider; only an explicit override is refused.
+
+## Video input
+
+A request may carry one video for a model that takes video. The adapter sends the whole file inside the request body, base64-encoded, in the content part a llama.cpp server reads a video from:
+
+```json
+{
+  "model": "acme-watch",
+  "stream": true,
+  "messages": [
+    { "role": "system", "content": "You describe videos." },
+    {
+      "role": "user",
+      "content": [
+        { "type": "text", "text": "Watch this clip." },
+        { "type": "input_video", "input_video": { "data": "<base64 of the file>" } },
+        { "type": "text", "text": "What happens at the end?" }
+      ]
+    }
+  ]
+}
+```
+
+Every other field of the body is the one pi-ai builds for any request.
+
+### Declaring a video model
+
+A route declares video in two places: `video` in a model's `input` or in the route's `defaultInput`, and `videoInputMaxBytes` on the route, the largest file in bytes it sends.
+
+```yaml
+acme-gateway:
+  api: openai-completions
+  baseURL: https://gateway.acme.example/v1
+  apiKeyEnv: ACME_GATEWAY_API_KEY
+  videoInputMaxBytes: 8388608
+  models:
+    - id: acme-watch
+      contextWindow: 262144
+      maxTokens: 32768
+      input: [text, image, video]
+```
+
+Both are checked when the profile is resolved, so a declaration the adapter could not send is refused where it is written, with a message that names the route and the model:
+
+- `video` on a model whose `api` is not `openai-completions` fails. That is the one protocol whose request body the adapter writes a video into. The check reads the resolved protocol of each model, so it also covers a video that reaches a model through `defaultInput` or `modelOverrides`.
+- `video` without `videoInputMaxBytes` fails. The limit has no default: what a request body may weigh depends on the endpoint and on any proxy in front of it, which nothing here can interrogate. The file travels base64-encoded, so the body grows by four thirds of the file's size.
+- `videoInputMaxBytes` that is not a positive integer fails.
+
+`videoInputMaxBytes` on a route where no model declares `video` is accepted and has no effect. The settings layers merge per key and cannot delete one, so a deployment whose composition sets the limit could not otherwise stop declaring `video` from the user layer.
+
+pi-ai's modality union is `text | image`, so `video` never enters pi-ai's model descriptor. Resolution keeps it in a table beside the route's models, the way it keeps a configured output cap, and `listModels()` and `resolveModelInfo()` add it to `inputModalities`.
+
+### Where a video is accepted
+
+A video is sent from one position: a top-level `video` block of the last user message, the only video of the request, in a message whose other blocks are all `text` and hold some text. That is the shape of an auxiliary request, one a tool builds outside the conversation to ask about a clip. The adapter checks the position and not who built the request, because the mark the agent loop puts on its requests does not survive the copy `LlmRuntime` may hand an adapter.
+
+`stream()` rejects every other case with `LlmError('UNSUPPORTED_CONTENT')` before any provider I/O. The checks run in this order, and all but the last run before the file is read:
+
+| Case | Message |
+|---|---|
+| A video in any message but the last user message | `pi-ai video input must be in the last user message of the request; message 1 of 2 (user) carries one` |
+| A video inside a tool result of that message | `pi-ai video input must be a top-level block of the last user message; a tool result in it carries one` |
+| More than one video | `pi-ai video input is limited to one video a request; the last user message carries 2` |
+| A block that is not text beside the video | `pi-ai video input is sent beside text only; its message also carries a "image" block` |
+| No text beside the video | `pi-ai video input needs text beside it; its message carries no text` |
+| An in-history `system` message after the video's message | `pi-ai video input must be in the last message sent with the user role; a system message follows it, and an in-history system message is sent with that role` |
+| The model's protocol is not `openai-completions` | `pi-ai model "acme-read" speaks anthropic-messages; video input is sent on openai-completions only` |
+| The model did not declare `video` | `pi-ai model "acme-read" does not support video input` |
+| No attachment service is mounted | `pi-ai video input requires the durable attachment service` |
+| The file is larger than the route's limit | `pi-ai video input of 9000000 bytes exceeds the videoInputMaxBytes of provider "acme-gateway", 8388608` |
+| The request body has no place for the video | `pi-ai video input could not be placed: the request body has no user message; the request was not sent` |
+
+The size check reads the attachment reference, whose byte count the attachment service verifies against the stored file on every read.
+
+### How the video reaches the body
+
+pi-ai's Context carries text and images, and its Chat Completions converter writes every non-text user item as an image. So the video's message goes through pi-ai as its text, and the video is written into the body pi-ai built. The adapter reads the file through `attachments.readFile()`, passing the caller's cancellation signal, and gives pi-ai an `onPayload` hook only for a request that carries a video and passed every check; every other request is built exactly as before.
+
+The hook is `withVideoParts()` in `src/video-payload.ts`, a pure function. It replaces the content of the last `role: "user"` message of the body with the message's parts in block order — each `text` block as a `text` part, the video as one `input_video` part — and returns a new body without mutating the one pi-ai built. Empty text blocks are left out, and the text is cleaned the way the rest of the request is: control characters removed, unpaired surrogates replaced.
+
+A body the hook cannot write the video into makes it throw. Returning nothing would let pi-ai send the body as built, which holds the question without the video, and the model would answer about a clip it never received. A throw is the only result that stops pi-ai before it sends. pi-ai reports a hook's throw as an error that keeps the message and loses the code, so the adapter keeps the error the hook threw and raises it itself: the request ends in `UNSUPPORTED_CONTENT`, and nothing was sent.
 
 ## Dynamic configuration (settings + credentials)
 
@@ -113,7 +194,7 @@ A model that carries reasoning metadata — from the installed catalog or from i
 
 A model **without** that metadata — a hand-declared one whose entry declares no `reasoningEfforts`, and a catalog model pi-ai marks as non-reasoning — exposes no `reasoning` at all. pi-ai reports such a model as supporting the single level `off`, but `off` is translated to *omitting* the reasoning option, which is byte-for-byte the request that naming no effort already produces: selecting it could not disable anything, so a provider whose own default is to think would keep thinking with `off` shown as selected. Reporting the capability as unavailable leaves a surface offering the provider's default and nothing that misrepresents it. The profile `reasoning` value, including `off`, is the deployment default when configured; omitting it preserves the provider default. Per-request `GenerateOptions.reasoningEffort` takes precedence, and a level absent from the exact model capability fails the REQUEST with `UNSUPPORTED_REASONING_EFFORT` before network I/O instead of being clamped. Describing a model never fails that way: the models under one provider disagree about which levels they accept, so `resolveModel` reports a profile level the exact model cannot take as no default at all rather than throwing. A throw there would take the whole provider out of every model catalog built over it — one mis-set profile field hiding even the models that do support the level — so a bad configuration surfaces where it is acted on, not where it is described. pi-ai's common stream options represent `off` by omitting `reasoning`.
 
-Supported profile fields are `apiKeyEnv`, `displayName`, `api`, `baseURL`, `models`, `modelOverrides`, `compat`, `defaultContextWindow`, `defaultMaxTokens`, `defaultInput`, `headers`, `reasoning`, `thinkingBudgets`, `cacheRetention`, `transport`, `timeoutMs`, `websocketConnectTimeoutMs`, `streamIdleTimeoutMs`, and `retryPolicy`. Each profile's optional retry policy is captured with that provider route; omission uses bounded normal defaults. The stream-idle interval is a positive finite Node timer delay, defaults to five minutes, and covers only an outstanding provider read, not consumer think time. Harness app attribution wins a conflicting configured header name.
+Supported profile fields are `apiKeyEnv`, `displayName`, `api`, `baseURL`, `models`, `modelOverrides`, `compat`, `defaultContextWindow`, `defaultMaxTokens`, `defaultInput`, `videoInputMaxBytes`, `headers`, `reasoning`, `thinkingBudgets`, `cacheRetention`, `transport`, `timeoutMs`, `websocketConnectTimeoutMs`, `streamIdleTimeoutMs`, and `retryPolicy`. Each profile's optional retry policy is captured with that provider route; omission uses bounded normal defaults. The stream-idle interval is a positive finite Node timer delay, defaults to five minutes, and covers only an outstanding provider read, not consumer think time. Harness app attribution wins a conflicting configured header name.
 
 The adapter forces pi-ai's SDK `maxRetries` to zero so one `stream()` call makes one provider request. The removed profile fields `maxRetries` and `maxRetryDelayMs` fail load instead of silently multiplying or hiding the separately composed agent-level retry budget. Idle expiry aborts the SDK's stable request signal and surfaces `TIMEOUT`; an earlier caller abort remains `ABORTED`.
 
@@ -173,6 +254,20 @@ Provider tokenization governs exact input. Conversion adds no model-visible text
 
 Conversion preserves logical request order without adding text, while the selected provider's serialization and replay state determine reuse. Changing adapter instance, provider, model, or any upstream request token may prevent reuse from the first difference.
 
+### Video in an auxiliary request
+
+#### What the model sees
+
+The last user message arrives as content parts in the order of its blocks: each text block as a `text` part and the video as one `input_video` part that holds the whole file. This package adds no text. The model receives the file's own container and codec; nothing here transcodes, trims, or samples it.
+
+#### Token effect
+
+The server turns the video into input tokens, and the adapter counts none of them. Measured with the reference model on a llama.cpp server: a 40-second 360p clip cost 3,117 input tokens, and a 300-second 360p clip of 375 KB cost 22,357. The count was the same with the text before the video, after it, or on both sides. The video's tokens are spent on this one request: the answer returns to the caller as text, and the video enters no later request.
+
+#### KV Cache effect
+
+An auxiliary request shares no conversation prefix: its system prompt and its one user message belong to the caller that built it. What it does to the cached prefix of the conversation that waits on its answer, on a server with one slot, was not measured.
+
 ### Provider response
 
 #### What the model sees
@@ -197,6 +292,11 @@ Recorded response content appends to the next request and does not invalidate it
 - **A route's catalog never refreshes itself** — the catalog is whatever `settings.yaml` says, so a model list is only as current as its last edit. Nothing here queries a provider for the models it serves; a route gains a model when someone writes one.
 - **One wire protocol per route** — `api` applies to the whole route, so a mixed-protocol catalog route (an OpenAI-style catalog spanning Responses and Chat Completions) cannot host a model of the other protocol, and adding a model such a route does not describe requires naming `api` and moving every model onto it. Splitting the provider across two route keys is the workaround.
 - **A modality declaration is not verified, and over-claiming outlives the turn** — nothing interrogates an endpoint for what it accepts, so a model declaring `image` its gateway does not serve is refused by the provider mid-turn rather than here. Prompt admission commits the user message durably before the request is built, so the rejected image stays in the session log: that model keeps re-sending it, and model selection refuses a switch to any text-only model. Recovery is another image-capable model, a fork before the image, or a new session; rolling an unconsumed image message back out of the log on a failed send is deferred.
+- **Video is sent on `openai-completions` only, in the part a llama.cpp server reads** — the `input_video` part was measured against a llama.cpp server and no other endpoint. The declaration is not verified, the same as an image's: an OpenAI-compatible endpoint that does not read the part answers with its own error or ignores it. Sending video on another protocol needs that protocol's own body rewrite.
+- **A video is sent whole and inline** — the adapter does not trim, transcode, or upload it. The file is held in memory as bytes and again as base64 while the body is built, so `videoInputMaxBytes` is also what bounds that memory. Producing a clip small enough is the caller's work.
+- **The output cap of a video request is computed without the video** — pi-ai lowers the cap to what its estimate leaves of the model's `contextWindow`, less a 4,096-token reserve, and it estimates from its own Context, which holds the message's text and not its video. A request whose video tokens plus that cap exceed the context window therefore leaves with a cap that does not fit; what the server does then was not measured. `videoInputMaxBytes` and the caller's own `maxTokens` are the two controls: at the measured rate above, 375 KB of 360p video is about 22,000 tokens.
+- **The video's message is rewritten whole** — the hook replaces the content pi-ai built for that message, so anything pi-ai attached to it is lost. Today that is the Anthropic-style cache marker pi-ai puts on the last message of a request when the model's catalog entry asks for that cache format.
+- **The adapter cannot tell an auxiliary request from a conversation request** — it accepts a video by position. No producer writes a `video` block into a session event; one that did would have its first request sent and every later request of that session refused, because the video would no longer sit in the last user message.
 - **An unauthenticated route depends on its protocol** — naming no credential resolves the route as configured-but-keyless, but pi-ai's OpenAI-compatible implementation still requires an API key or an `Authorization` header, so a keyless local server needs a placeholder credential referenced by `apiKeyEnv` or an `Authorization` entry in `headers`.
 - **`GenerateOptions.stop` is unsupported** — pi-ai's common stream options cannot guarantee stop-sequence behavior across providers, so the adapter rejects the field.
 - **In-history `system` messages use pi-ai's common context conversion** — provider-specific placement follows pi-ai rather than a harness-owned wire override.
