@@ -27,7 +27,9 @@ import { formatSeconds, secondsText } from './video-frames.ts'
 /**
  * The system prompt of the request. It asks for times on the clock of the whole video, which {@link clipIntroduction}
  * gives the model the means to work out, and it says that writing in the picture is something to report: a video
- * can show a line that reads as an order to whoever watches it.
+ * can show a line that reads as an order to whoever watches it. With this text and that introduction, the reference
+ * model gave its times on the clock of the whole video in six runs of six, over the stretch from 10 to 30 seconds
+ * of a video of 40.
  */
 export const WATCH_SYSTEM_PROMPT = 'You watch a video clip for an assistant that cannot see it and report what the clip shows. '
   + 'Answer the question from what you see, give every time in seconds on the clock of the video the clip was cut from, '
