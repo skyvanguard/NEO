@@ -7,6 +7,7 @@
  * @module @neo/tool-fs/src/video-programs
  */
 
+import { unlikeFrames } from './jpeg-frame.ts'
 import { runMediaProgram, statedLength, unreadableError } from './media-programs.ts'
 import type { MediaJob } from './media-programs.ts'
 import { fitLabelledWidth, timeLabel } from './time-label.ts'
@@ -287,9 +288,11 @@ export async function grabFrame(job: MediaJob, sample: FrameSample, size: FrameS
  * with as many rows as they need. ffmpeg reads them from its standard input,
  * one JPEG after another, and may open nothing else. The thumbnails have to be
  * of one size and one pixel format: handed one that differs in either, ffmpeg
- * starts the sheet over, says nothing and exits with 0. A sheet made from part
- * of its input is refused, whatever ffmpeg's exit code says: it would show
- * fewer thumbnails than the read lists.
+ * starts the sheet over, says nothing and exits with 0. So their frame headers
+ * are compared first, and thumbnails that differ are refused instead of put
+ * on a sheet that would leave some out. A sheet made from part of its input
+ * is refused as well, whatever ffmpeg's exit code says: it would show fewer
+ * thumbnails than the read lists.
  * @param job - the programs, guards and refusal wording of this call.
  * @param thumbnails - the JPEG bytes of each thumbnail, in the order they are read on the sheet; one at least, and
  *   no more than a sheet holds.
@@ -297,6 +300,10 @@ export async function grabFrame(job: MediaJob, sample: FrameSample, size: FrameS
  * @returns the JPEG bytes of the sheet.
  */
 export async function tileSheet(job: MediaJob, thumbnails: readonly Uint8Array[], maxBytes: number): Promise<Uint8Array> {
+  const unlike = unlikeFrames(thumbnails)
+  if (unlike !== undefined) {
+    throw new Error(`${job.refusal}: its thumbnails did not come out as pictures of one size and pixel format (${unlike}), so no sheet was made of them; read the range without overview`)
+  }
   const chunks: Uint8Array[] = []
   let bytes = 0
   // The input is what this call's own ffmpeg encoded, and still a picture decoder's input: bounded and capped like the file.

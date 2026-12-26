@@ -392,7 +392,33 @@ describe('the limits of an overview, which are those of its sheets', () => {
   })
 })
 
+/** The 16x16 JPEG with its colour said to be at full size, as a picture stored 4:4:4 is encoded when nothing fixes its format. */
+const JPEG_FULL_COLOUR = (() => {
+  const copy = Buffer.from(JPEG_16X16)
+  // The sampling of the first component is the twelfth byte of the frame header, marker included.
+  copy[copy.indexOf(Buffer.from([0xFF, 0xC0])) + 11] = 0x11
+  return copy
+})()
+
 describe('a sheet that cannot be put together', () => {
+  it('refuses thumbnails that did not come out alike, before ffmpeg makes a sheet that leaves some out', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    // From the third thumbnail on the picture has its colour at full size: handed these, ffmpeg starts the sheet over
+    // at the third and exits with 0.
+    let grabbed = 0
+    subprocess.handler = grabs(() => ({ stdout: [grabbed++ < 2 ? JPEG_16X16 : JPEG_FULL_COLOUR] }))
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', overview: true, frames: 4 })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(
+      `cannot read "${path}" as a video: its thumbnails did not come out as pictures of one size and pixel format `
+      + '(16x16 px, sampled 2x2 1x1 1x1; 16x16 px, sampled 1x1 1x1 1x1), so no sheet was made of them; read the range without overview',
+    )
+    expect(result.content.every(block => block.type === 'text')).toBe(true)
+    expect(subprocess.spawns.filter(isGrab)).toHaveLength(4)
+    expect(subprocess.spawns.filter(isTiling)).toEqual([])
+  })
+
   it('reports what ffmpeg said, when it said anything, and a sheet that came out empty', async () => {
     const path = await clip()
     const { ctx, subprocess } = await setup()
