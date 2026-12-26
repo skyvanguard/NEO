@@ -306,9 +306,10 @@ export async function tileSheet(job: MediaJob, thumbnails: readonly Uint8Array[]
   }
   const chunks: Uint8Array[] = []
   let bytes = 0
-  // The input is what this call's own ffmpeg encoded, and still a picture decoder's input: bounded and capped like the file.
+  // The input is what this call's own ffmpeg encoded, and still a picture decoder's input: bounded and capped like
+  // the file. One thread each for the decoder, the filters and the encoder, as for a frame.
   const pass = await runMediaProgram(job, job.ffmpeg, [
-    '-hide_banner', '-v', 'error', '-protocol_whitelist', 'pipe', '-max_pixels', String(job.maxPixels), '-threads', '1',
+    '-filter_threads', '1', '-hide_banner', '-v', 'error', '-protocol_whitelist', 'pipe', '-max_pixels', String(job.maxPixels), '-threads', '1',
     '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-an', '-sn', '-dn',
     '-vf', tileFilter(thumbnails.length), '-frames:v', '1',
     '-threads', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1',

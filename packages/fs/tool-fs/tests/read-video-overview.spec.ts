@@ -169,10 +169,11 @@ describe('an overview read', () => {
     const filters = filtersOf(subprocess)
     expect(filters).toHaveLength(16)
     expectCut(filters, [312, 176], [312, 196])
-    // ffmpeg reads the thumbnails from its standard input, under the cap, and may open nothing else.
+    // ffmpeg reads the thumbnails from its standard input, under the cap, on one thread a stage, and may open nothing else.
     const tiling = subprocess.spawns.filter(isTiling)
     expect(tiling.map(spec => [...spec.argv])).toEqual([[
-      ...CONFINED, '/usr/bin/ffmpeg', '-hide_banner', '-v', 'error', '-protocol_whitelist', 'pipe', '-max_pixels', String(VIDEO_MAX_PIXELS), '-threads', '1',
+      ...CONFINED, '/usr/bin/ffmpeg', '-filter_threads', '1',
+      '-hide_banner', '-v', 'error', '-protocol_whitelist', 'pipe', '-max_pixels', String(VIDEO_MAX_PIXELS), '-threads', '1',
       '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0', '-an', '-sn', '-dn',
       '-vf', 'tile=4x4:padding=4:margin=4:color=black', '-frames:v', '1',
       '-threads', '1', '-c:v', 'mjpeg', '-q:v', '4', '-f', 'image2pipe', 'pipe:1',
