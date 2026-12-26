@@ -24,6 +24,8 @@ import {
   VIDEO_WATCH_MAX_SECONDS, VIDEO_WATCH_MAX_TOKENS, VIDEO_WATCH_MIN_HEIGHT,
 } from './watch-video.ts'
 import type { WatchVideoOptions } from './watch-video.ts'
+// The record `watch_video` adds to the session log, and with it the event type the session knows it by.
+export type { VideoWatchRequestEventData } from './video-watch-request.ts'
 import { READ_MAX_BYTES, READ_MAX_LINE_LENGTH } from './read-render.ts'
 import { FsSandboxController } from './sandbox.ts'
 
