@@ -34,7 +34,7 @@ export const OVERVIEW_DEFAULT_FRAMES = SHEET_MAX_TILES
 /** Most thumbnails one overview returns: four full sheets. */
 export const OVERVIEW_MAX_FRAMES = 4 * SHEET_MAX_TILES
 
-/** Width in pixels of a sheet when the call names none: a thumbnail is then 320 wide. */
+/** Width in pixels of a sheet when the call names none: a thumbnail is then 312 wide, and the sheet 1268. */
 export const OVERVIEW_DEFAULT_WIDTH = 1280
 
 /** One stored sheet of an overview. */
@@ -89,10 +89,10 @@ async function* sheetsOf(job: MediaJob, samples: readonly FrameSample[], cut: Un
 /**
  * Decode each sampled frame as a thumbnail, put the thumbnails on sheets and
  * commit the sheets as images, within what the deployment accepts for one
- * image and for one message. The width asked for is that of a sheet: a
- * thumbnail is a quarter of it, never wider than the video's own picture, and
- * narrower by as much as it takes for the fullest sheet to be an image that
- * may be made.
+ * image and for one message. The width asked for is that of a sheet, gaps
+ * included: a thumbnail is a quarter of what the gaps leave, never wider than
+ * the video's own picture, and narrower by as much as it takes for the
+ * fullest sheet to be an image that may be made.
  * @param job - the programs, guards and refusal wording of this call.
  * @param samples - the frames to decode, in ascending order.
  * @param size - the width of a sheet, and what bounds its image.
@@ -103,9 +103,8 @@ export async function storeSheets(
   job: MediaJob, samples: readonly FrameSample[], size: FrameSize, attachments: AttachmentStore,
 ): Promise<StoredSheet[]> {
   const { maxImageBytes, maxMessageImageBytes } = attachments.imageLimits
-  const widest = Math.min(Math.floor(size.width / SHEET_COLUMNS), size.video.width)
   const times = samples.map(sample => secondsText(sample.atSeconds))
-  const cut = fitThumbnails(times, size.video, widest, { maxPixels: size.maxPixels, maxSide: JPEG_MAX_SIDE })
+  const cut = fitThumbnails(times, size.video, size.width, { maxPixels: size.maxPixels, maxSide: JPEG_MAX_SIDE })
   const sheets: StoredSheet[] = []
   let messageBytes = 0
   for await (const thumbnails of sheetsOf(job, samples, cut, maxImageBytes)) {

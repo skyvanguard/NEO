@@ -583,7 +583,7 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
       },
       width: {
         type: 'integer',
-        description: `Frame width in pixels, ${VIDEO_MIN_WIDTH} to ${VIDEO_MAX_WIDTH}; frames are never enlarged. Defaults to ${VIDEO_DEFAULT_WIDTH}. Small on-screen text needs more; the context cost of a frame grows with its area. With overview, the width of a whole sheet, whose thumbnails are a quarter as wide; ${OVERVIEW_DEFAULT_WIDTH} by default.`,
+        description: `Frame width in pixels, ${VIDEO_MIN_WIDTH} to ${VIDEO_MAX_WIDTH}; frames are never enlarged. Defaults to ${VIDEO_DEFAULT_WIDTH}. Small on-screen text needs more; the context cost of a frame grows with its area. With overview, the width of a whole sheet of four thumbnails across, ${OVERVIEW_DEFAULT_WIDTH} by default; a sheet is wider than asked only where its thumbnails would be narrower than their times.`,
       },
       overview: {
         type: 'boolean',

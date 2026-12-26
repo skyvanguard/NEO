@@ -148,7 +148,7 @@ describe('formatVideoReadOutput for an overview', () => {
 })
 
 describe('an overview read', () => {
-  it('returns sixteen thumbnails on one sheet, each a quarter of 1280 pixels wide, unless told otherwise', async () => {
+  it('returns sixteen thumbnails on one sheet no wider than 1280 pixels, unless told otherwise', async () => {
     const path = await clip()
     const { ctx, subprocess } = await setup()
     const result = await readVideo(ctx, { file_path: 'clip.mp4', overview: true })
@@ -164,10 +164,11 @@ describe('an overview read', () => {
     ].join('\n'))
     // The sheet is the one image of the result: no thumbnail is stored or returned by itself.
     expect(result.content.map(block => block.type)).toEqual(['text', 'image'])
-    // Every thumbnail is a frame with its time above it, scaled to 320 by 180 on a canvas with room for the band.
+    // Every thumbnail is a frame with its time above it, on a canvas with room for the band. The five gaps of four
+    // pixels leave 315 of the 1280 to each, which is 312 on the grid a canvas is laid on: the sheet is 1268 wide.
     const filters = filtersOf(subprocess)
     expect(filters).toHaveLength(16)
-    expectCut(filters, [320, 180], [320, 200])
+    expectCut(filters, [312, 176], [312, 196])
     // ffmpeg reads the thumbnails from its standard input, under the cap, and may open nothing else.
     const tiling = subprocess.spawns.filter(isTiling)
     expect(tiling.map(spec => [...spec.argv])).toEqual([[
@@ -278,22 +279,23 @@ describe('an overview read', () => {
       expect(result.isError).toBe(true)
       expect(text(result)).toContain('width must be an integer between 160 and 1920')
     }
-    // A quarter of 1920, which the 640 pixels of the picture allow.
+    // The widest sheet: four thumbnails of 472 and the gaps are 1908 pixels, and the 640 of the picture allow them.
     const wide = await readVideo(ctx, { file_path: 'clip.mp4', overview: true, frames: 2, width: 1920 })
     expect(wide.isError).toBe(false)
-    expectCut(filtersOf(subprocess), [480, 270], [480, 292])
+    expectCut(filtersOf(subprocess), [472, 266], [472, 288])
   })
 
-  it('cuts every thumbnail to one size, wide enough for the longest of their times', async () => {
+  it('cuts every thumbnail to one size, wide enough for the longest of their times though the sheet is then wider than asked', async () => {
     await clip()
     const { ctx, subprocess } = await setup()
-    // Times of three and of four characters above pictures of 40 pixels: the band of the longest is 48 wide.
+    // Times of three and of four characters above pictures of 35 pixels, a thumbnail's share of 160: the band of the
+    // longest is 48 wide, and so is every thumbnail. The sheet is 212 pixels wide, not 160.
     const result = await readVideo(ctx, { file_path: 'clip.mp4', overview: true, start: 0, end: 20, frames: 4, width: 160 })
     expect(result.isError).toBe(false)
     expect(text(result)).toContain('row 1: 2.5 s, 7.5 s, 12.5 s, 17.5 s\n')
     const filters = filtersOf(subprocess)
     expect(filters).toHaveLength(4)
-    expectCut(filters, [40, 22], [48, 44])
+    expectCut(filters, [35, 20], [48, 40])
   })
 
   it('gives the thumbnails of a very wide picture two rows of it, where its shape leaves them none', async () => {
@@ -307,7 +309,7 @@ describe('an overview read', () => {
     const result = await readVideo(ctx, { file_path: 'clip.mp4', overview: true, frames: 2, width: 160 })
     expect(result.isError).toBe(false)
     // A height of 0 is one ffmpeg reads as the height of the picture it was handed, which no canvas was made for.
-    expectCut(filtersOf(subprocess), [40, 2], [40, 24])
+    expectCut(filtersOf(subprocess), [32, 2], [32, 24])
   })
 
   it('never makes a thumbnail wider than the picture of the video', async () => {
@@ -388,8 +390,8 @@ describe('the limits of an overview, which are those of its sheets', () => {
     const result = await readVideo(ctx, { file_path: 'clip.mp4', overview: true, frames: 20 })
     expect(result.isError).toBe(false)
     const times = [...text(result).matchAll(/([\d.]+) s/g)].map(match => match[1] as string).slice(-20)
-    const cut = fitThumbnails(times, PROBED, 320, { maxPixels: 300_000, maxSide: 65500 })
-    expect(cut.picture.width).toBeLessThan(320)
+    const cut = fitThumbnails(times, PROBED, 1280, { maxPixels: 300_000, maxSide: 65500 })
+    expect(cut.picture.width).toBeLessThan(312)
     // Both sheets hold thumbnails of that one size, though the second would fit wider ones.
     const filters = filtersOf(subprocess)
     expect(filters).toHaveLength(20)
@@ -554,6 +556,9 @@ describe('how read_video offers the overview', () => {
       description: 'Whether to return the frames as thumbnails on sheets of up to 16, one image a sheet, instead of one image each. Defaults to false.',
     })
     expect(properties.frames?.description).toBe('How many frames to return, 1 to 20. Defaults to 8. With overview, 1 to 64, and 16 by default.')
-    expect(properties.width?.description).toContain('With overview, the width of a whole sheet, whose thumbnails are a quarter as wide; 1280 by default.')
+    expect(properties.width?.description).toContain(
+      'With overview, the width of a whole sheet of four thumbnails across, 1280 by default; '
+      + 'a sheet is wider than asked only where its thumbnails would be narrower than their times.',
+    )
   })
 })

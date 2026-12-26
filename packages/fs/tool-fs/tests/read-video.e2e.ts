@@ -571,8 +571,11 @@ function tileAt(size: { width: number; height: number }, row: number, column: nu
 }
 
 describe.skipIf(!HAS_FFMPEG)('an overview read over the real ffmpeg', () => {
-  /** A thumbnail of the 320x240 clips at its own width: the picture under a band of twenty pixels. */
-  const WHOLE = { width: 320, height: 260 }
+  /**
+   * A thumbnail of the 320x240 clips on a sheet of the default width: a picture of 312 by 234 under a band of twenty
+   * pixels, on a canvas of rows in fours. Four of them and the gaps are 1268 pixels, within the 1280 of the default.
+   */
+  const WHOLE = { width: 312, height: 256 }
 
   it('puts the thumbnails of a read on one sheet, each where the list says and with its second above it', async () => {
     const ctx = await toolStack()
@@ -583,7 +586,7 @@ describe.skipIf(!HAS_FFMPEG)('an overview read over the real ffmpeg', () => {
       + 'Their times, by row:\nrow 1: 0.5 s, 1.5 s, 2.5 s, 3.5 s\nrow 2: 4.5 s, 5.5 s\n</content>',
     )
     // One image, the sheet: four thumbnails across and two rows of them, with the gaps.
-    expect(frames).toEqual([expect.objectContaining({ mediaType: 'image/jpeg', width: 4 * 320 + 5 * 4, height: 2 * 260 + 3 * 4, name: 'colours.mp4 overview 1.jpg' })])
+    expect(frames).toEqual([expect.objectContaining({ mediaType: 'image/jpeg', width: 1268, height: 2 * 256 + 3 * 4, name: 'colours.mp4 overview 1.jpg' })])
     const sheet = frames[0]!
     const places = [[0, 0], [0, 1], [0, 2], [0, 3], [1, 0], [1, 1], [1, 2], [1, 3]] as const
     const colours = await Promise.all(places.map(([row, column]) => colourOf(ctx, sheet, tileAt(WHOLE, row, column).picture)))
@@ -607,8 +610,8 @@ describe.skipIf(!HAS_FFMPEG)('an overview read over the real ffmpeg', () => {
     expect(text).toContain('Their times, by sheet and row:\nsheet 1, row 1: 0.143 s, 0.429 s, 0.714 s, 1 s\n')
     expect(text).toContain('\nsheet 1, row 4: 3.571 s, 3.857 s, 4.167 s, 4.5 s\nsheet 2, row 1: 4.833 s, 5.167 s, 5.5 s, 5.833 s\n</content>')
     expect(frames.map(frame => [frame.width, frame.height, frame.name])).toEqual([
-      [1300, 4 * 260 + 5 * 4, 'colours.mp4 overview 1.jpg'],
-      [1300, 260 + 2 * 4, 'colours.mp4 overview 2.jpg'],
+      [1268, 4 * 256 + 5 * 4, 'colours.mp4 overview 1.jpg'],
+      [1268, 256 + 2 * 4, 'colours.mp4 overview 2.jpg'],
     ])
     // The first and the last thumbnail of the first sheet, and the last of the second.
     expect(await colourOf(ctx, frames[0]!, tileAt(WHOLE, 0, 0).picture)).toBe('red')
@@ -642,7 +645,7 @@ describe.skipIf(!HAS_FFMPEG)('an overview read over the real ffmpeg', () => {
     expect(isError).toBe(false)
     expect(text).toContain('h264 video, 320x240 px, 10 fps, 4 s, no audio track\n')
     expect(text).toContain('Their times, by row:\nrow 1: 0.5 s, 1.5 s, 2.5 s, 3.5 s\n</content>')
-    expect(frames.map(frame => [frame.width, frame.height])).toEqual([[4 * 320 + 5 * 4, 260 + 2 * 4]])
+    expect(frames.map(frame => [frame.width, frame.height])).toEqual([[1268, 256 + 2 * 4]])
     // Thumbnails encoded as their pictures are stored would be 4:2:0 and then 4:4:4. Handed those, ffmpeg starts the
     // sheet over at the third and exits with 0: the two green ones in the first two cells, and nothing in the others.
     const colours = await Promise.all([0, 1, 2, 3].map(column => colourOf(ctx, frames[0]!, tileAt(WHOLE, 0, column).picture)))
@@ -658,9 +661,10 @@ describe.skipIf(!HAS_FFMPEG)('an overview read over the real ffmpeg', () => {
     const ctx = await toolStack()
     const half = await readVideo(ctx, { file_path: 'uneven.mp4', overview: true, width: 640 })
     expect(half.isError).toBe(false)
-    // Sixteen thumbnails of 160 by 120 under their bands, one in every shot and more in the long ones.
+    // Sixteen thumbnails of 152 by 114 under their bands, one in every shot and more in the long ones: with the gaps,
+    // a sheet of 628 pixels, the widest on the grid that is no wider than the 640 asked for.
     expect(half.text).toContain('16 thumbnails follow on 1 image, ')
-    expect(half.frames.map(frame => [frame.width, frame.height])).toEqual([[4 * 160 + 5 * 4, 4 * 140 + 5 * 4]])
+    expect(half.frames.map(frame => [frame.width, frame.height])).toEqual([[4 * 152 + 5 * 4, 4 * 136 + 5 * 4]])
     await ctx.fiber.dispose()
 
     const tight = await toolStack({ maxImagePixels: 300_000 })
@@ -668,7 +672,7 @@ describe.skipIf(!HAS_FFMPEG)('an overview read over the real ffmpeg', () => {
     expect(fitted.isError).toBe(false)
     expect(fitted.text).toContain('16 thumbnails follow on 1 image, ')
     const [sheet] = fitted.frames
-    // At 320 pixels a thumbnail the sheet would have 1,378,000.
+    // At 312 pixels a thumbnail the sheet would have 1,323,792.
     expect(sheet!.width * sheet!.height).toBeLessThanOrEqual(300_000)
     expect(sheet!.width * sheet!.height).toBeGreaterThan(280_000)
     await tight.fiber.dispose()
