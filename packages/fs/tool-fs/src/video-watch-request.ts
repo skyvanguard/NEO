@@ -19,7 +19,7 @@ import { BlockAssembler, CONTEXT_WINDOW_EXCEEDED_CODE, createUserMessage, deepFr
 import type { GenerateOptions, LlmFailure, LlmRuntime, Message, ReasoningEffortId, TokenUsage } from '@neo/llm'
 import type { ToolExecution } from '@neo/tools'
 import { abortedError, quotable, withDeadline } from './media-programs.ts'
-import type { MediaJob } from './media-programs.ts'
+import type { MediaJob, TimedJob } from './media-programs.ts'
 import { watchRefusal } from './video-clip.ts'
 import type { VideoRange } from './video-clip.ts'
 import { formatSeconds, secondsText } from './video-frames.ts'
@@ -228,21 +228,37 @@ function unansweredError(ask: WatchQuestion): Error {
 }
 
 /**
+ * The failure of a request whose response never said how it ended. A response
+ * that just stops reads as one the model ended by itself, so it is told from
+ * one by its last chunk and never by what it holds.
+ * @param job - the call; asked whether it was cancelled.
+ * @param timed - the time of the request; asked whether it ran out.
+ * @param ask - the question; names the file, the stretch and the time.
+ * @returns the error to throw: the call was cancelled, the time ran out, or the response broke off.
+ */
+function unfinishedError(job: MediaJob, timed: TimedJob, ask: WatchQuestion): Error {
+  if (job.exec.signal.aborted) return abortedError(job.medium)
+  if (timed.isOver()) return unansweredError(ask)
+  return new Error(`${watchRefusal(ask.path)}: the request about its clip ended in a way that is not an answer (the response broke off before it was complete)`)
+}
+
+/**
  * Ask the model about the clip, in a request of its own. The exact request is
  * appended to the session as a `video-watch/request` event before it is sent,
  * so a request that fails or is cancelled is on record too. The request ends
  * with the call, and by itself once it has taken `requestSeconds`: a model
  * that reasons at length about a clip can take minutes, and the call says so
- * instead of running into the end of its own time.
+ * instead of running into the end of its own time. A response is an answer
+ * once its `finish` chunk is in, and only then: one that was whole when the
+ * time ran out is still read.
  * @param job - the call: its cancellation, and the tool it is reported under.
  * @param ask - the question, the clip and the route.
  * @returns the answer.
  */
 export async function askAboutClip(job: MediaJob, ask: WatchQuestion): Promise<WatchAnswer> {
   const { route, range, maxTokens, reasoningEffort } = ask
-  const isCancelled = (): boolean => job.exec.signal.aborted
   // A call cancelled while its clip was being stored sends nothing, and leaves no record of a request.
-  if (isCancelled()) throw abortedError(job.medium)
+  if (job.exec.signal.aborted) throw abortedError(job.medium)
   const system = WATCH_SYSTEM_PROMPT
   const messages = [clipMessage(ask)]
   const effort = reasoningEffort === undefined ? {} : { reasoningEffort }
@@ -254,19 +270,16 @@ export async function askAboutClip(job: MediaJob, ask: WatchQuestion): Promise<W
     })
     ask.agent.session.append('video-watch/request', { toolCallId: ask.toolCallId, path: ask.path, range, route, ...effort, system, messages, maxTokens })
     const assembler = new BlockAssembler()
-    let wasStopped = false
+    let isFinished = false
     for await (const chunk of ask.llm.stream(options)) {
       // An adapter may go on after its signal was aborted: nothing that arrives then is part of an answer.
-      if (signal.aborted) {
-        wasStopped = true
-        break
-      }
+      if (signal.aborted) break
+      // Nor is what a route sends after the end of its response. The stream is still read to its own end.
+      if (isFinished) continue
       assembler.push(chunk)
+      isFinished = chunk.type === 'finish'
     }
-    if (wasStopped || assembler.finish.kind === 'aborted') {
-      if (isCancelled()) throw abortedError(job.medium)
-      if (timed.isOver()) throw unansweredError(ask)
-    }
+    if (!isFinished) throw unfinishedError(job, timed, ask)
     return readAnswer(assembler, ask)
   } finally {
     timed.release()

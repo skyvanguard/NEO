@@ -5,12 +5,12 @@
  * comes back to the caller, and what cancels it.
  */
 
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FileAttachmentRef } from '@neo/attachment'
 import { CallId } from '@neo/llm'
 import type { FinishReason, GenerateOptions, StreamChunk } from '@neo/llm'
 import { clipIntroduction, WATCH_SYSTEM_PROMPT } from '../src/video-watch-request.ts'
-import { applyWatchVideoTool } from '../src/watch-video.ts'
+import { applyWatchVideoTool, VIDEO_WATCH_DEFAULT_REQUEST_SECONDS } from '../src/watch-video.ts'
 import type { WatchVideoOptions } from '../src/watch-video.ts'
 import { clip, text, useVideoWorkspace } from './read-video-kit.ts'
 import { answer, hangs, reasoningOnly, setupWatch, USAGE, WATCH_ABORTED, watcherOn, watchRecords, watchVideo } from './watch-video-kit.ts'
@@ -34,6 +34,21 @@ async function asking(chunks: StreamChunk[], config: Parameters<typeof setupWatc
 function ending(reason: FinishReason): StreamChunk[] {
   return [{ type: 'finish', reason }]
 }
+
+/** The text of an answer as it arrives, without the chunk that says the response is over. */
+function unfinished(said: string): StreamChunk[] {
+  return answer(said).filter(chunk => chunk.type !== 'finish')
+}
+
+/** Settles once the signal of a request is aborted. */
+function stopped(options: GenerateOptions): Promise<void> {
+  return new Promise((resolve) => {
+    options.signal?.addEventListener('abort', () => { resolve() }, { once: true })
+  })
+}
+
+/** A deployment that gives a request three hundredths of a second: a deployment sets whole seconds, and a fraction keeps a test short. */
+const BRIEF: WatchVideoOptions = { maxSeconds: 20, height: 360, fps: 4, maxBytes: 1024, maxTokens: 16_000, requestSeconds: 0.03 }
 
 describe('what the request says', () => {
   it('is the system prompt the clock of the answers was measured with', () => {
@@ -302,6 +317,28 @@ describe('how a request ends', () => {
     expect(result.isError).toBe(true)
     expect(message).toContain(`cannot watch "${path}": the request about its clip ended in a way that is not an answer (content-filter)`)
   })
+
+  it('fails on a response that just stops, though what arrived reads like an answer', async () => {
+    // A route whose stream closes without the chunk that says how the response ended.
+    const { path, result, message } = await asking(unfinished('Six times.'))
+    expect(result.isError).toBe(true)
+    expect(message).toContain(
+      `cannot watch "${path}": the request about its clip ended in a way that is not an answer (the response broke off before it was complete)`,
+    )
+    expect(message).not.toContain('Six times.')
+  })
+
+  it('takes nothing a route sends after the end of its response', async () => {
+    const { result, message } = await asking([
+      ...answer('Six times.'),
+      { type: 'block-start', index: 1, blockType: 'text' },
+      { type: 'block-end', index: 1, block: { type: 'text', text: 'Seven.' } },
+      { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER', message: 'late' } } },
+    ])
+    expect(result.isError).toBe(false)
+    expect(result.value).toMatchObject({ answer: 'Six times.', usage: USAGE })
+    expect(message).not.toContain('Seven.')
+  })
 })
 
 describe('what ends a request early', () => {
@@ -344,12 +381,40 @@ describe('what ends a request early', () => {
     expect(wasClosed).toBe(true)
   })
 
+  it('ends as a cancelled call when the response stops, unfinished, as the call is cancelled', async () => {
+    await clip()
+    const { ctx, adapter } = await setupWatch()
+    const controller = new AbortController()
+    // The route sends what reads like a whole answer and closes its stream when it is told to stop, without a word more.
+    adapter.play = async function* () {
+      yield * unfinished('Six times.')
+      controller.abort()
+    }
+    const result = await watchVideo(ctx, ARGS, watcherOn(ctx), controller.signal)
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(WATCH_ABORTED)
+    expect(text(result)).not.toContain('Six times.')
+  })
+
+  it('drops a request whose response stops, unfinished, as its time runs out', async () => {
+    const path = await clip()
+    const { ctx, adapter } = await setupWatch({ toolFs: {} })
+    applyWatchVideoTool(ctx, BRIEF)
+    adapter.play = async function* (options) {
+      yield * unfinished('Six times.')
+      await stopped(options)
+    }
+    const result = await watchVideo(ctx, ARGS)
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(`cannot watch "${path}": the model had not answered 0.03 seconds after it was sent the clip of 10 s to 30 s, and the request was dropped; `)
+    expect(text(result)).not.toContain('Six times.')
+    expect(text(result)).not.toContain(WATCH_ABORTED)
+  })
+
   it('drops a request that has taken the time the deployment gives it, and says what to ask instead', async () => {
     const path = await clip()
     const { ctx, adapter } = await setupWatch({ toolFs: {} })
-    // A deployment sets whole seconds; a fraction of one keeps the test short.
-    const options: WatchVideoOptions = { maxSeconds: 20, height: 360, fps: 4, maxBytes: 1024, maxTokens: 16_000, requestSeconds: 0.03 }
-    applyWatchVideoTool(ctx, options)
+    applyWatchVideoTool(ctx, BRIEF)
     adapter.play = hangs
     const agent = watcherOn(ctx)
     const result = await watchVideo(ctx, ARGS, agent)
@@ -361,25 +426,6 @@ describe('what ends a request early', () => {
     expect(text(result)).not.toContain(WATCH_ABORTED)
     expect(adapter.requests[0]?.signal?.aborted).toBe(true)
     expect(watchRecords(agent)).toHaveLength(1)
-  })
-
-  it('takes an answer that was whole when the time ran out', async () => {
-    await clip()
-    const { ctx, adapter } = await setupWatch({ toolFs: {} })
-    applyWatchVideoTool(ctx, { maxSeconds: 20, height: 360, fps: 4, maxBytes: 1024, maxTokens: 16_000, requestSeconds: 0.03 })
-    // The whole response has arrived; the route is slow to close the stream behind it.
-    adapter.play = async function* () {
-      const chunks = answer('Six times.')
-      yield * chunks.slice(0, -1)
-      yield chunks.at(-1) as StreamChunk
-    }
-    const timers = vi.spyOn(globalThis, 'clearTimeout')
-    const result = await watchVideo(ctx, ARGS)
-    expect(result.isError).toBe(false)
-    expect(text(result)).toContain('Six times.')
-    // The timer of the request is dropped once the answer is in.
-    expect(timers).toHaveBeenCalled()
-    timers.mockRestore()
   })
 
   it('sends nothing, and records nothing, when the call is cancelled while its clip is stored', async () => {
@@ -398,5 +444,64 @@ describe('what ends a request early', () => {
     expect(text(result)).toContain(WATCH_ABORTED)
     expect(adapter.requests).toEqual([])
     expect(watchRecords(agent)).toEqual([])
+  })
+})
+
+describe('the time of a request', () => {
+  // The timers are in the hands of the test, and still run with the clock so that the scripted programs end as they
+  // always do. The five minutes of a request run out when the test says so, and never by themselves.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true }) })
+  afterEach(() => { vi.useRealTimers() })
+
+  it.each([
+    ['closes its stream', async (options: GenerateOptions) => { await stopped(options) }],
+    ['fails, as a real route does', async (options: GenerateOptions) => {
+      await stopped(options)
+      throw new Error('the request was aborted')
+    }],
+  ])('takes an answer that was whole when the time ran out, from a route that then %s', async (_how, close) => {
+    await clip()
+    const { ctx, adapter } = await setupWatch()
+    const whole = Promise.withResolvers<undefined>()
+    let hasClosed = false
+    // The whole response arrives, its `finish` included; the route is slow to close the stream behind it, and does once it is told to stop.
+    adapter.play = async function* (options) {
+      yield * answer('Six times.')
+      whole.resolve(undefined)
+      try {
+        await close(options)
+      } finally {
+        hasClosed = true
+      }
+    }
+    const watching = watchVideo(ctx, ARGS)
+    await whole.promise
+    expect(hasClosed).toBe(false)
+    // The time of the request runs out, and nothing else does: the call has longer.
+    vi.advanceTimersByTime(VIDEO_WATCH_DEFAULT_REQUEST_SECONDS * 1000)
+    const result = await watching
+    expect(hasClosed).toBe(true)
+    expect(adapter.requests[0]?.signal?.aborted).toBe(true)
+    expect(result.isError).toBe(false)
+    expect(result.value).toMatchObject({ answer: 'Six times.', usage: USAGE })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('leaves no timer behind once the answer is in', async () => {
+    await clip()
+    const { ctx } = await setupWatch()
+    const result = await watchVideo(ctx, ARGS)
+    expect(result.isError).toBe(false)
+    // The five minutes of the request are dropped with the answer, not left to run out behind it.
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('leaves no timer behind when the request fails', async () => {
+    await clip()
+    const { ctx, adapter } = await setupWatch()
+    adapter.play = () => ending({ kind: 'error', failure: { code: 'SERVER', message: '503 Service Unavailable' } })
+    const result = await watchVideo(ctx, ARGS)
+    expect(result.isError).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
