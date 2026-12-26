@@ -595,7 +595,7 @@ describe.skipIf(!HAS_ENCODER)('a file that holds less than it states', () => {
       'Watched as video from 0 s to 20 s; the whole video runs 30 s.\n'
       + 'Warning: ffmpeg reported errors while it read that stretch. The file may be damaged or cut short, '
       + 'and the clip may show a still or black picture where the file gave none. '
-      + `The first line ffmpeg wrote, which can hold text of the file: "${caution}"\n`,
+      + `A line ffmpeg wrote, which can hold text of the file: "${caution}"\n`,
     )
     // The address ffmpeg tags its lines with is not in it.
     expect(caution).not.toMatch(/ @ (?:0x)?[0-9a-f]{6,}\]/iu)

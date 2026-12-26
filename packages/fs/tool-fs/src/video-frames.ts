@@ -237,18 +237,26 @@ export function positiveNumber(value: unknown): number | undefined {
 }
 
 /**
+ * The most a pixel is taken to be wider than it is tall, or taller than it is wide. The shapes video is made with stay
+ * under three to one; one past this bound is a mistake of the file, and following it would leave a strip of a picture.
+ */
+const PIXEL_SHAPE_LIMIT = 10
+
+/**
  * The width a picture is shown at, from the shape ffprobe states for its pixels as `wide:tall`.
  * @param value - the `sample_aspect_ratio` of the stream.
  * @param width - the width the picture is stored at, in pixels.
- * @returns the width in square pixels, 1 at the least; undefined when the file states no shape or a square one.
+ * @returns the width in square pixels, 1 at the least; undefined when the file states no shape, a square one, or one
+ * past `PIXEL_SHAPE_LIMIT` either way.
  */
 function shownWidth(value: unknown, width: number): number | undefined {
   if (typeof value !== 'string') return undefined
   const [wide, tall] = value.split(':').map(Number)
   // ffprobe writes 0:1 for a shape the file does not state.
   if (wide === undefined || tall === undefined || !(wide > 0) || !(tall > 0) || wide === tall) return undefined
-  const shown = Math.max(1, Math.round(width * wide / tall))
-  return Number.isFinite(shown) ? shown : undefined
+  const shape = wide / tall
+  if (shape > PIXEL_SHAPE_LIMIT || shape < 1 / PIXEL_SHAPE_LIMIT) return undefined
+  return Math.max(1, Math.round(width * shape))
 }
 
 /** A frame rate from ffprobe's `num/den` form, to two decimals, or undefined when it names none that large. */

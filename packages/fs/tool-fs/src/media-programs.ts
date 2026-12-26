@@ -218,12 +218,14 @@ function diagnosticLine(stderr: string, from: 'first' | 'last'): string {
  * What is kept of a program's stderr, from a line that is whole. Only the end of a long stderr is kept, and it then
  * opens in the middle of a line, which is no line to quote.
  * @param kept - what the subprocess service kept, and whether that lacks the start of what was written.
- * @returns the text, from its first whole line on when the start is missing.
+ * @returns the text, from its first whole line on when the start is missing and a whole line follows.
  */
 function wholeLines(kept: { text: string; lossy: boolean } | undefined): string {
   if (kept === undefined) return ''
-  const firstBreak = kept.text.indexOf('\n')
-  return kept.lossy && firstBreak !== -1 ? kept.text.slice(firstBreak + 1) : kept.text
+  if (!kept.lossy) return kept.text
+  const rest = kept.text.slice(kept.text.indexOf('\n') + 1)
+  // One line longer than what is kept leaves nothing after its break: the end of that line is all there is to quote.
+  return rest.trim() === '' ? kept.text : rest
 }
 
 /**

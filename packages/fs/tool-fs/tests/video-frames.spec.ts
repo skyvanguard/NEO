@@ -186,9 +186,9 @@ describe('parseVideoProbe', () => {
   })
 
   it('reports the size in square pixels of a picture whose pixels are not square, and nothing more for one whose are', () => {
-    const shaped = (shape: unknown, rotation?: number) => probe({
+    const shaped = (shape: unknown, rotation?: number, width = 1440) => probe({
       streams: [{
-        codec_type: 'video', width: 1440, height: 1080, sample_aspect_ratio: shape,
+        codec_type: 'video', width, height: 1080, sample_aspect_ratio: shape,
         ...rotation === undefined ? {} : { side_data_list: [{ rotation }] },
       }],
       format: { duration: '4' },
@@ -199,10 +199,14 @@ describe('parseVideoProbe', () => {
     expect(shaped('10:11').displaySize).toEqual({ width: 1309, height: 1080 })
     // Turned a quarter, the side that pixels widen is the height.
     expect(shaped('4:3', 90)).toMatchObject({ stream: { width: 1080, height: 1440 }, displaySize: { width: 1080, height: 1920 } })
-    // A shape so narrow that nothing would be left still gives one pixel.
-    expect(shaped('1:100000').displaySize).toEqual({ width: 1, height: 1080 })
-    // Square pixels, a shape the file does not state, and anything that is no shape.
-    for (const none of ['1:1', '16:16', '0:1', '4:0', '-4:3', 'N/A', '4', '', 'a:b', '1e400:1', 4 / 3, null, undefined]) {
+    // Ten to one either way is the most a shape is followed, and a picture so narrow that nothing would be
+    // left of it still gives one pixel.
+    expect(shaped('10:1').displaySize).toEqual({ width: 14_400, height: 1080 })
+    expect(shaped('1:10').displaySize).toEqual({ width: 144, height: 1080 })
+    expect(shaped('1:10', undefined, 4).displaySize).toEqual({ width: 1, height: 1080 })
+    // Square pixels, a shape the file does not state, anything that is no shape, and a shape no video is made with.
+    const shapeless = ['1:1', '16:16', '0:1', '4:0', '-4:3', 'N/A', '4', '', 'a:b', '1e400:1', '100000:1', '1:100000', '11:1', '1:11', 4 / 3, null, undefined]
+    for (const none of shapeless) {
       expect(shaped(none)).not.toHaveProperty('displaySize')
     }
   })

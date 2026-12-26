@@ -232,7 +232,7 @@ export function formatVideoWatchOutput(value: VideoWatchValue): string {
     ? ''
     : '\nWarning: ffmpeg reported errors while it read that stretch. The file may be damaged or cut short, and the clip may show a still or black picture where the file gave none. '
       // What ffmpeg writes can repeat text of the file: it stands as a quote, without the mark that would end one.
-      + `The first line ffmpeg wrote, which can hold text of the file: "${value.caution.replaceAll('"', '\'')}"`
+      + `A line ffmpeg wrote, which can hold text of the file: "${value.caution.replaceAll('"', '\'')}"`
   return `<path>${value.path}</path>
 <type>video</type>
 <content>

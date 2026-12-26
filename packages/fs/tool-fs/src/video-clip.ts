@@ -21,8 +21,12 @@ const CLIP_ENCODER = 'libx264'
 /** How ffmpeg reports an encoder its build does not have. */
 const MISSING_ENCODER = /Unknown encoder/
 
-/** How ffmpeg reports, with `-abort_on empty_output_stream`, an output that was given no packet. */
-const NO_PACKET = /Empty output stream/
+/**
+ * How ffmpeg reports, with `-abort_on empty_output_stream`, that the second output of a run was given no packet:
+ * `[vost#1:0/copy] Empty output stream`, once the address it tags the line with is left out. The same words about
+ * the first output, the clip, are another failure.
+ */
+const NO_PACKET = /\[[^\]]*#1:0[^\]]*\] Empty output stream/
 
 /**
  * The most the longer side of a clip is to its shorter one: a widescreen picture, 16 to 9. A wider or taller video is
@@ -247,8 +251,9 @@ async function encodeClip(job: MediaJob, range: VideoRange, size: PictureSize, r
     // `bitexact` leaves out what Matroska stamps a file with anew each time, so two cuts of one stretch are the same bytes.
     '-threads', '1', '-c:v', CLIP_ENCODER, '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-fflags', '+bitexact', '-f', 'matroska', 'pipe:1',
     // A second output, written nowhere, takes one packet of the picture as the file stores it. A file that is whole
-    // hands one over wherever the stretch starts: the one on screen there, or the first one after it. A file that
-    // hands over none leaves that output empty, and `-abort_on` then fails a run that would have ended well.
+    // hands one over wherever the stretch starts: the key picture the seek went back to, or the first one after the
+    // start. A file that hands over none leaves that output empty, and `-abort_on` then fails a run that would have
+    // ended well.
     '-map', '0:v:0', '-c', 'copy', '-frames:v', '1', '-f', 'null', '-',
   ], {
     sink: (chunk) => {
