@@ -62,7 +62,7 @@ export const MODALITIES: readonly PiAiModality[] = [...Object.keys(MODALITY_GATE
  * request body pi-ai built (`video-payload.ts`), and it knows the body of this
  * protocol only, so a model of any other protocol cannot declare `video`.
  */
-const VIDEO_API = 'openai-completions'
+export const VIDEO_API = 'openai-completions'
 
 /**
  * One entry's modality list, or `undefined` when it states no answer. Absent

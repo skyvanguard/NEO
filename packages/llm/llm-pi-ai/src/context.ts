@@ -1,6 +1,12 @@
 /**
  * Harness request-history conversion into pi-ai's Context vocabulary.
  *
+ * A `video` block has no pi-ai content type and is never converted here: the
+ * Context carries the text of the video's message, and `PiAiAdapter.stream`
+ * writes the video into the request body afterwards (`video-payload.ts`). That
+ * holds for the one position the adapter admits a video in, which it validates
+ * before calling this module.
+ *
  * @module @neo/llm-pi-ai/context
  */
 
@@ -10,7 +16,7 @@ import type { AttachmentStore } from '@neo/attachment'
 import type { Context as PiContext, ImageContent, Message as PiMessage, TextContent, Tool as PiTool } from '@earendil-works/pi-ai'
 import { toPiAssistant } from './replay.ts'
 
-/** Join the text blocks of a harness message. */
+/** Join the text blocks of a harness message; a video beside them is written into the request body later. */
 function flattenText(message: Message): string {
   return sanitizeText(message.content
     .filter(block => block.type === 'text')
@@ -56,6 +62,10 @@ async function userContent(
             content.push(...nested)
           }
         }
+        break
+      case 'video':
+        // Not dropped: pi-ai has no video content type, so the adapter writes
+        // the video into this message's content in the request body.
         break
       default:
         // Other merge-extensible blocks are not user-input vocabulary for pi-ai.

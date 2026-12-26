@@ -50,9 +50,12 @@ import type {
 } from '@neo/llm'
 import type { AttachmentStore } from '@neo/attachment'
 import { idleWatchdog, timeoutOf } from '@neo/timeout'
+import { VIDEO_API } from './catalog.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { toPiContext } from './context.ts'
 import { toStreamChunks } from './stream.ts'
+import { findVideoRequest, videoMessageParts, withVideoParts } from './video-payload.ts'
+import type { VideoMessagePart, VideoRequest } from './video-payload.ts'
 
 /** One resolution's frozen view: the profiles and the collection built from them. */
 interface PiAiSnapshot {
@@ -286,6 +289,49 @@ export class PiAiAdapter extends LlmAdapter {
     })
   }
 
+  /**
+   * Admit one request's video on this route and read its file. Every refusal
+   * happens before provider I/O. The size check reads the reference alone: the
+   * attachment service verifies stored bytes against it on every read.
+   * @param video - the video, already validated for where it sits in the request.
+   * @param model - the resolved model descriptor.
+   * @param profile - the route's resolved profile.
+   * @param signal - caller cancellation for the attachment read.
+   * @returns the content parts of the video's message, with the file base64-encoded.
+   * @throws LlmError `UNSUPPORTED_CONTENT` when the model's wire protocol or
+   *   modalities, a missing attachment service, or the file's size refuses it.
+   */
+  private async readVideoParts(
+    video: VideoRequest,
+    model: Model<Api>,
+    profile: ResolvedPiAiProviderProfile,
+    signal: AbortSignal,
+  ): Promise<VideoMessagePart[]> {
+    if (model.api !== VIDEO_API) {
+      throw new LlmError(
+        `pi-ai model "${model.id}" speaks ${model.api}; video input is sent on ${VIDEO_API} only`,
+        'UNSUPPORTED_CONTENT',
+      )
+    }
+    const maxBytes = profile.videoMaxBytes.get(model.id)
+    if (maxBytes === undefined) {
+      throw new LlmError(`pi-ai model "${model.id}" does not support video input`, 'UNSUPPORTED_CONTENT')
+    }
+    const attachments = this.config.resolveAttachments?.()
+    if (attachments === undefined) {
+      throw new LlmError('pi-ai video input requires the durable attachment service', 'UNSUPPORTED_CONTENT')
+    }
+    if (video.attachment.bytes > maxBytes) {
+      throw new LlmError(
+        `pi-ai video input of ${video.attachment.bytes} bytes exceeds the videoInputMaxBytes of provider`
+        + ` "${profile.provider}", ${maxBytes}`,
+        'UNSUPPORTED_CONTENT',
+      )
+    }
+    const stored = await attachments.readFile(video.attachment, signal)
+    return videoMessageParts(video, stored.data)
+  }
+
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     if (options.stop !== undefined) {
       throw new LlmError('llm-pi-ai does not support GenerateOptions.stop', 'UNSUPPORTED_OPTION')
@@ -320,6 +366,25 @@ export class PiAiAdapter extends LlmAdapter {
       if (containsImage && attachments === undefined) {
         throw new LlmError('pi-ai image input requires the durable attachment service', 'UNSUPPORTED_CONTENT')
       }
+      const video = findVideoRequest(options.messages)
+      const videoParts = video === undefined
+        ? undefined
+        : await this.readVideoParts(video, model, profile, upstream)
+      // pi-ai reports a throw inside `onPayload` as an error event that keeps
+      // the message and loses the code. The throw is what stops pi-ai before
+      // it sends a body without the video, so the hook still throws; the
+      // coded error is kept here and raised from this generator instead.
+      let unplacedVideo: LlmError | undefined
+      const onPayload = videoParts === undefined
+        ? undefined
+        : (payload: unknown): unknown => {
+          try {
+            return withVideoParts(payload, videoParts)
+          } catch (error: unknown) {
+            if (error instanceof LlmError) unplacedVideo = error
+            throw error
+          }
+        }
       const context = attachments === undefined
         ? toPiContext(options)
         : await toPiContext(options, attachments)
@@ -328,6 +393,7 @@ export class PiAiAdapter extends LlmAdapter {
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
+        ...onPayload === undefined ? {} : { onPayload },
         signal: watchdog.signal,
         // Profile headers are deployment-owned; attribution names are
         // Harness-owned and therefore win collisions.
@@ -340,6 +406,7 @@ export class PiAiAdapter extends LlmAdapter {
           const result = await watchdog.next(iterator)
           const timeout = timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT')
           if (timeout !== undefined) throw timeout
+          if (unplacedVideo !== undefined) throw unplacedVideo
           if (result.done) {
             exhausted = true
             return
