@@ -51,11 +51,11 @@ Whisper is a little more accurate on clean Spanish and thirteen times slower the
 
 **Transcriptions have a line of their own.** One at a time in the whole process, because each takes every thread it is given for up to a minute. It is not the line of ffprobe and ffmpeg: a `read_video` asked for during a transcription runs at once, and so does the extraction of the next recording.
 
-**The process layer moved out of the video module.** `media-programs.ts` now holds what both tools share: finding the programs, the guards, the address-space cap, the two lines, running a program to its end and quoting its error. `video-programs.ts` keeps what is about frames, `audio-programs.ts`, `audio-transcript.ts` and `read-audio.ts` mirror the three video modules, and `audio-scratch.ts` is the file between the two programs. Refusals and cancellations name the tool that was called.
+**The process layer moved out of the video module.** `media-programs.ts` now holds what both tools share: finding the programs, the guards, the address-space cap, the two lines, running a program to its end and quoting its error. `video-programs.ts` keeps what is about frames, `audio-programs.ts`, `audio-transcript.ts` and `read-audio.ts` mirror the three video modules, `audio-scratch.ts` is the file between the two programs, and `audio-speech.ts` holds the transcription of a stretch, which `read_video` runs as well. Refusals and cancellations name the tool that was called.
 
 **A failed recognizer is quoted by its last line.** It prints its whole configuration before anything else, so the first line of its error output, which is what the video tool quotes from ffmpeg, says nothing; the last line is the one that names the missing model file.
 
-**`read_video` points at `read_audio` only where it exists.** With a recognizer configured, its description and its facts line say `not included; read_audio transcribes it`. Without one they say what they said before.
+**`read_video` points at `read_audio` only where it exists.** With a recognizer configured, its facts line says `not included; read_audio transcribes it` for a read that does not transcribe, and its description says that longer ranges are `read_audio`'s. Without one they say what they said before. A read in such a deployment now [transcribes its own range](2026-12-25-read-video-lists-speech-with-frames.md) unless told not to.
 
 **The model paths are absolute.** The recognizer runs in the session's workspace; a relative `speechModel` would have it load whatever model the workspace holds under that name.
 
