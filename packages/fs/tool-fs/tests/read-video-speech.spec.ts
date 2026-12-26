@@ -15,8 +15,8 @@ import { SPEECH_MIN_TIMEOUT_MS } from '../src/audio-speech.ts'
 import { formatVideoReadOutput, TRANSCRIPT_RETURN_MARGIN_MS, VIDEO_MAX_PIXELS, VIDEO_TIMEOUT_MS } from '../src/read-video.ts'
 import type { VideoReadValue } from '../src/read-video.ts'
 import {
-  film, isExtraction, readAudio, RECOGNIZER, RECOGNIZER_ARGS, recordingFile, refuseNextScratch, scratchCount, SEGMENTS, soundProgram,
-  SPEECH, useScratchWatch,
+  breakNextScratch, film, isExtraction, readAudio, RECOGNIZER, RECOGNIZER_ARGS, recordingFile, refuseNextScratch, scratchCount, SEGMENTS,
+  soundProgram, SPEECH, TRANSCRIPT_LINES, useScratchWatch,
 } from './read-audio-kit.ts'
 import {
   ABORTED, agentOn, call, clip, CONFINED, cutsAt, FakeRuntime, FakeSubprocess, framesFollow, isGrab, NO_CHANGE, ONE_FRAME, PER_SHOT, PROBED,
@@ -355,16 +355,27 @@ describe('a transcription that comes to nothing', () => {
     expect((await valueOf({ file_path: 'clip.mp4', frames: 2 }, broken)).untranscribed).toEqual({ reason: 'sound-unreadable', detail })
   })
 
-  it('counts a scratch file the host would not make as sound it could not get, in the words of that failure', async () => {
-    const refusal = new Error('read_audio could not keep the sound to transcribe in a scratch file', { cause: new Error('ENOSPC: no space left on device') })
-    refuseNextScratch(refusal)
+  it('names itself, not read_audio, when the host would not keep the sound, and keeps what the host said for the log', async () => {
+    // The scratch file is gone before the sound reaches it: the host refuses the first write.
+    breakNextScratch()
+    const detail = 'read_video could not keep the sound to transcribe in a scratch file'
     const { path, subprocess, warn, line } = await gapOf(film())
-    expect(line).toBe(untold('read_audio could not keep the sound to transcribe in a scratch file.'))
-    expect(soundPrograms(subprocess)).toEqual([])
+    expect(line).toBe(untold(`${detail}.`))
+    expect(soundPrograms(subprocess)).toEqual(['soundProbe', 'extraction'])
     const { said, error } = logged(warn)
-    expect(said).toEqual([GAP_LOG, path, 'sound-unreadable', 'read_audio could not keep the sound to transcribe in a scratch file'])
+    expect(said).toEqual([GAP_LOG, path, 'sound-unreadable', detail])
     // The model is told that the sound was not kept; why the host refused is for whoever reads the log.
-    expect(error).toBe(refusal)
+    expect((error as Error).message).toBe(detail)
+    expect(((error as Error).cause as NodeJS.ErrnoException).code).toBe('EBADF')
+  })
+
+  it('counts a scratch file the host would not make as sound it could not get', async () => {
+    const refusal = new Error('read_video could not keep the sound to transcribe in a scratch file', { cause: new Error('ENOSPC: no space left on device') })
+    refuseNextScratch(refusal)
+    const { subprocess, warn, line } = await gapOf(film())
+    expect(line).toBe(untold('read_video could not keep the sound to transcribe in a scratch file.'))
+    expect(soundPrograms(subprocess)).toEqual([])
+    expect(logged(warn).error).toBe(refusal)
   })
 
   it('says under its own name that a program could not be started, and logs what the host said of it', async () => {
@@ -392,6 +403,13 @@ describe('a transcription that comes to nothing', () => {
     expect(soundPrograms(subprocess)).toEqual(['soundProbe', 'extraction', 'recognizer'])
     expect(logged(warn).said).toEqual([GAP_LOG, path, 'recognizer-failed', detail])
     expect((await valueOf({ file_path: 'clip.mp4', frames: 2 }, failing)).untranscribed).toEqual({ reason: 'recognizer-failed', detail })
+  })
+
+  it('stops a recognizer that writes more than one call reads, and says so under its own name', async () => {
+    const flood = Buffer.alloc(400 * 1024, 'a')
+    const { subprocess, line } = await gapOf(film({ recognizer: { stdout: [flood, flood, flood, TRANSCRIPT_LINES] } }))
+    expect(line).toBe(untold('its transcript is larger than the 1048576 bytes read_video reads in one call.'))
+    expect(subprocess.terminated).toBe(1)
   })
 
   describe('for want of time', () => {

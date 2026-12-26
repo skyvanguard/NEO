@@ -149,6 +149,15 @@ export interface MediaJob {
 }
 
 /**
+ * The name of the tool a call belongs to, for what the tool reports of itself and not of the file.
+ * @param medium - what the call takes from the file.
+ * @returns `read_video` or `read_audio`.
+ */
+export function toolName(medium: Medium): string {
+  return WORDING[medium].tool
+}
+
+/**
  * The error of a call cancelled or timed out, whichever step it was at.
  * @param medium - what the call takes from the file; names the tool.
  * @returns the error to throw.

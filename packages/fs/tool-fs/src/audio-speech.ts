@@ -266,7 +266,7 @@ export async function attemptSpeech(
   const timed = deadlineAt === undefined ? undefined : withDeadline(job, deadlineAt)
   let step: SpeechStop = 'sound'
   try {
-    const scratch = await openSpeechScratch(Math.min(askedSeconds(request), maxSeconds))
+    const scratch = await openSpeechScratch(job, Math.min(askedSeconds(request), maxSeconds))
     try {
       return { read: await transcribeStretch(timed?.job ?? job, recognizer, request, maxSeconds, scratch, () => { step = 'recognizer' }) }
     } finally {

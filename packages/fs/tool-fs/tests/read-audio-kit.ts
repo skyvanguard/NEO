@@ -197,8 +197,8 @@ export function useScratchWatch(): void {
     opened = []
     mishap = undefined
     const open = SpeechScratch.open.bind(SpeechScratch)
-    vi.spyOn(SpeechScratch, 'open').mockImplementation((maxSeconds) => {
-      const made = open(maxSeconds)
+    vi.spyOn(SpeechScratch, 'open').mockImplementation((maxSeconds, tool) => {
+      const made = open(maxSeconds, tool)
       opened.push(made)
       const befalls = mishap
       mishap = undefined
