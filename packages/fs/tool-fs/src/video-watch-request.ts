@@ -170,6 +170,23 @@ function failureError(refusal: string, failure: LlmFailure): Error {
 }
 
 /**
+ * What a request cost, in the fields the tool declares for it and no other. A route is a plugin, and a field of
+ * its own in the figures would have the result of the call refused after the request was made.
+ * @param usage - the figures the route reported.
+ * @returns the same figures, field by field.
+ */
+function reportedUsage(usage: TokenUsage): TokenUsage {
+  const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens } = usage
+  return {
+    inputTokens,
+    outputTokens,
+    ...cacheReadTokens === undefined ? {} : { cacheReadTokens },
+    ...cacheWriteTokens === undefined ? {} : { cacheWriteTokens },
+    ...reasoningTokens === undefined ? {} : { reasoningTokens },
+  }
+}
+
+/**
  * Read the answer out of a finished request. Only text counts: reasoning is
  * dropped, and a tool call is a failure, since the request offered no tool.
  * @param assembler - the assembled response.
@@ -195,7 +212,7 @@ function readAnswer(assembler: BlockAssembler, ask: WatchQuestion): WatchAnswer 
       ? `${refusal}: the model used its ${ask.maxTokens} output tokens before it answered; ask about a shorter range or ask a narrower question`
       : `${refusal}: the model answered with no text`)
   }
-  return { text, isCutShort, ...usage === undefined ? {} : { usage } }
+  return { text, isCutShort, ...usage === undefined ? {} : { usage: reportedUsage(usage) } }
 }
 
 /**

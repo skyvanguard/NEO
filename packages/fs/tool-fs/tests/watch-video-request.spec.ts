@@ -214,6 +214,24 @@ describe('how a request ends', () => {
     expect(result.value).toMatchObject({ answer: 'Six flashes, at 12, 15', isCutShort: true, maxTokens: 900, usage: USAGE })
   })
 
+  it.each([
+    // A route that reports the least, and one that reports everything the tool declares.
+    [{ inputTokens: 1620, outputTokens: 48 }],
+    [{ inputTokens: 1620, outputTokens: 48, cacheReadTokens: 1024, cacheWriteTokens: 596, reasoningTokens: 30 }],
+  ])('reports what the request cost as the route gave it: %j', async (usage) => {
+    const { result } = await asking([...answer('Six times.').slice(0, 3), { type: 'usage', usage }, { type: 'finish', reason: { kind: 'stop' } }])
+    expect(result.isError).toBe(false)
+    expect((result.value as { usage?: object }).usage).toEqual(usage)
+  })
+
+  it('leaves out a figure of the route\u2019s own, which the result has no field for', async () => {
+    // A route is a plugin: one that adds a figure must not have the result refused after the request was made.
+    const usage = { ...USAGE, cacheReadTokens: 12, totalTokens: 1680, costUsd: 0.004 }
+    const { result } = await asking([...answer('Six times.').slice(0, 3), { type: 'usage', usage }, { type: 'finish', reason: { kind: 'stop' } }])
+    expect(result.isError).toBe(false)
+    expect((result.value as { usage?: object }).usage).toEqual({ ...USAGE, cacheReadTokens: 12 })
+  })
+
   it('fails when the model used its output tokens before it answered', async () => {
     const { path, result, message } = await asking(reasoningOnly({ kind: 'max-tokens' }))
     expect(result.isError).toBe(true)

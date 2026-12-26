@@ -227,6 +227,17 @@ async function watchRoute(ctx: Context, exec: ToolExecution, requestedPath: stri
   return { agent, llm, provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort } }
 }
 
+/**
+ * The fields a schema has to declare for a value of type `T`: the same ones at every depth, and no other. A field
+ * the schema leaves out has the value of a call refused once the call is done.
+ */
+interface FieldsOf<T> {
+  type: 'object'
+  additionalProperties: false
+  required?: true
+  properties: { [K in keyof T]-?: NonNullable<T[K]> extends object ? FieldsOf<NonNullable<T[K]>> : unknown }
+}
+
 /** What a call returns, as the tool declares it: the stretch, the clip, the route, the answer and what it cost. */
 const WATCH_VALUE_SCHEMA = {
   type: 'object',
@@ -277,7 +288,7 @@ const WATCH_VALUE_SCHEMA = {
       },
     },
   },
-} as const
+} as const satisfies FieldsOf<VideoWatchValue>
 
 /**
  * One call: the gates, then the clip, then the question about it. Nothing of
