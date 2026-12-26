@@ -22,10 +22,12 @@ const CLIP_ENCODER = 'libx264'
 const MISSING_ENCODER = /Unknown encoder/
 
 /**
- * What opens every group of pictures in a Matroska file. ffmpeg ends well, with a header and no such group, when the
- * picture of the file ends before the stretch does: that file is no clip.
+ * How long before a clip every picture stored ahead of its stretch is put, in seconds. The seek hands those
+ * pictures over at negative times, as far back as the file stored them, and the `fps` filter makes a picture for
+ * every instant between two it is given. Two seconds back is earlier than any instant that filter rounds to zero
+ * at the rates a clip may have, 1 to 8 pictures a second.
  */
-const MATROSKA_CLUSTER_ID = Buffer.from([0x1F, 0x43, 0xB6, 0x75])
+const BEFORE_CLIP_SECONDS = 2
 
 /**
  * The most the longer side of a clip is to its shorter one: a widescreen picture, 16 to 9. A wider or taller video is
@@ -160,29 +162,40 @@ function clipRange(job: MediaJob, request: ClipRequest, durationSeconds: number)
 }
 
 /**
- * The filters that turn what ffmpeg decodes into the pictures of a clip. The
- * seek hands over every picture from the keyframe ahead of `start`, those
- * before `start` at negative times. The first `fps` puts them at the clip's
- * rate and, with `eof_action=pass`, keeps the last picture the file stores;
- * `tpad` holds that picture for as long as the stretch can go on, which is
- * always enough since the picture is at a time of zero or more, and `-t` ends
- * the clip. The second `fps` drops what is before second zero and starts the
- * clip with the picture on screen then. So a picture that the file stores once
- * and holds is in the clip from its first second to its last.
- * @param range - the stretch to encode.
- * @param request - the rate of the clip.
- * @returns the filter chain up to the scaling of the picture.
+ * The filter graph that makes the pictures of a clip: the picture of the video
+ * over a black base. The base lasts exactly the stretch and ticks at the
+ * clip's rate, so a clip always has its length times its rate in pictures, on
+ * a clock that starts at zero. `overlay` puts on each of them the last picture
+ * of the video whose time is not past it. The picture on screen when the
+ * stretch starts, which the seek hands over at a negative time, shows from
+ * second zero. The base shows for as long as the file has given no picture,
+ * which is what a player shows of a file whose picture starts after its sound.
+ * The last picture the file stores is held to the end (`eof_action=repeat`).
+ *
+ * `setpts` gathers what was stored before the stretch at two seconds before
+ * it, so that `fps` makes no pictures for a gap of any length ahead of the
+ * stretch. `fps` comes before `scale` so that only the pictures that are used
+ * are scaled, and with `eof_action=pass` it keeps the last one.
+ * @param seconds - how long the stretch is, as ffmpeg is told it.
+ * @param size - the size of the clip's picture.
+ * @param fps - the rate of the clip.
+ * @returns the graph; its output is labelled `clip`.
  */
-function clipTiming(range: VideoRange, request: ClipRequest): string {
-  return `fps=${request.fps}:eof_action=pass,tpad=stop_mode=clone:stop_duration=${range.endSeconds.toFixed(6)},fps=${request.fps}:start_time=0`
+function clipGraph(seconds: string, size: PictureSize, fps: number): string {
+  const { width, height } = size
+  return [
+    `color=c=black:s=${width}x${height}:r=${fps}:d=${seconds}[base]`,
+    // The quotes keep the comma of `max()` from ending the filter.
+    `[0:v:0]setpts='max(PTS,-${BEFORE_CLIP_SECONDS}/TB)',fps=${fps}:eof_action=pass,scale=${width}:${height}[picture]`,
+    '[base][picture]overlay=eof_action=repeat[clip]',
+  ].join(';')
 }
 
 /**
  * Encode one stretch of the video as a clip, into memory. Only the first
  * video stream is taken, and it is always encoded anew: scaled to the clip's
  * size, at the clip's frame rate, as H.264 in Matroska. A clip that outgrows
- * `maxBytes` ends the program and is refused, and so is a stretch the file
- * has no picture in.
+ * `maxBytes` ends the program and is refused.
  * @param job - the programs, guards and refusal wording of this call.
  * @param range - the stretch to encode.
  * @param size - the size of the clip's picture.
@@ -192,13 +205,14 @@ function clipTiming(range: VideoRange, request: ClipRequest): string {
 async function encodeClip(job: MediaJob, range: VideoRange, size: PictureSize, request: ClipRequest): Promise<Uint8Array> {
   const chunks: Uint8Array[] = []
   let bytes = 0
+  const seconds = (range.endSeconds - range.startSeconds).toFixed(6)
   // One thread each for the filters and the encoder, as for a frame.
   const run = await runMediaProgram(job, job.ffmpeg, [
-    '-nostdin', '-filter_threads', '1', ...job.guards, '-noaccurate_seek', '-ss', range.startSeconds.toFixed(6), '-i', job.input,
-    '-t', (range.endSeconds - range.startSeconds).toFixed(6),
-    '-map', '0:v:0', '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
-    // The size is worked out here and handed over as two whole numbers, so the filter has nothing to compute from the file.
-    '-vf', `${clipTiming(range, request)},scale=${size.width}:${size.height}`,
+    '-nostdin', '-filter_threads', '1', '-filter_complex_threads', '1', ...job.guards,
+    '-noaccurate_seek', '-ss', range.startSeconds.toFixed(6), '-i', job.input, '-t', seconds,
+    '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
+    // The size is worked out here and handed over as two whole numbers, so the graph has nothing to compute from the file.
+    '-filter_complex', clipGraph(seconds, size, request.fps), '-map', '[clip]',
     // `bitexact` leaves out what Matroska stamps a file with anew each time, so two cuts of one stretch are the same bytes.
     '-threads', '1', '-c:v', CLIP_ENCODER, '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-fflags', '+bitexact', '-f', 'matroska', 'pipe:1',
   ], {
@@ -221,15 +235,7 @@ async function encodeClip(job: MediaJob, range: VideoRange, size: PictureSize, r
   if (run.exitCode !== 0 || bytes === 0) {
     throw new Error(`${refusal}: no clip could be cut of ${stretch}${run.diagnostic === '' ? '' : ` (${run.diagnostic})`}`)
   }
-  const clip = Buffer.concat(chunks)
-  // A file can run on after its picture has ended, under a sound track that is longer: that stretch gives no picture to encode.
-  if (!clip.includes(MATROSKA_CLUSTER_ID)) {
-    throw new Error(
-      `${refusal}: the video has no picture from ${stretch}, so there is no clip to watch; `
-      + 'its picture ends before that stretch, so ask for an earlier range',
-    )
-  }
-  return clip
+  return Buffer.concat(chunks)
 }
 
 /**

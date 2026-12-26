@@ -38,6 +38,9 @@ const HAS_ENCODER = HAS_FFMPEG && spawnSync('ffmpeg', ['-hide_banner', '-encoder
 const QUESTION = 'What does the picture show?'
 const KEY_ENV = 'WATCH_E2E_KEY'
 
+/** The two files whose picture starts five seconds after their sound. */
+const LATE_PICTURE = ['latepic.mp4', 'latepic.mkv']
+
 let dir: string
 let home: string
 /** True when this ffmpeg could write the quarter-turned video. */
@@ -49,9 +52,9 @@ function ffmpeg(...args: string[]): void {
   execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-y', ...args], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] })
 }
 
-/** A solid colour for two seconds, as one lavfi input. */
-function colour(name: string): string[] {
-  return ['-f', 'lavfi', '-i', `color=c=${name}:s=320x240:r=10:d=2`]
+/** A solid colour for two seconds, or for `seconds`, as one lavfi input. */
+function colour(name: string, seconds = 2): string[] {
+  return ['-f', 'lavfi', '-i', `color=c=${name}:s=320x240:r=10:d=${seconds}`]
 }
 
 beforeAll(async () => {
@@ -73,6 +76,15 @@ beforeAll(async () => {
   ffmpeg('-i', 'colours.mp4', '-c', 'copy', '-output_ts_offset', '100', 'late.mkv')
   // The same six seconds of picture under ten seconds of sound: the file runs four seconds longer than its picture.
   ffmpeg('-i', 'colours.mp4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=10', '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', 'longsound.mp4')
+  // Eleven seconds of sound over a picture that starts at 5 s: red until 8 s, blue until 11 s. A copy cut out of a longer
+  // file can start like that, in either container.
+  ffmpeg(...colour('red', 3), ...colour('blue', 3), '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]', '-map', '[v]', '-c:v', 'mpeg4', '-q:v', '2', 'redblue.mp4')
+  for (const file of LATE_PICTURE) {
+    ffmpeg(
+      '-itsoffset', '5', '-i', 'redblue.mp4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=11',
+      '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', file,
+    )
+  }
   // A picture with an odd width and an odd height.
   ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=323x241:r=10:d=3', '-c:v', 'mpeg4', '-q:v', '4', 'odd.mkv')
   // A picture taller than a clip is.
@@ -173,6 +185,9 @@ interface ClipFacts {
   times: number[]
 }
 
+/** Under this in all three of its colours, out of 255, a picture is black. */
+const DARK = 40
+
 let clipCounter = 0
 
 /** Write a stored clip into the directory of the suite, where the programs can read it. */
@@ -192,7 +207,7 @@ async function clipFacts(ctx: Context, ref: FileAttachmentRef): Promise<ClipFact
   return { ...JSON.parse(shown) as Omit<ClipFacts, 'times'>, times }
 }
 
-/** Which of red, green and blue fills each picture of a stored clip, in the order the clip shows them. */
+/** Which of red, green and blue fills each picture of a stored clip, or that it is black, in the order the clip shows them. */
 async function coloursOf(ctx: Context, ref: FileAttachmentRef): Promise<string[]> {
   const name = await clipFile(ctx, ref)
   // Every picture averaged down to one pixel, three bytes each.
@@ -203,6 +218,7 @@ async function coloursOf(ctx: Context, ref: FileAttachmentRef): Promise<string[]
   )
   return Array.from({ length: pixels.length / 3 }, (_, picture) => {
     const [red = 0, green = 0, blue = 0] = pixels.subarray(picture * 3, picture * 3 + 3)
+    if (Math.max(red, green, blue) < DARK) return 'black'
     if (red > green && red > blue) return 'red'
     return green > blue ? 'green' : 'blue'
   })
@@ -444,6 +460,47 @@ describe.skipIf(!HAS_ENCODER)('a file that runs longer than its picture', () => 
     // One second of blue from the file and four seconds of it held: five seconds at four pictures a second.
     expect(await coloursOf(ctx, ref)).toEqual(Array<string>(20).fill('blue'))
     expect((await clipFacts(ctx, ref)).streams.map(stream => stream.codec_type)).toEqual(['video'])
+    await ctx.fiber.dispose()
+  })
+})
+
+describe.skipIf(!HAS_ENCODER)('a file whose picture starts after the file does', () => {
+  // `latepic.mp4` and `latepic.mkv` have sound from 0 s and a picture from 5 s: red until 8 s, blue until 11 s.
+  it('shows black for a stretch that ends before the picture starts, not the picture that comes later', async () => {
+    const { ctx } = await toolStack()
+    for (const file of LATE_PICTURE) {
+      const watched = await watchVideo(ctx, { file_path: file, question: QUESTION, start: 0, end: 4 })
+      expect(watched.isError).toBe(false)
+      const ref = watched.ref as FileAttachmentRef
+      // Four seconds at four pictures a second, on a clock that starts at zero.
+      expect(await coloursOf(ctx, ref)).toEqual(Array<string>(16).fill('black'))
+      expect((await clipFacts(ctx, ref)).times).toEqual(Array.from({ length: 16 }, (_, picture) => picture / 4))
+    }
+    await ctx.fiber.dispose()
+  })
+
+  it('shows black until the second the picture starts at, and each picture from the second it is on screen', async () => {
+    const { ctx } = await toolStack()
+    for (const file of LATE_PICTURE) {
+      const watched = await watchVideo(ctx, { file_path: file, question: QUESTION, start: 0, end: 11 })
+      expect(watched.isError).toBe(false)
+      expect(watched.text).toContain('Watched as video from 0 s to 11 s; the whole video runs 11')
+      // Five seconds of black, three of red and three of blue.
+      expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual([
+        ...Array<string>(20).fill('black'), ...Array<string>(12).fill('red'), ...Array<string>(12).fill('blue'),
+      ])
+      expect(watched.text).not.toContain('Warning:')
+    }
+    await ctx.fiber.dispose()
+  })
+
+  it('starts the picture at its own second in a stretch that starts just before it', async () => {
+    const { ctx } = await toolStack()
+    for (const file of LATE_PICTURE) {
+      const watched = await watchVideo(ctx, { file_path: file, question: QUESTION, start: 4.5, end: 6.5 })
+      expect(watched.isError).toBe(false)
+      expect(await coloursOf(ctx, watched.ref as FileAttachmentRef)).toEqual([...Array<string>(2).fill('black'), ...Array<string>(6).fill('red')])
+    }
     await ctx.fiber.dispose()
   })
 })

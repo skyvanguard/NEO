@@ -317,10 +317,13 @@ Each line that starts with "> " is the report of the model that watched that cli
         '-of', 'json', `file:${path}`,
       ],
       [
-        ...CONFINED, '/usr/bin/ffmpeg', '-nostdin', '-filter_threads', '1', ...guards, '-noaccurate_seek', '-ss', '10.000000', '-i', `file:${path}`,
-        '-t', '15.500000', '-map', '0:v:0', '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
-        // The picture is held from second zero of the clip and to the end of the stretch, which is second 25.5 of the video.
-        '-vf', 'fps=4:eof_action=pass,tpad=stop_mode=clone:stop_duration=25.500000,fps=4:start_time=0,scale=640:360',
+        ...CONFINED, '/usr/bin/ffmpeg', '-nostdin', '-filter_threads', '1', '-filter_complex_threads', '1', ...guards,
+        '-noaccurate_seek', '-ss', '10.000000', '-i', `file:${path}`, '-t', '15.500000',
+        '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
+        // The picture of the video over a black base, which lasts the stretch and ticks at the rate of the clip.
+        '-filter_complex',
+        'color=c=black:s=640x360:r=4:d=15.500000[base];[0:v:0]setpts=\'max(PTS,-2/TB)\',fps=4:eof_action=pass,scale=640:360[picture];[base][picture]overlay=eof_action=repeat[clip]',
+        '-map', '[clip]',
         '-threads', '1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-fflags', '+bitexact', '-f', 'matroska', 'pipe:1',
       ],
     ])
@@ -345,7 +348,9 @@ Each line that starts with "> " is the report of the model that watched that cli
     expect(subprocess.spawns.map(spec => spec.argv[0])).toEqual(['/usr/bin/ffprobe', '/usr/bin/ffmpeg'])
     const cut = subprocess.spawns.find(isClipCut)
     // The 640x360 picture at a height of 241: 240 rows, and the even number of columns under 428.44.
-    expect(cut?.argv).toContain('fps=2:eof_action=pass,tpad=stop_mode=clone:stop_duration=20.000000,fps=2:start_time=0,scale=428:240')
+    expect(cut?.argv).toContain(
+      'color=c=black:s=428x240:r=2:d=20.000000[base];[0:v:0]setpts=\'max(PTS,-2/TB)\',fps=2:eof_action=pass,scale=428:240[picture];[base][picture]overlay=eof_action=repeat[clip]',
+    )
     // The size the clip comes out at and the rate it was cut at.
     expect(result.value).toMatchObject({ clip: { width: 428, height: 240, fps: 2 } })
   })
@@ -623,15 +628,6 @@ describe('a clip that cannot be cut', () => {
   it('refuses a cut that ended well and wrote nothing', async () => {
     const { path, message } = await failing({ stdout: [] })
     expect(message).toMatch(new RegExp(`cannot watch "${path.replaceAll('\\', '\\\\')}": no clip could be cut of 0 s to 20 s$`))
-  })
-
-  it('refuses a stretch the video has no picture in, and says to ask for an earlier one', async () => {
-    // What ffmpeg writes then, and ends well: the header of a Matroska file and no group of pictures.
-    const { path, message } = await failing({ stdout: [CLIP.subarray(0, 6), CLIP.subarray(10)] })
-    expect(message).toContain(
-      `cannot watch "${path}": the video has no picture from 0 s to 20 s, so there is no clip to watch; `
-      + 'its picture ends before that stretch, so ask for an earlier range',
-    )
   })
 
   it('refuses a video whose pictures are over the pixel bound', async () => {
