@@ -234,6 +234,20 @@ function isProbe(spec: SubprocessSpawnSpec): boolean {
   return programOf(spec) === '/usr/bin/ffprobe' && spec.argv.includes('json')
 }
 
+/** How the envelope announces one frame. */
+export const ONE_FRAME = '1 frame follows as an image, with its time in seconds in a band above the picture:'
+
+/** How the envelope announces several frames. */
+export function framesFollow(count: number): string {
+  return `${count} frames follow as images, in this order, each with its time in seconds in a band above the picture:`
+}
+
+/** What the envelope says of a range that was searched and holds no picture change. */
+export const NO_CHANGE = 'No abrupt picture change was found away from the ends of the range; frames are evenly spaced.'
+
+/** What the envelope says of frames that each got a shot. */
+export const PER_SHOT = 'frames are placed one per shot, more in the longer shots.'
+
 /** True when the spec is the ffprobe run that lists the frame timestamps. */
 export function isListing(spec: SubprocessSpawnSpec): boolean {
   return programOf(spec) === '/usr/bin/ffprobe' && spec.argv.includes('csv=p=0')
