@@ -409,6 +409,17 @@ describe('video input refused before any provider request', () => {
     expect(await refusal([])).toBe('pi-ai video-watch request carries no video')
   })
 
+  it('runs the image checks of any request before the video checks', async () => {
+    const both = [user([text('Compare.'), { type: 'image', attachment: IMAGE }, video])]
+
+    // On a model that takes both, the video rule is the one that answers.
+    expect(await refusal(both))
+      .toBe('pi-ai video input is sent beside text only; its message also carries a "image" block')
+    // A model without `image`, and a missing attachment service, are reported as the image's.
+    expect(await refusal(both, { model: READER.id })).toBe('pi-ai model "acme-read" does not support image input')
+    expect(await refusal(both, {}, {}, false)).toBe('pi-ai image input requires the durable attachment service')
+  })
+
   it('refuses a model whose wire protocol carries no video', async () => {
     expect(await refusal([user(QUESTION)], { provider: 'acme-messages', model: READER.id }))
       .toBe('pi-ai model "acme-read" speaks anthropic-messages; video input is sent on openai-completions only')
