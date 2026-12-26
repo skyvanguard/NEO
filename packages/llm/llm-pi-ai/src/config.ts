@@ -126,9 +126,10 @@ export interface PiAiProviderProfile {
    * inside the request body, so the body grows by four thirds of this. It is
    * required as soon as a model on the route declares `video`, and it has no
    * default: what a request body may weigh is a fact about the endpoint and
-   * what stands in front of it, which nothing here can interrogate. Setting
-   * it on a route where no model declares `video` is accepted and has no
-   * effect.
+   * what stands in front of it, which nothing here can interrogate. It may be
+   * at most 268435456 (256 MiB), past which the encoded file does not fit in
+   * one request body. Setting it on a route where no model declares `video`
+   * is accepted and has no effect.
    */
   videoInputMaxBytes?: number
   /** Provider request headers; Harness attribution wins reserved names. */

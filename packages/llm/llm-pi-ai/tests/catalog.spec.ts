@@ -413,6 +413,27 @@ describe('hand-declared providers', () => {
     expect(limit(1)).not.toThrow()
   })
 
+  it('rejects a video size limit no request body could hold', () => {
+    const limit = (videoInputMaxBytes: number): (() => unknown) =>
+      () => resolveProfiles({
+        'acme-gateway': {
+          api: 'openai-completions',
+          baseURL: 'https://acme.test',
+          videoInputMaxBytes,
+          models: [{ id: 'watching', input: ['text', 'video'] }],
+        },
+      })
+    const mebibyte = 1024 * 1024
+
+    // The file is sent base64-encoded inside one JSON body, and that body is one string.
+    expect(limit(256 * mebibyte)).not.toThrow()
+    expect(limit(256 * mebibyte + 1)).toThrow(
+      'llm-pi-ai: provider "acme-gateway" videoInputMaxBytes must be at most 268435456 (256 MiB); a video is sent'
+      + ' base64-encoded inside one JSON request body, and a larger file does not fit in the longest string the'
+      + ' runtime can build',
+    )
+  })
+
   it('rejects a model the route cannot identify', () => {
     const declare = (model: LlmPiAi.PiAiModelProfile): (() => unknown) =>
       () => resolveProfiles({ 'acme-gateway': { api: 'openai-completions', baseURL: 'https://acme.test', models: [model] } })

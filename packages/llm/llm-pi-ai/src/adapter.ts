@@ -291,9 +291,11 @@ export class PiAiAdapter extends LlmAdapter {
 
   /**
    * Admit the video of a `video-watch` request on this route and read its
-   * file. Every refusal happens before provider I/O. The size check reads the
-   * reference alone: the attachment service verifies stored bytes against it
-   * on every read.
+   * file. Every refusal happens before provider I/O. The size is checked on
+   * the reference before the read, so an oversized file is never loaded, and
+   * again on the bytes the store returned, which are what is sent: the route's
+   * limit must hold even for a store that does not verify its bytes against
+   * the reference.
    * @param video - the video, already validated for where it sits in the request.
    * @param model - the resolved model descriptor.
    * @param profile - the route's resolved profile.
@@ -322,14 +324,13 @@ export class PiAiAdapter extends LlmAdapter {
     if (attachments === undefined) {
       throw new LlmError('pi-ai video input requires the durable attachment service', 'UNSUPPORTED_CONTENT')
     }
-    if (video.attachment.bytes > maxBytes) {
-      throw new LlmError(
-        `pi-ai video input of ${video.attachment.bytes} bytes exceeds the videoInputMaxBytes of provider`
-        + ` "${profile.provider}", ${maxBytes}`,
-        'UNSUPPORTED_CONTENT',
-      )
-    }
+    const oversized = (bytes: number): LlmError => new LlmError(
+      `pi-ai video input of ${bytes} bytes exceeds the videoInputMaxBytes of provider "${profile.provider}", ${maxBytes}`,
+      'UNSUPPORTED_CONTENT',
+    )
+    if (video.attachment.bytes > maxBytes) throw oversized(video.attachment.bytes)
     const stored = await attachments.readFile(video.attachment, signal)
+    if (stored.data.byteLength > maxBytes) throw oversized(stored.data.byteLength)
     return videoMessageParts(video, stored.data)
   }
 

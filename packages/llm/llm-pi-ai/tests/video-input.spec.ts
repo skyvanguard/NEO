@@ -38,6 +38,9 @@ const VIDEO: FileAttachmentRef = {
 /** A reference whose read does not settle until the caller cancels it. */
 const SLOW_VIDEO: FileAttachmentRef = { ...VIDEO, attachmentId: AttachmentId(`sha256:${'c'.repeat(64)}`) }
 
+/** A reference whose stored file is one byte longer than the reference says. */
+const LONGER_VIDEO: FileAttachmentRef = { ...VIDEO, attachmentId: AttachmentId(`sha256:${'d'.repeat(64)}`) }
+
 const IMAGE: ImageAttachmentRef = {
   attachmentId: AttachmentId(`sha256:${'a'.repeat(64)}`),
   mediaType: 'image/png',
@@ -70,10 +73,17 @@ class MemoryAttachmentStore extends AttachmentStore {
 
   readFile(ref: FileAttachmentRef, signal?: AbortSignal): Promise<StoredFileAttachment> {
     fileReads.push(ref)
-    if (ref.attachmentId !== SLOW_VIDEO.attachmentId) return Promise.resolve({ ref, data: VIDEO_BYTES })
-    return new Promise((_resolve, reject) => {
-      signal?.addEventListener('abort', () => { reject(signal.reason as Error) })
-    })
+    switch (ref.attachmentId) {
+      case SLOW_VIDEO.attachmentId:
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => { reject(signal.reason as Error) })
+        })
+      case LONGER_VIDEO.attachmentId:
+        // A store that does not check its bytes against the reference.
+        return Promise.resolve({ ref, data: Uint8Array.of(...VIDEO_BYTES, 0) })
+      default:
+        return Promise.resolve({ ref, data: VIDEO_BYTES })
+    }
   }
 }
 
@@ -362,6 +372,25 @@ describe('video input refused before any provider request', () => {
     const ctx = await boot(server, { videoInputMaxBytes: VIDEO_BYTES.byteLength })
     expect(await watch(ctx, [user(QUESTION)])).toEqual({ kind: 'stop' })
     expect(server.requests).toHaveLength(1)
+  })
+
+  it('refuses a stored file larger than the limit when its reference claimed less', async () => {
+    // The reference passes the check made before the read. The bytes that
+    // came back are what would be sent, so the limit is applied to them too.
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await boot(server)
+
+    const finish = await watch(ctx, [user([text('Watch.'), { type: 'video', attachment: LONGER_VIDEO }])])
+
+    expect(finish).toEqual({
+      kind: 'error',
+      failure: {
+        code: 'UNSUPPORTED_CONTENT',
+        message: 'pi-ai video input of 9 bytes exceeds the videoInputMaxBytes of provider "acme-gateway", 8',
+      },
+    })
+    expect(fileReads).toEqual([LONGER_VIDEO])
+    expect(server.requests).toEqual([])
   })
 
   it('stops the request, and keeps the error code, when the body has no message to write the video into', async () => {

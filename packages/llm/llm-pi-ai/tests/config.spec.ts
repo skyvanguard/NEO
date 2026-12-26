@@ -115,5 +115,7 @@ describe('video schema boundary', () => {
     )
     expect(serviceable({ videoInputMaxBytes: 1_048_576, models: [{ id: 'm', input: ['text', 'video'] }] }))
       .not.toThrow()
+    // A limit past what one request body can hold is well-typed too, and refused the same way.
+    expect(serviceable({ videoInputMaxBytes: 268_435_457 })).toThrow(/videoInputMaxBytes must be at most 268435456/)
   })
 })

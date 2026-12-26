@@ -65,6 +65,18 @@ export const MODALITIES: readonly PiAiModality[] = [...Object.keys(MODALITY_GATE
 export const VIDEO_API = 'openai-completions'
 
 /**
+ * The largest `videoInputMaxBytes` a route may set: 256 MiB. A video is sent
+ * base64-encoded inside one JSON request body, and that body is built as one
+ * string. V8's longest string is 2^29 - 24 characters and base64 takes four
+ * characters for every three bytes, so the encoding of a file of about 384 MiB
+ * alone reaches that length, with no room for the body around it. 256 MiB
+ * encodes to about 358 million characters, two thirds of the limit, and leaves
+ * the other third to the rest of the body. This bounds what a route may ask
+ * for; it does not say an endpoint takes a body that large.
+ */
+const MAX_VIDEO_INPUT_BYTES = 256 * 1024 * 1024
+
+/**
  * One entry's modality list, or `undefined` when it states no answer. Absent
  * and empty mean the same thing — `[]` describes a model that accepts nothing
  * and could serve no request — which is what makes an entry naming a catalog
@@ -558,6 +570,11 @@ export function resolveRouteModels(request: RouteCatalogRequest): RouteCatalog {
   const { videoInputMaxBytes } = request
   if (videoInputMaxBytes !== undefined && (!Number.isInteger(videoInputMaxBytes) || videoInputMaxBytes <= 0)) {
     invalid(provider, 'videoInputMaxBytes must be a positive integer')
+  }
+  if (videoInputMaxBytes !== undefined && videoInputMaxBytes > MAX_VIDEO_INPUT_BYTES) {
+    invalid(provider, `videoInputMaxBytes must be at most ${MAX_VIDEO_INPUT_BYTES} (256 MiB); a video is sent`
+      + ' base64-encoded inside one JSON request body, and a larger file does not fit in the longest string the'
+      + ' runtime can build')
   }
   const seen = new Set<string>()
   const configuredMaxTokens = new Map<string, number>()
