@@ -1,6 +1,6 @@
 /**
- * The process layer `read_video` and `read_audio` share: how a media program
- * of the host is found, bounded, run and waited for.
+ * The process layer `read_video`, `read_audio` and `watch_video` share: how a
+ * media program of the host is found, bounded, run and waited for.
  *
  * The file is untrusted input to a media parser, and the programs are plain
  * `ctx.subprocess` children with no sandbox around them. The container parser
@@ -60,9 +60,10 @@ const MEDIA_ADDRESS_SPACE_BYTES = 2 * 1024 * 1024 * 1024
 const WORDING = {
   video: { tool: 'read_video', reading: 'a video', subject: 'videos' },
   audio: { tool: 'read_audio', reading: 'audio', subject: 'audio' },
+  clip: { tool: 'watch_video', reading: 'a video', subject: 'videos' },
 } as const
 
-/** What a read takes from the file: its pictures, or its sound. */
+/** What a call takes from the file: its pictures, its sound, or a stretch of it encoded anew as a clip. */
 export type Medium = keyof typeof WORDING
 
 /** Settles a promise whose outcome is read elsewhere, so that waiting for it to end never throws. */
@@ -172,7 +173,7 @@ export interface MediaJob {
 /**
  * The name of the tool a call belongs to, for what the tool reports of itself and not of the file.
  * @param medium - what the call takes from the file.
- * @returns `read_video` or `read_audio`.
+ * @returns `read_video`, `read_audio` or `watch_video`.
  */
 export function toolName(medium: Medium): string {
   return WORDING[medium].tool
