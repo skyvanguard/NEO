@@ -1,6 +1,6 @@
 /**
- * The process layer `read_video` and `read_audio` share: how a media program
- * of the host is found, bounded, run and waited for.
+ * The process layer `read_video`, `read_audio` and `watch_video` share: how a
+ * media program of the host is found, bounded, run and waited for.
  *
  * The file is untrusted input to a media parser, and the programs are plain
  * `ctx.subprocess` children with no sandbox around them. The container parser
@@ -60,9 +60,10 @@ const MEDIA_ADDRESS_SPACE_BYTES = 2 * 1024 * 1024 * 1024
 const WORDING = {
   video: { tool: 'read_video', reading: 'a video', subject: 'videos' },
   audio: { tool: 'read_audio', reading: 'audio', subject: 'audio' },
+  clip: { tool: 'watch_video', reading: 'a video', subject: 'videos' },
 } as const
 
-/** What a read takes from the file: its pictures, or its sound. */
+/** What a call takes from the file: its pictures, its sound, or a stretch of it encoded anew as a clip. */
 export type Medium = keyof typeof WORDING
 
 /** Settles a promise whose outcome is read elsewhere, so that waiting for it to end never throws. */
@@ -172,7 +173,7 @@ export interface MediaJob {
 /**
  * The name of the tool a call belongs to, for what the tool reports of itself and not of the file.
  * @param medium - what the call takes from the file.
- * @returns `read_video` or `read_audio`.
+ * @returns `read_video`, `read_audio` or `watch_video`.
  */
 export function toolName(medium: Medium): string {
   return WORDING[medium].tool
@@ -201,10 +202,30 @@ export function quotable(text: string, maxChars: number): string {
   return line.length > maxChars ? `${line.slice(0, maxChars).join('')}…` : line.join('')
 }
 
-/** One line of a program's stderr, the first or the last with anything on it, safe to quote to the model. */
+/** Where in its own memory a part of ffmpeg lives, as it tags a line with: `[h264 @ 000001a2b3c4d5e6]`. */
+const MEMORY_ADDRESS = / @ (?:0x)?[0-9a-f]{6,}(?=\])/giu
+
+/**
+ * One line of a program's stderr, the first or the last with anything on it, safe to quote to the model. The address
+ * ffmpeg tags a line with is left out: it differs from run to run and says nothing of the file.
+ */
 function diagnosticLine(stderr: string, from: 'first' | 'last'): string {
   const lines = stderr.split('\n').filter(candidate => candidate.trim().length > 0)
-  return quotable((from === 'first' ? lines.at(0) : lines.at(-1)) ?? '', DIAGNOSTIC_MAX_CHARS)
+  return quotable(((from === 'first' ? lines.at(0) : lines.at(-1)) ?? '').replaceAll(MEMORY_ADDRESS, ''), DIAGNOSTIC_MAX_CHARS)
+}
+
+/**
+ * What is kept of a program's stderr, from a line that is whole. Only the end of a long stderr is kept, and it then
+ * opens in the middle of a line, which is no line to quote.
+ * @param kept - what the subprocess service kept, and whether that lacks the start of what was written.
+ * @returns the text, from its first whole line on when the start is missing and a whole line follows.
+ */
+function wholeLines(kept: { text: string; lossy: boolean } | undefined): string {
+  if (kept === undefined) return ''
+  if (!kept.lossy) return kept.text
+  const rest = kept.text.slice(kept.text.indexOf('\n') + 1)
+  // One line longer than what is kept leaves nothing after its break: the end of that line is all there is to quote.
+  return rest.trim() === '' ? kept.text : rest
 }
 
 /**
@@ -495,7 +516,7 @@ export async function runMediaProgram(job: MediaJob, program: MediaProgram, args
   handle.stdin?.destroy()
   // A cancelled program ends like any other, with an exit code or a signal: only the signal tells them apart.
   if (isCancelled()) throw abortedError(job.medium)
-  const stderr = handle.collected.stderr?.readFrom(0).text ?? ''
+  const stderr = wholeLines(handle.collected.stderr?.readFrom(0))
   return {
     // A signal kill has no exit code; any non-zero value reports the failure.
     exitCode: outcome.exitCode ?? 1,

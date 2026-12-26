@@ -80,7 +80,7 @@ export interface FrameSampling {
 export async function probeVideo(job: MediaJob): Promise<VideoProbe> {
   const probe = await runMediaProgram(job, job.ffprobe, [
     ...job.guards,
-    '-show_entries', 'format=duration,start_time:stream=codec_type,codec_name,width,height,avg_frame_rate,duration:stream_side_data=rotation',
+    '-show_entries', 'format=duration,start_time:stream=codec_type,codec_name,width,height,sample_aspect_ratio,avg_frame_rate,duration:stream_side_data=rotation',
     '-of', 'json', job.input,
   ])
   // Some decoders fail the probe over the bound; others let it finish with no picture size.

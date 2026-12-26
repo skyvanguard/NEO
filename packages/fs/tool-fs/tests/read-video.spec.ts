@@ -165,7 +165,7 @@ describe('read_video happy path', () => {
     expect(subprocess.spawns.map(spec => [...spec.argv])).toEqual([
       [
         ...CONFINED, '/usr/bin/ffprobe', ...guards,
-        '-show_entries', 'format=duration,start_time:stream=codec_type,codec_name,width,height,avg_frame_rate,duration:stream_side_data=rotation',
+        '-show_entries', 'format=duration,start_time:stream=codec_type,codec_name,width,height,sample_aspect_ratio,avg_frame_rate,duration:stream_side_data=rotation',
         '-of', 'json', `file:${path}`,
       ],
       [...CONFINED, '/usr/bin/ffprobe', ...guards, '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,dts_time', '-of', 'csv=p=0', `file:${path}`],
@@ -443,11 +443,12 @@ describe('read_video happy path', () => {
     const result = await call(ctx, RUN_CODE_NAME, { code: 'return await tools.read_video({ file_path: "clip.mkv", frames: 4 })', description: 'Watch a cut clip' }, agentOn('vision-model'))
     expect(result.isError).toBe(false)
     // A program gets the complaint as a value, and the model reads it ahead of the frames.
-    expect(text(result)).toContain('"complaint": "[matroska,webm @ 0x55ed1662ea00] File ended prematurely"')
+    // The line is quoted without the address ffmpeg tags it with, which differs from run to run.
+    expect(text(result)).toContain('"complaint": "[matroska,webm] File ended prematurely"')
     expect(text(result)).toMatch(/"lastFrameSeconds": 17\.96\b/)
     const forwarded = result.additionalContexts?.[0]?.content
     expect(forwarded?.[0]?.type === 'text' ? forwarded[0].text : '').toContain([
-      'Warning: the file was not read cleanly ([matroska,webm @ 0x55ed1662ea00] File ended prematurely); it may be incomplete. Its last readable frame is at 17.96 s, '
+      'Warning: the file was not read cleanly ([matroska,webm] File ended prematurely); it may be incomplete. Its last readable frame is at 17.96 s, '
       + 'and whatever is listed past that time is that frame again, not what the video held then.',
       NO_CHANGE,
       framesFollow(2),

@@ -1,6 +1,6 @@
 /**
- * Model-facing read, read_image, read_video, read_audio, write, and edit tools over `ctx.fs`. This package owns schemas, validation,
- * read windows, formatting, and observation events, never a concrete provider. An optional
+ * Model-facing read, read_image, read_video, watch_video, read_audio, write, and edit tools over `ctx.fs`. This package owns schemas,
+ * validation, read windows, formatting, and observation events, never a concrete provider. An optional
  * event policy supplies mutation guards; without one the tools use unconditional provider calls.
  * @module @neo/tool-fs
  */
@@ -18,6 +18,14 @@ import { applyReadVideoTool, VIDEO_DEFAULT_CUT_SEARCH_SECONDS, VIDEO_MAX_CUT_SEA
 import { applyReadAudioTool, AUDIO_DEFAULT_MAX_SECONDS, AUDIO_DEFAULT_THREADS, AUDIO_MAX_SECONDS } from './read-audio.ts'
 import type { SpeechOptions } from './audio-speech.ts'
 import { applyAttachFileTool } from './attach-file.ts'
+import {
+  applyWatchVideoTool, VIDEO_WATCH_DEFAULT_FPS, VIDEO_WATCH_DEFAULT_HEIGHT, VIDEO_WATCH_DEFAULT_MAX_BYTES, VIDEO_WATCH_DEFAULT_MAX_TOKENS,
+  VIDEO_WATCH_DEFAULT_REQUEST_SECONDS, VIDEO_WATCH_MAX_BYTES, VIDEO_WATCH_MAX_FPS, VIDEO_WATCH_MAX_HEIGHT, VIDEO_WATCH_MAX_REQUEST_SECONDS,
+  VIDEO_WATCH_MAX_SECONDS, VIDEO_WATCH_MAX_TOKENS, VIDEO_WATCH_MIN_HEIGHT,
+} from './watch-video.ts'
+import type { WatchVideoOptions } from './watch-video.ts'
+// The two records `watch_video` adds to the session log, and with them the event types the session knows them by.
+export type { VideoWatchAnswerEventData, VideoWatchRequestEventData } from './video-watch-request.ts'
 import { READ_MAX_BYTES, READ_MAX_LINE_LENGTH } from './read-render.ts'
 import { FsSandboxController } from './sandbox.ts'
 
@@ -56,6 +64,34 @@ export interface Config {
    * search off, and every frame is then placed evenly; 3600 is the most.
    */
   videoCutSearchSeconds?: number
+  /**
+   * Most seconds of video one `watch_video` call has watched as a clip. 0, the default, leaves the tool
+   * unregistered; 600 is the most.
+   */
+  videoWatchMaxSeconds?: number
+  /**
+   * Height in pixels of the clip `watch_video` cuts of a video that is wider than tall, 144 to 720. It bounds the
+   * shorter side of a clip, and the longer side is at most 16/9 of it: for an upright video it is the width, so
+   * that the clip costs what the same video on its side does. An odd value is taken as the even one below it, and
+   * a video that fits is not enlarged.
+   */
+  videoWatchHeight?: number
+  /** Frames a second of that clip, 1 to 8. */
+  videoWatchFps?: number
+  /**
+   * Most bytes that clip may have, 268435456 at the most. A stretch that encodes to more is refused, and the call
+   * is told to ask for a shorter one. The limit a model route sets for the file it sends is applied by its adapter.
+   */
+  videoWatchMaxBytes?: number
+  /** Most output tokens of the request `watch_video` asks the model about a clip with, 1000000 at the most. */
+  videoWatchMaxTokens?: number
+  /**
+   * Reasoning effort of that request: one of those the model of the conversation offers. Empty, the default,
+   * leaves the model its own.
+   */
+  videoWatchReasoningEffort?: string
+  /** Most seconds that request may take, 3600 at the most. */
+  videoWatchRequestSeconds?: number
 }
 
 export const Config: z<Config> = z.object({
@@ -69,6 +105,13 @@ export const Config: z<Config> = z.object({
   speechThreads: z.number().default(AUDIO_DEFAULT_THREADS),
   speechMaxSeconds: z.number().default(AUDIO_DEFAULT_MAX_SECONDS),
   videoCutSearchSeconds: z.number().default(VIDEO_DEFAULT_CUT_SEARCH_SECONDS),
+  videoWatchMaxSeconds: z.number().default(0),
+  videoWatchHeight: z.number().default(VIDEO_WATCH_DEFAULT_HEIGHT),
+  videoWatchFps: z.number().default(VIDEO_WATCH_DEFAULT_FPS),
+  videoWatchMaxBytes: z.number().default(VIDEO_WATCH_DEFAULT_MAX_BYTES),
+  videoWatchMaxTokens: z.number().default(VIDEO_WATCH_DEFAULT_MAX_TOKENS),
+  videoWatchReasoningEffort: z.string().default(''),
+  videoWatchRequestSeconds: z.number().default(VIDEO_WATCH_DEFAULT_REQUEST_SECONDS),
 })
 
 /** The shape after schemastery applied the defaults; the two model paths have none. */
@@ -114,9 +157,64 @@ function speechOptions(config: ResolvedConfig): SpeechOptions | undefined {
 }
 
 /**
+ * How long a range `read_video` searches for picture changes, once checked.
+ * @param config - the resolved plugin config.
+ * @returns the seconds the deployment set.
+ */
+function cutSearchOption(config: ResolvedConfig): number {
+  // Zero is a setting of its own: a deployment that places every frame evenly.
+  if (!Number.isInteger(config.videoCutSearchSeconds) || config.videoCutSearchSeconds < 0) {
+    throw new Error('tool-fs: videoCutSearchSeconds must be a non-negative integer')
+  }
+  if (config.videoCutSearchSeconds > VIDEO_MAX_CUT_SEARCH_SECONDS) {
+    throw new Error(`tool-fs: videoCutSearchSeconds must be at most ${VIDEO_MAX_CUT_SEARCH_SECONDS}`)
+  }
+  return config.videoCutSearchSeconds
+}
+
+/** An integer setting that has a least and a greatest value: outside them the plugin does not load. */
+function assertIntegerBetween(name: string, value: number, min: number, max: number): void {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`tool-fs: ${name} must be an integer between ${min} and ${max}`)
+  }
+}
+
+/**
+ * What `watch_video` is given, for a deployment that turned it on.
+ * @param config - the resolved plugin config.
+ * @returns the bounds of one call; undefined when the deployment leaves the tool off.
+ */
+function watchOptions(config: ResolvedConfig): WatchVideoOptions | undefined {
+  // Zero is a setting of its own: a deployment without the tool.
+  if (!Number.isInteger(config.videoWatchMaxSeconds) || config.videoWatchMaxSeconds < 0) {
+    throw new Error('tool-fs: videoWatchMaxSeconds must be a non-negative integer')
+  }
+  if (config.videoWatchMaxSeconds > VIDEO_WATCH_MAX_SECONDS) {
+    throw new Error(`tool-fs: videoWatchMaxSeconds must be at most ${VIDEO_WATCH_MAX_SECONDS}`)
+  }
+  // Without the tool there is no clip and no request, so nothing about them is checked.
+  if (config.videoWatchMaxSeconds === 0) return undefined
+  assertIntegerBetween('videoWatchHeight', config.videoWatchHeight, VIDEO_WATCH_MIN_HEIGHT, VIDEO_WATCH_MAX_HEIGHT)
+  assertIntegerBetween('videoWatchFps', config.videoWatchFps, 1, VIDEO_WATCH_MAX_FPS)
+  assertIntegerBetween('videoWatchMaxBytes', config.videoWatchMaxBytes, 1, VIDEO_WATCH_MAX_BYTES)
+  assertIntegerBetween('videoWatchMaxTokens', config.videoWatchMaxTokens, 1, VIDEO_WATCH_MAX_TOKENS)
+  assertIntegerBetween('videoWatchRequestSeconds', config.videoWatchRequestSeconds, 1, VIDEO_WATCH_MAX_REQUEST_SECONDS)
+  return {
+    maxSeconds: config.videoWatchMaxSeconds,
+    height: config.videoWatchHeight,
+    fps: config.videoWatchFps,
+    maxBytes: config.videoWatchMaxBytes,
+    maxTokens: config.videoWatchMaxTokens,
+    ...config.videoWatchReasoningEffort === '' ? {} : { reasoningEffort: config.videoWatchReasoningEffort },
+    requestSeconds: config.videoWatchRequestSeconds,
+  }
+}
+
+/**
  * Register the full `read`/`write`/`edit` filesystem tool suite, plus `read_image` while `attachments` is mounted,
- * `read_video` while `attachments` and `subprocess` both are, and `read_audio` while `subprocess` is and the
- * deployment configured speech recognition.
+ * `read_video` while `attachments` and `subprocess` both are, `watch_video` while those two and `llm` are and the
+ * deployment set how long a stretch one call watches, and `read_audio` while `subprocess` is and the deployment
+ * configured speech recognition.
  */
 export function apply(ctx: Context, config: Config): void {
   // schemastery (Config) has already filled every defaulted field.
@@ -125,14 +223,9 @@ export function apply(ctx: Context, config: Config): void {
   assertPositiveInteger('readMaxLineLength', resolved.readMaxLineLength)
   assertPositiveInteger('readMaxBytes', resolved.readMaxBytes)
   assertPositiveInteger('readStreamMinSize', resolved.readStreamMinSize)
-  // Zero is a setting of its own: a deployment that places every frame evenly.
-  if (!Number.isInteger(resolved.videoCutSearchSeconds) || resolved.videoCutSearchSeconds < 0) {
-    throw new Error('tool-fs: videoCutSearchSeconds must be a non-negative integer')
-  }
-  if (resolved.videoCutSearchSeconds > VIDEO_MAX_CUT_SEARCH_SECONDS) {
-    throw new Error(`tool-fs: videoCutSearchSeconds must be at most ${VIDEO_MAX_CUT_SEARCH_SECONDS}`)
-  }
+  const cutSearchSeconds = cutSearchOption(resolved)
   const speech = speechOptions(resolved)
+  const watch = watchOptions(resolved)
   applyReadTool(ctx, {
     limit: resolved.readLimit,
     maxLineLength: resolved.readMaxLineLength,
@@ -149,8 +242,14 @@ export function apply(ctx: Context, config: Config): void {
   // read_video needs both a durable home for its frames and a way to run
   // ffmpeg; whether ffmpeg is installed is only known when a call runs it.
   ctx.inject(['attachments', 'subprocess'], (videoCtx) => {
-    applyReadVideoTool(videoCtx, { ...speech === undefined ? {} : { speech }, cutSearchSeconds: resolved.videoCutSearchSeconds })
+    applyReadVideoTool(videoCtx, { ...speech === undefined ? {} : { speech }, cutSearchSeconds })
   })
+  // watch_video cuts a clip, stores it and asks the model about it; a deployment turns it on by setting its longest stretch.
+  if (watch !== undefined) {
+    ctx.inject(['attachments', 'subprocess', 'llm'], (watchCtx) => {
+      applyWatchVideoTool(watchCtx, watch)
+    })
+  }
   // read_audio returns text, so it needs no attachment store: a way to run ffmpeg and the recognizer, and a
   // deployment that says where the recognizer's models are.
   if (speech !== undefined) {

@@ -115,6 +115,8 @@ export interface ScriptedRun {
   /** Collected or piped stdout, one entry per chunk. */
   stdout?: (string | Uint8Array)[]
   stderr?: string
+  /** The program wrote more to stderr than is kept: `stderr` is the end of it, and may open in the middle of a line. */
+  stderrLacksStart?: boolean
   exitCode?: number | null
   /** A spawn-level failure delivered through `done`. */
   reject?: Error
@@ -216,7 +218,7 @@ export class FakeSubprocess extends SubprocessRuntime {
         },
       })
     const text = chunks.map(chunk => (typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'))).join('')
-    const reader = (value: string) => ({ readFrom: () => ({ text: value, nextOffset: Buffer.byteLength(value), lossy: false }) })
+    const reader = (value: string, lossy = false) => ({ readFrom: () => ({ text: value, nextOffset: Buffer.byteLength(value), lossy }) })
     const outcome: SubprocessOutcome = { exitCode: run.exitCode === undefined ? 0 : run.exitCode, signal: run.exitCode === null ? 'SIGKILL' : null }
     const stop = (): void => {
       if (this.closesPipeOnTerminate) stdout?.destroy(new Error('the pipe closed under a stopped process'))
@@ -244,7 +246,7 @@ export class FakeSubprocess extends SubprocessRuntime {
       stderr: undefined,
       collected: this.dropReaders
         ? {}
-        : { ...isPiped ? {} : { stdout: reader(text) }, stderr: reader(run.stderr ?? '') },
+        : { ...isPiped ? {} : { stdout: reader(text) }, stderr: reader(run.stderr ?? '', run.stderrLacksStart === true) },
       done: settle(),
       terminate: () => {
         this.terminated += 1
