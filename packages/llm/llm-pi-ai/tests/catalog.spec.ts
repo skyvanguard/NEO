@@ -288,6 +288,131 @@ describe('hand-declared providers', () => {
     })).toThrow(/defaultInput must name at least one modality/)
   })
 
+  it('keeps a declared video out of pi-ai’s descriptor and in the route’s own table', () => {
+    const resolved = resolveProfiles({
+      'acme-gateway': {
+        api: 'openai-completions',
+        baseURL: 'https://acme.test',
+        videoInputMaxBytes: 4096,
+        models: [{ id: 'watching', input: ['text', 'image', 'video'] }, { id: 'reading', input: ['text'] }, { id: 'bare' }],
+      },
+      'watching-gateway': {
+        api: 'openai-completions',
+        baseURL: 'https://watching.test',
+        videoInputMaxBytes: 8192,
+        // The route default declares video the way it declares images: for
+        // the models nothing else describes, an entry still outranking it.
+        defaultInput: ['text', 'video'],
+        models: [{ id: 'bare' }, { id: 'deaf', input: ['text'] }],
+      },
+    })
+    const inputOf = (route: string, id: string): readonly string[] | undefined =>
+      resolved.get(route)?.piProvider.getModels().find(model => model.id === id)?.input
+    const limitsOf = (route: string): [string, number][] => [...resolved.get(route)?.videoMaxBytes ?? []]
+
+    // pi-ai's modality union has no `video`, so its descriptor never holds one.
+    expect(inputOf('acme-gateway', 'watching')).toEqual(['text', 'image'])
+    expect(inputOf('acme-gateway', 'reading')).toEqual(['text'])
+    expect(inputOf('watching-gateway', 'bare')).toEqual(['text'])
+    // The table holds the route's limit for exactly the models that declared video.
+    expect(limitsOf('acme-gateway')).toEqual([['watching', 4096]])
+    expect(limitsOf('watching-gateway')).toEqual([['bare', 8192]])
+    // The raw route field stops at resolution; the table is its resolved form.
+    expect(resolved.get('acme-gateway')).not.toHaveProperty('videoInputMaxBytes')
+  })
+
+  it('reports a declared video in the seam’s model metadata', async () => {
+    const dir = await home()
+    const ctx = await bootWithSettings(dir, {})
+    await ctx.settings.update(settingsNamespace('llm-pi-ai'), {
+      providers: {
+        'acme-gateway': {
+          api: 'openai-completions',
+          baseURL: 'https://acme.test/v1',
+          videoInputMaxBytes: 4096,
+          models: [{ id: 'watching', input: ['text', 'image', 'video'] }, { id: 'reading', input: ['text'] }],
+        },
+      },
+    })
+
+    expect((await ctx.llm.listModels('acme-gateway')).map(model => [model.id, model.inputModalities])).toEqual([
+      ['watching', ['text', 'image', 'video']],
+      ['reading', ['text']],
+    ])
+    expect((await ctx.llm.resolveModelInfo('acme-gateway', 'watching')).inputModalities)
+      .toEqual(['text', 'image', 'video'])
+    expect((await ctx.llm.resolveModelInfo('acme-gateway', 'reading')).inputModalities).toEqual(['text'])
+  })
+
+  it('accepts a video size limit on a route where no model declares video', () => {
+    // The limit is inert there: a deployment that stops declaring video in a
+    // later settings layer cannot delete the key an earlier layer set.
+    const resolved = resolveProfiles({
+      'acme-gateway': {
+        api: 'openai-completions',
+        baseURL: 'https://acme.test',
+        videoInputMaxBytes: 4096,
+        models: [{ id: 'reading' }],
+      },
+      'anthropic': { videoInputMaxBytes: 4096 },
+    })
+    expect(resolved.get('acme-gateway')?.videoMaxBytes.size).toBe(0)
+    expect(resolved.get('anthropic')?.videoMaxBytes.size).toBe(0)
+  })
+
+  it('refuses a video declaration it could not send, naming the route and the model', () => {
+    const route = (profile: LlmPiAi.PiAiProviderProfile): (() => unknown) =>
+      () => resolveProfiles({ 'acme-gateway': { api: 'openai-completions', baseURL: 'https://acme.test', ...profile } })
+    const watching: LlmPiAi.PiAiModelProfile = { id: 'watching', input: ['text', 'video'] }
+    const needsLimit = 'llm-pi-ai: provider "acme-gateway" model "watching" declares video input, so the route must'
+      + ' set videoInputMaxBytes, the largest video file in bytes it sends; the limit has no default because it'
+      + ' belongs to the endpoint'
+
+    // No limit: the declaration is refused whether an entry or the route default made it.
+    expect(route({ models: [watching] })).toThrow(needsLimit)
+    expect(route({ defaultInput: ['text', 'video'], models: [{ id: 'watching' }] })).toThrow(needsLimit)
+
+    // A protocol whose request body the adapter does not write a video into.
+    expect(route({ api: 'anthropic-messages', videoInputMaxBytes: 4096, models: [watching] })).toThrow(
+      'llm-pi-ai: provider "acme-gateway" model "watching" declares video input, but its api is'
+      + ' "anthropic-messages"; this adapter sends video on openai-completions only',
+    )
+    expect(route({
+      api: 'openai-responses',
+      videoInputMaxBytes: 4096,
+      defaultInput: ['text', 'video'],
+      models: [{ id: 'bare' }],
+    })).toThrow(/provider "acme-gateway" model "bare" declares video input, but its api is "openai-responses"/)
+
+    // A catalog model keeps its own protocol, so an override that adds video to it is refused too.
+    const [catalogModel] = getBuiltinModels('anthropic')
+    if (catalogModel === undefined) throw new Error('the installed catalog ships no anthropic model')
+    expect(() => resolveProfiles({
+      anthropic: { videoInputMaxBytes: 4096, modelOverrides: { [catalogModel.id]: { input: ['text', 'video'] } } },
+    })).toThrow(`llm-pi-ai: provider "anthropic" model "${catalogModel.id}" declares video input, but its api is`
+      + ` "${catalogModel.api}"; this adapter sends video on openai-completions only`)
+  })
+
+  it('rejects a video size limit that is not a positive integer', () => {
+    const limit = (videoInputMaxBytes: number): (() => unknown) =>
+      () => resolveProfiles({
+        'acme-gateway': {
+          api: 'openai-completions',
+          baseURL: 'https://acme.test',
+          videoInputMaxBytes,
+          // Refused on its own account, before any model declares video.
+          models: [{ id: 'reading' }],
+        },
+      })
+    const message = 'llm-pi-ai: provider "acme-gateway" videoInputMaxBytes must be a positive integer'
+
+    expect(limit(0)).toThrow(message)
+    expect(limit(-4096)).toThrow(message)
+    expect(limit(1.5)).toThrow(message)
+    expect(limit(Number.NaN)).toThrow(message)
+    expect(limit(1)).not.toThrow()
+  })
+
   it('rejects a model the route cannot identify', () => {
     const declare = (model: LlmPiAi.PiAiModelProfile): (() => unknown) =>
       () => resolveProfiles({ 'acme-gateway': { api: 'openai-completions', baseURL: 'https://acme.test', models: [model] } })

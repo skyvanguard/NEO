@@ -120,6 +120,17 @@ export interface PiAiProviderProfile {
    * to answer instead.
    */
   defaultInput?: PiAiModality[]
+  /**
+   * Largest video file, in bytes, this route sends in one request; a larger
+   * one is refused before any provider I/O. The file travels base64-encoded
+   * inside the request body, so the body grows by four thirds of this. It is
+   * required as soon as a model on the route declares `video`, and it has no
+   * default: what a request body may weigh is a fact about the endpoint and
+   * what stands in front of it, which nothing here can interrogate. Setting
+   * it on a route where no model declares `video` is accepted and has no
+   * effect.
+   */
+  videoInputMaxBytes?: number
   /** Provider request headers; Harness attribution wins reserved names. */
   headers?: Record<string, string>
   /** Provider-neutral pi-ai reasoning level. */
@@ -142,7 +153,7 @@ export interface PiAiProviderProfile {
 
 /** Validated profile with its route stamped and every adapter-owned default resolved. */
 export interface ResolvedPiAiProviderProfile
-  extends Omit<PiAiProviderProfile, 'apiKeyEnv' | 'retryPolicy' | 'models' | 'displayName'> {
+  extends Omit<PiAiProviderProfile, 'apiKeyEnv' | 'retryPolicy' | 'models' | 'displayName' | 'videoInputMaxBytes'> {
   /** Harness route key and the `Models` collection key (the configuration dict key). */
   provider: string
   /** Resolved display name for selectors and configuration surfaces. */
@@ -166,6 +177,12 @@ export interface ResolvedPiAiProviderProfile
    * own, so a catalog capability must not appear here.
    */
   configuredMaxTokens: ReadonlyMap<string, number>
+  /**
+   * The largest video file each video-declaring model is sent, in bytes, by
+   * model id: the route's `videoInputMaxBytes` for exactly the models whose
+   * resolved modalities name `video`. A model absent from it takes no video.
+   */
+  videoMaxBytes: ReadonlyMap<string, number>
 }
 
 /** Plugin configuration: the provider routes this instance owns. */
@@ -240,6 +257,9 @@ const profile = z.object({
   defaultContextWindow: z.number().step(1).min(1).default(DEFAULT_CONTEXT_WINDOW),
   defaultMaxTokens: z.number().step(1).min(1).default(DEFAULT_MAX_TOKENS),
   defaultInput: z.array(z.union(MODALITIES)).default([...DEFAULT_INPUT]),
+  // No default: resolution requires the value once a model declares video,
+  // and a library constant would answer for an endpoint it cannot see.
+  videoInputMaxBytes: z.number().step(1).min(1),
   headers: z.dict(z.string()),
   reasoning: z.union(THINKING_LEVELS),
   thinkingBudgets,
@@ -323,12 +343,12 @@ export function resolveProfiles(
         `llm-pi-ai: provider "${provider}" streamIdleTimeoutMs must be a positive finite number no greater than ${MAX_TIMER_DELAY_MS}`,
       )
     }
-    // Detached from the configuration object because pi-ai types `Model.input`
-    // mutable. The schema's explicit default covers an absent key, so an empty
-    // list here is always one someone typed — and unlike an entry's, nothing
-    // below it can answer instead — so it is refused rather than read as "no
-    // answer".
-    const defaultInput = [...source.defaultInput ?? DEFAULT_INPUT]
+    // The schema's explicit default covers an absent key, so an empty list
+    // here is always one someone typed — and unlike an entry's, nothing below
+    // it can answer instead — so it is refused rather than read as "no
+    // answer". Resolution builds each model's own list from it, so the
+    // configuration object's list is never the one pi-ai holds.
+    const defaultInput = source.defaultInput ?? DEFAULT_INPUT
     if (defaultInput.length === 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" defaultInput must name at least one modality`)
     }
@@ -344,10 +364,18 @@ export function resolveProfiles(
       ...source.modelOverrides === undefined ? {} : { modelOverrides: source.modelOverrides },
       ...source.compat === undefined ? {} : { compat: source.compat },
       defaultInput,
+      ...source.videoInputMaxBytes === undefined ? {} : { videoInputMaxBytes: source.videoInputMaxBytes },
       defaultContextWindow: source.defaultContextWindow ?? DEFAULT_CONTEXT_WINDOW,
       defaultMaxTokens: source.defaultMaxTokens ?? DEFAULT_MAX_TOKENS,
     })
-    const { apiKeyEnv, retryPolicy, models: _models, displayName: _displayName, ...rest } = source
+    const {
+      apiKeyEnv,
+      retryPolicy,
+      models: _models,
+      displayName: _displayName,
+      videoInputMaxBytes: _videoInputMaxBytes,
+      ...rest
+    } = source
     resolved.set(provider, {
       ...rest,
       provider,
@@ -358,6 +386,7 @@ export function resolveProfiles(
       ...rest.headers === undefined ? {} : { headers: { ...rest.headers } },
       ...rest.thinkingBudgets === undefined ? {} : { thinkingBudgets: { ...rest.thinkingBudgets } },
       configuredMaxTokens: catalog.configuredMaxTokens,
+      videoMaxBytes: catalog.videoMaxBytes,
       piProvider: buildProvider({
         provider,
         displayName,

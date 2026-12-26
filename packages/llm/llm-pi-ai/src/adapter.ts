@@ -43,6 +43,7 @@ import type {
   LlmModelInfo,
   LlmProviderInfo,
   LlmResolvedModelInfo,
+  ModelModality,
   ReasoningEffortId as ReasoningEffortIdType,
   ResolvedRetryPolicy,
   StreamChunk,
@@ -168,6 +169,18 @@ function reasoningInfo(
   }
 }
 
+/**
+ * The request modalities one model reports: the ones pi-ai's descriptor
+ * records, plus `video` when the route's catalog declared it for this model.
+ * pi-ai's modality union has no `video`, so the descriptor cannot carry it.
+ * @param profile - the route's resolved profile.
+ * @param model - the resolved model descriptor.
+ * @returns a detached modality list.
+ */
+function inputModalities(profile: ResolvedPiAiProviderProfile, model: Model<Api>): ModelModality[] {
+  return profile.videoMaxBytes.has(model.id) ? [...model.input, 'video'] : [...model.input]
+}
+
 /** Merge deployment headers while removing case-insensitive attribution collisions. */
 function requestHeaders(headers: Readonly<Record<string, string>> | undefined): Record<string, string> {
   const attribution = attributionHeaders()
@@ -238,12 +251,12 @@ export class PiAiAdapter extends LlmAdapter {
   override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     return Promise.resolve().then(() => {
       const snapshot = this.current()
-      this.profileOf(snapshot, provider)
+      const profile = this.profileOf(snapshot, provider)
       return snapshot.models.getModels(provider).map(model => ({
         provider,
         id: model.id,
         name: model.name,
-        inputModalities: [...model.input],
+        inputModalities: inputModalities(profile, model),
       }))
     })
   }
@@ -265,7 +278,7 @@ export class PiAiAdapter extends LlmAdapter {
         provider,
         id: model,
         name: resolvedModel.name,
-        inputModalities: [...resolvedModel.input],
+        inputModalities: inputModalities(profile, resolvedModel),
         context: { contextWindow: resolvedModel.contextWindow },
         ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
         ...reasoningInfo(resolvedModel, defaultLevel),
