@@ -161,9 +161,11 @@ function clipRange(job: MediaJob, request: ClipRequest, durationSeconds: number)
       + 'watch it in several calls, each over a range that short',
     )
   }
-  if (seconds < 1 / fps) {
+  // Up to the next millisecond, the finest a stretch is told in: what is compared is what the refusal says.
+  const pictureSeconds = Math.ceil(1000 / fps) / 1000
+  if (seconds < pictureSeconds) {
     throw new Error(
-      `${refusal}: ${stretch} is shorter than one picture of a clip, which lasts ${formatSeconds(1 / fps)} at ${fps} pictures a second; `
+      `${refusal}: ${stretch} is shorter than one picture of a clip, which lasts ${formatSeconds(pictureSeconds)} at ${fps} pictures a second; `
       + 'ask for a longer range, with an earlier start if the video ends there',
     )
   }

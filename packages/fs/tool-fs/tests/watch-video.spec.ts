@@ -510,6 +510,23 @@ describe('the stretch one call watches', () => {
     expect(result.isError).toBe(false)
     expect(cutStretch(subprocess)).toEqual(['5.000000', '0.250000'])
   })
+
+  it('refuses a stretch under the length it says a picture lasts, at a rate whose picture is no whole number of milliseconds', async () => {
+    const path = await clip()
+    const { ctx, subprocess } = await setupWatch({ toolFs: { ...WATCH_ON, videoWatchFps: 3 } })
+    // A third of a second, told to the millisecond, is under the third of a second a picture lasts.
+    const under = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start: 5, end: 5.333 })
+    expect(under.isError).toBe(true)
+    expect(text(under)).toContain(
+      `cannot watch "${path}": 5 s to 5.333 s is shorter than one picture of a clip, which lasts 0.334 s at 3 pictures a second; `
+      + 'ask for a longer range, with an earlier start if the video ends there',
+    )
+    expect(subprocess.spawns.filter(isClipCut)).toEqual([])
+    // The length the refusal names is one that is cut.
+    const exact = await watchVideo(ctx, { file_path: 'clip.mp4', question: QUESTION, start: 5, end: 5.334 })
+    expect(exact.isError).toBe(false)
+    expect(cutStretch(subprocess)).toEqual(['5.000000', '0.334000'])
+  })
 })
 
 describe('argument validation runs before any process', () => {
