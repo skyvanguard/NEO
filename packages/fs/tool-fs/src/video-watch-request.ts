@@ -138,8 +138,9 @@ export interface WatchAnswer {
  */
 export function clipIntroduction(path: string, range: VideoRange): string {
   const start = secondsText(range.startSeconds)
-  // A file name is whatever its author made it: one line, without characters that redraw the text around it.
-  const name = quotable(basename(path), NAME_MAX_CHARS)
+  // A file name is whatever its author made it: one line, without characters that redraw the text around it, and
+  // without the mark that would end the quote it stands in.
+  const name = quotable(basename(path), NAME_MAX_CHARS).replaceAll('"', '\'')
   return `The clip that follows is the stretch from ${start} s to ${secondsText(range.endSeconds)} s of the video "${name}": second 0 of the clip is second ${start} of the video.`
 }
 
