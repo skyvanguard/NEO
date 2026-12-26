@@ -95,6 +95,8 @@ beforeAll(async () => {
   ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=10:d=30', '-c:v', 'mpeg4', '-q:v', '6', '-movflags', '+faststart', 'whole.mp4')
   const whole = await readFile(join(dir, 'whole.mp4'))
   await writeFile(join(dir, 'cutshort.mp4'), whole.subarray(0, Math.floor(whole.length / 3)))
+  // A picture of 320x240 whose pixels are 3 wide to 2 tall: it is shown as 480x240.
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=10:d=3', '-vf', 'setsar=3/2', '-c:v', 'mpeg4', '-q:v', '4', 'widepixels.mp4')
   // A picture with an odd width and an odd height.
   ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=323x241:r=10:d=3', '-c:v', 'mpeg4', '-q:v', '4', 'odd.mkv')
   // A picture taller than a clip is.
@@ -327,6 +329,17 @@ describe.skipIf(!HAS_ENCODER)('watch_video over the real ffmpeg', () => {
     expect(facts.streams[0]).toMatchObject({ codec_name: 'h264', width: 322, height: 240 })
     expect(watched.value?.clip).toMatchObject({ width: 322, height: 240, seconds: 3 })
     expect(facts.times).toHaveLength(12)
+    await ctx.fiber.dispose()
+  })
+
+  it('cuts a video whose pixels are not square at the shape it is shown in, with square pixels', async () => {
+    const { ctx } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'widepixels.mp4', question: QUESTION })
+    expect(watched.isError).toBe(false)
+    const facts = await clipFacts(ctx, watched.ref as FileAttachmentRef)
+    // 320x240 stored with pixels 3 wide to 2 tall is shown as 480x240, and the clip is that.
+    expect(facts.streams[0]).toMatchObject({ codec_name: 'h264', width: 480, height: 240, sample_aspect_ratio: '1:1' })
+    expect(watched.value?.clip).toMatchObject({ width: 480, height: 240 })
     await ctx.fiber.dispose()
   })
 
@@ -580,13 +593,31 @@ describe.skipIf(!HAS_ENCODER)('a file that holds less than it states', () => {
     expect(caution).not.toBe('')
     expect(watched.text).toContain(
       'Watched as video from 0 s to 20 s; the whole video runs 30 s.\n'
-      + `Warning: ffmpeg reported errors while it read that stretch (${caution}). The file may be damaged or cut short, `
-      + 'and the clip may show a still or black picture where the file gave none.\n',
+      + 'Warning: ffmpeg reported errors while it read that stretch. The file may be damaged or cut short, '
+      + 'and the clip may show a still or black picture where the file gave none. '
+      + `The first line ffmpeg wrote, which can hold text of the file: "${caution}"\n`,
     )
+    // The address ffmpeg tags its lines with is not in it.
+    expect(caution).not.toMatch(/ @ (?:0x)?[0-9a-f]{6,}\]/iu)
     // The clip runs the twenty seconds all the same: what the file did not give is a picture that stands still.
     const { times } = await clipFacts(ctx, watched.ref as FileAttachmentRef)
     expect(times).toHaveLength(80)
     expect(times.at(-1)).toBe(19.75)
+    await ctx.fiber.dispose()
+  })
+
+  it('refuses a stretch past what the file holds, where ffmpeg complains of nothing and the clip would be black', async () => {
+    const { ctx } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'cutshort.mp4', question: QUESTION, start: 20, end: 25 })
+    expect(watched.isError).toBe(true)
+    expect(watched.text).toContain(
+      'the file gave nothing of its picture for 20 s to 25 s, neither a picture stored there nor an earlier one to hold; '
+      + 'it is probably cut short or damaged, and an earlier range may still be there to watch',
+    )
+    // The same stretch of the file that is whole is cut.
+    const whole = await watchVideo(ctx, { file_path: 'whole.mp4', question: QUESTION, start: 20, end: 25 })
+    expect(whole.isError).toBe(false)
+    expect(whole.text).not.toContain('Warning:')
     await ctx.fiber.dispose()
   })
 })

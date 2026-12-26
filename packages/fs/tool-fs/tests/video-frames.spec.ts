@@ -185,6 +185,28 @@ describe('parseVideoProbe', () => {
     expect(rated('25/0')).toBeUndefined()
   })
 
+  it('reports the size in square pixels of a picture whose pixels are not square, and nothing more for one whose are', () => {
+    const shaped = (shape: unknown, rotation?: number) => probe({
+      streams: [{
+        codec_type: 'video', width: 1440, height: 1080, sample_aspect_ratio: shape,
+        ...rotation === undefined ? {} : { side_data_list: [{ rotation }] },
+      }],
+      format: { duration: '4' },
+    })
+    // Pixels 4 wide to 3 tall: the picture is shown 1920 wide. The stream keeps the size it is stored at.
+    expect(shaped('4:3')).toMatchObject({ stream: { width: 1440, height: 1080 }, displaySize: { width: 1920, height: 1080 } })
+    // Narrow pixels, to the nearest pixel.
+    expect(shaped('10:11').displaySize).toEqual({ width: 1309, height: 1080 })
+    // Turned a quarter, the side that pixels widen is the height.
+    expect(shaped('4:3', 90)).toMatchObject({ stream: { width: 1080, height: 1440 }, displaySize: { width: 1080, height: 1920 } })
+    // A shape so narrow that nothing would be left still gives one pixel.
+    expect(shaped('1:100000').displaySize).toEqual({ width: 1, height: 1080 })
+    // Square pixels, a shape the file does not state, and anything that is no shape.
+    for (const none of ['1:1', '16:16', '0:1', '4:0', '-4:3', 'N/A', '4', '', 'a:b', '1e400:1', 4 / 3, null, undefined]) {
+      expect(shaped(none)).not.toHaveProperty('displaySize')
+    }
+  })
+
   it('reports the displayed size of a video stored a quarter turn away', () => {
     const turned = (rotation: unknown) => probe({
       streams: [{ codec_type: 'video', width: 1920, height: 1080, side_data_list: [{ side_data_type: 'other' }, { rotation }] }],

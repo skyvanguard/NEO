@@ -169,21 +169,27 @@ const LINE_BREAK = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/u
 /** A terminal escape that colours or moves text, such as `ESC [ 31 m`, in either of the two ways one opens. */
 const CONTROL_SEQUENCE = /(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]/gu
 
-/** A terminal escape that carries a text of its own, such as the title of a window or the target of a link, when it is closed. */
-const COMMAND_STRING = /(?:\u001B\]|\u009D)[^\u0007\u001B]*(?:\u0007|\u001B\\)/gu
+/**
+ * A terminal escape that carries a text of its own, such as the title of a window, the target of a link or a string
+ * for the device, when it is closed: in either of the two ways each of the five opens, to either way one ends. The
+ * text stops at the next thing that could open or end one, so a line of openers is read once, not once for each.
+ */
+const COMMAND_STRING = /(?:\u001B[\]PX^_]|[\u0090\u0098\u009D-\u009F])[^\u0007\u001B\u0090\u0098\u009C-\u009F]*(?:\u0007|\u001B\\|\u009C)/gu
 
 /** Any other escape: the escape character, what selects a function, and the one character that ends it. */
 const SHORT_ESCAPE = /\u001B[ -/]*[0-~]/gu
 
 /**
- * A control or a format character other than the tab: what is left of the C0 and C1 controls once the lines are
- * apart, the marks that reorder text, and the characters that take no width.
+ * A control or a format character other than the tab (Unicode categories Cc and Cf): what is left of the C0 and C1
+ * controls once the lines are apart, the marks that reorder text, and the format characters that take no width.
+ * Characters of other categories that show nothing, such as a variation selector or a filler, stay.
  */
 const UNSEEN_CHARACTER = /(?!\t)[\p{Cc}\p{Cf}]/gu
 
 /**
- * One line of the answer without what would redraw, reorder or hide its text: terminal escapes, each taken out
- * whole so that no part of one is left as text, then every control and format character but the tab.
+ * One line of the answer without what would redraw, reorder or hide its text: terminal escapes that are closed, each
+ * taken out whole so that no part of one is left as text, then every control and format character but the tab. Of an
+ * escape that is never closed only the characters that open it go, and its text stays.
  * @param line - one line of the answer.
  * @returns the line as it reads.
  */
@@ -224,7 +230,9 @@ export function formatVideoWatchOutput(value: VideoWatchValue): string {
   // The model that watched was not told: what it says of a picture that does not move may be the file, not the scene.
   const caution = value.caution === undefined
     ? ''
-    : `\nWarning: ffmpeg reported errors while it read that stretch (${value.caution}). The file may be damaged or cut short, and the clip may show a still or black picture where the file gave none.`
+    : '\nWarning: ffmpeg reported errors while it read that stretch. The file may be damaged or cut short, and the clip may show a still or black picture where the file gave none. '
+      // What ffmpeg writes can repeat text of the file: it stands as a quote, without the mark that would end one.
+      + `The first line ffmpeg wrote, which can hold text of the file: "${value.caution.replaceAll('"', '\'')}"`
   return `<path>${value.path}</path>
 <type>video</type>
 <content>

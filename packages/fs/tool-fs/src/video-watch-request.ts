@@ -304,8 +304,9 @@ function recordAnswer(ask: WatchQuestion, answer: WatchAnswer): void {
  * instead of running into the end of its own time. A response is an answer
  * once its `finish` chunk is in, and only then: one that was whole when the
  * time ran out is still read. A request that was answered leaves a
- * `video-watch/answer` event too, with what it cost; one that failed, was
- * cancelled or ran out of time leaves none, and its call returns the failure.
+ * `video-watch/answer` event too, with what it cost; one that failed, or was
+ * cancelled or ran out of time before its answer was whole, leaves none, and
+ * its call returns the failure.
  * @param job - the call: its cancellation, and the tool it is reported under.
  * @param ask - the question, the clip and the route.
  * @returns the answer.

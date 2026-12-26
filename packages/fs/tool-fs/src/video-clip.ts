@@ -21,6 +21,9 @@ const CLIP_ENCODER = 'libx264'
 /** How ffmpeg reports an encoder its build does not have. */
 const MISSING_ENCODER = /Unknown encoder/
 
+/** How ffmpeg reports, with `-abort_on empty_output_stream`, an output that was given no packet. */
+const NO_PACKET = /Empty output stream/
+
 /**
  * The most the longer side of a clip is to its shorter one: a widescreen picture, 16 to 9. A wider or taller video is
  * scaled until its longer side fits, so that no shape of video makes a clip of more pixels than a widescreen one.
@@ -213,6 +216,9 @@ function clipSeek(startSeconds: number, fps: number): string {
  * size, at the clip's frame rate, as H.264 in Matroska. A clip that outgrows
  * `maxBytes` ends the program and is refused. ffmpeg ends well on a file it
  * could not read whole, and what it wrote about that goes back with the clip.
+ * One that hands over no picture at all for the stretch, as an MP4 cut short
+ * does past what it holds, is refused: ffmpeg says nothing of it, and the
+ * base alone would make a black clip.
  *
  * Each picture of a clip stands for one tick of its rate, a quarter of a
  * second at four a second, and shows what was on screen at the middle of
@@ -233,13 +239,17 @@ async function encodeClip(job: MediaJob, range: VideoRange, size: PictureSize, r
   const seconds = (range.endSeconds - range.startSeconds).toFixed(6)
   // One thread each for the filters and the encoder, as for a frame.
   const run = await runMediaProgram(job, job.ffmpeg, [
-    '-nostdin', '-filter_threads', '1', '-filter_complex_threads', '1', ...job.guards,
+    '-nostdin', '-abort_on', 'empty_output_stream', '-filter_threads', '1', '-filter_complex_threads', '1', ...job.guards,
     '-noaccurate_seek', '-ss', clipSeek(range.startSeconds, request.fps), '-i', job.input, '-t', seconds,
     '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
     // The size is worked out here and handed over as two whole numbers, so the graph has nothing to compute from the file.
     '-filter_complex', clipGraph(seconds, size, request.fps), '-map', '[clip]',
     // `bitexact` leaves out what Matroska stamps a file with anew each time, so two cuts of one stretch are the same bytes.
     '-threads', '1', '-c:v', CLIP_ENCODER, '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-fflags', '+bitexact', '-f', 'matroska', 'pipe:1',
+    // A second output, written nowhere, takes one packet of the picture as the file stores it. A file that is whole
+    // hands one over wherever the stretch starts: the one on screen there, or the first one after it. A file that
+    // hands over none leaves that output empty, and `-abort_on` then fails a run that would have ended well.
+    '-map', '0:v:0', '-c', 'copy', '-frames:v', '1', '-f', 'null', '-',
   ], {
     sink: (chunk) => {
       bytes += chunk.byteLength
@@ -256,6 +266,13 @@ async function encodeClip(job: MediaJob, range: VideoRange, size: PictureSize, r
   }
   if (run.exitCode !== 0 && MISSING_ENCODER.test(run.diagnostic)) {
     throw new Error(`${refusal}: the ffmpeg of the host has no ${CLIP_ENCODER} encoder, which clips are made with; install an ffmpeg built with ${CLIP_ENCODER}`)
+  }
+  // The line is the last ffmpeg writes. Without this check the base alone would make a clip, black from end to end.
+  if (run.exitCode !== 0 && NO_PACKET.test(run.closing)) {
+    throw new Error(
+      `${refusal}: the file gave nothing of its picture for ${stretch}, neither a picture stored there nor an earlier one to hold; `
+      + 'it is probably cut short or damaged, and an earlier range may still be there to watch',
+    )
   }
   if (run.exitCode !== 0 || bytes === 0) {
     throw new Error(`${refusal}: no clip could be cut of ${stretch}${run.diagnostic === '' ? '' : ` (${run.diagnostic})`}`)
@@ -275,7 +292,8 @@ async function cutClip(job: MediaJob, request: ClipRequest): Promise<CutClip> {
   const probe = await probeVideo(job)
   const durationSeconds = await videoLength(job, probe)
   const range = clipRange(job, request, durationSeconds)
-  const size = clipSize(request.height, probe.stream)
+  // In square pixels: the clip has them, whatever shape the file states for its own.
+  const size = clipSize(request.height, probe.displaySize ?? probe.stream)
   const encoded = await encodeClip(job, range, size, request)
   return { ...encoded, durationSeconds, range, size }
 }

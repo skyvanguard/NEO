@@ -11,6 +11,8 @@
  * @module @neo/tool-fs/src/video-frames
  */
 
+import type { PictureSize } from './time-label.ts'
+
 /** Longest line of the timestamp listing that is read; a real one is under 40 characters. */
 const TIMESTAMP_LINE_MAX_CHARS = 64
 
@@ -29,6 +31,12 @@ export interface VideoFacts {
 /** The probe's answer: what the first video stream is, how long the file says it runs, and where its clock starts. */
 export interface VideoProbe {
   stream: Omit<VideoFacts, 'durationSeconds'>
+  /**
+   * The size of the picture in square pixels, a rotation applied, when the file states pixels that are not square:
+   * what a player shows of a picture stored as 1440x1080 with pixels 4 wide to 3 tall is 1920x1080. Absent for
+   * square pixels, where it is the size of the stream.
+   */
+  displaySize?: PictureSize
   /** The duration the container states, or else the stream, in seconds; absent when neither states one. */
   statedSeconds?: number
   /** The container's first timestamp in seconds; frame timestamps and seeks count from it. */
@@ -228,6 +236,21 @@ export function positiveNumber(value: unknown): number | undefined {
   return typeof parsed === 'number' && Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
 
+/**
+ * The width a picture is shown at, from the shape ffprobe states for its pixels as `wide:tall`.
+ * @param value - the `sample_aspect_ratio` of the stream.
+ * @param width - the width the picture is stored at, in pixels.
+ * @returns the width in square pixels, 1 at the least; undefined when the file states no shape or a square one.
+ */
+function shownWidth(value: unknown, width: number): number | undefined {
+  if (typeof value !== 'string') return undefined
+  const [wide, tall] = value.split(':').map(Number)
+  // ffprobe writes 0:1 for a shape the file does not state.
+  if (wide === undefined || tall === undefined || !(wide > 0) || !(tall > 0) || wide === tall) return undefined
+  const shown = Math.max(1, Math.round(width * wide / tall))
+  return Number.isFinite(shown) ? shown : undefined
+}
+
 /** A frame rate from ffprobe's `num/den` form, to two decimals, or undefined when it names none that large. */
 function frameRateOf(value: unknown): number | undefined {
   if (typeof value !== 'string') return undefined
@@ -265,6 +288,8 @@ export function parseVideoProbe(json: string, displayPath: string): VideoProbe {
   const sideData = (Array.isArray(video['side_data_list']) ? video['side_data_list'] : []).filter(isRecord)
   const isQuarterTurned = sideData.some(entry => typeof entry['rotation'] === 'number' && Math.abs(entry['rotation']) % 180 === 90)
   const startSeconds = typeof format['start_time'] === 'string' ? Number.parseFloat(format['start_time']) : Number.NaN
+  // The shape of a pixel is stated for the picture as stored: turned, its widened side is the height.
+  const shown = shownWidth(video['sample_aspect_ratio'], width)
   return {
     stream: {
       width: isQuarterTurned ? height : width,
@@ -273,6 +298,7 @@ export function parseVideoProbe(json: string, displayPath: string): VideoProbe {
       codec: typeof video['codec_name'] === 'string' ? video['codec_name'] : 'unknown',
       hasAudio: streams.some(stream => stream['codec_type'] === 'audio'),
     },
+    ...shown === undefined ? {} : { displaySize: isQuarterTurned ? { width: height, height: shown } : { width: shown, height } },
     ...statedSeconds === undefined ? {} : { statedSeconds },
     startSeconds: Number.isFinite(startSeconds) ? startSeconds : 0,
   }
