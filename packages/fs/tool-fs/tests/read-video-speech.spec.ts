@@ -60,6 +60,26 @@ function logged(warn: { mock: { calls: unknown[][] } }): { said: unknown[]; erro
   return { said: args.slice(0, -1), error: args.at(-1) }
 }
 
+/**
+ * Put the timers of every test of a block in the hands of the test. They still run with the clock, so the scripted
+ * programs end as they always do, and a time that is minutes away runs out when the script of the test says so
+ * and never by itself: what a test finds does not depend on how loaded the machine it runs on is.
+ */
+function useHeldTimers(): void {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true }) })
+  afterEach(() => { vi.useRealTimers() })
+}
+
+/** Have the time of the frames of every call under way run out. */
+function frameTimeUp(): void {
+  vi.advanceTimersByTime(VIDEO_TIMEOUT_MS)
+}
+
+/** Have the whole time of every call under way run out, and with it the time of its sound. */
+function timeUp(): void {
+  vi.advanceTimersByTime(TOOL_TIMEOUT_MS)
+}
+
 /** A deployment that transcribes, playing the film unless told otherwise. */
 async function filming(handler: FakeSubprocess['handler'] = film(), toolFs: { speechMaxSeconds?: number } = {}) {
   const { ctx, subprocess } = await setup({ toolFs: { ...SPEECH, ...toolFs } })
@@ -83,26 +103,6 @@ async function valueOf(args: object, handler: FakeSubprocess['handler'] = film()
   const result = await call(ctx, RUN_CODE_NAME, { code: 'return await tools.read_video(args)', description: 'Watch a clip' }, agentOn('vision-model'))
   expect(result.isError).toBe(false)
   return JSON.parse(text(result).slice(text(result).indexOf('{'))) as Partial<VideoReadValue>
-}
-
-/**
- * Put the timers of every test of a block in the hands of the test. They still run with the clock, so the scripted
- * programs end as they always do, and a time that is minutes away runs out when the script of the test says so
- * and never by itself: what a test finds does not depend on how loaded the machine it runs on is.
- */
-function useHeldTimers(): void {
-  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true }) })
-  afterEach(() => { vi.useRealTimers() })
-}
-
-/** Have the time of the frames of every call under way run out. */
-function frameTimeUp(): void {
-  vi.advanceTimersByTime(VIDEO_TIMEOUT_MS)
-}
-
-/** Have the whole time of every call under way run out, and with it the time of its sound. */
-function timeUp(): void {
-  vi.advanceTimersByTime(TOOL_TIMEOUT_MS)
 }
 
 /**
@@ -574,19 +574,43 @@ describe('a transcription that comes to nothing', () => {
     })
   })
 
-  it('is cancelled with its call: a cancelled read returns no frames', async () => {
+  it.each([
+    ['its sound is got out of the file', 'extraction', ['soundProbe', 'extraction']],
+    ['the recognizer runs', 'recognizer', ['soundProbe', 'extraction', 'recognizer']],
+  ] as const)('is cancelled with its call while %s: a cancelled read returns no frames', async (_step, program, started) => {
     await clip()
     const controller = new AbortController()
-    const cancelling = (): ScriptedRun => {
-      setTimeout(() => { controller.abort() }, 5)
-      return endless()
-    }
-    const { ctx, subprocess, warn } = await filming(film({ recognizer: cancelling }))
+    const { ctx, subprocess, warn } = await filming(film({ [program]: endlessUntil(() => { controller.abort() }) }))
     const result = await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }, undefined, controller.signal)
     expect(result.isError).toBe(true)
     expect(text(result)).toContain(ABORTED)
-    expect(soundPrograms(subprocess)).toEqual(['soundProbe', 'extraction', 'recognizer'])
+    expect(result.content.every(block => block.type === 'text')).toBe(true)
+    expect(soundPrograms(subprocess)).toEqual(started)
+    // A cancelled call is not a transcription that failed.
     expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('is cancelled with its call while it waits behind another transcription', async () => {
+    await clip()
+    await recordingFile()
+    const controller = new AbortController()
+    let release = (): void => undefined
+    const held = new Promise<void>((resolve) => { release = resolve })
+    let recognizers = 0
+    const { ctx, subprocess, warn } = await filming(film({ recognizer: () => (++recognizers === 1 ? { holds: held, stdout: [] } : {}) }))
+    const recorded = readAudio(ctx, { file_path: 'talk.flac', end: 10 })
+    await vi.waitFor(() => { expect(recognizers).toBe(1) })
+    const watched = readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }, undefined, controller.signal)
+    await soundKept(2)
+    controller.abort()
+    const result = await watched
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain(ABORTED)
+    expect(subprocess.spawns.filter(isExtraction)).toHaveLength(2)
+    expect(recognizers).toBe(1)
+    expect(warn).not.toHaveBeenCalled()
+    release()
+    expect((await recorded).isError).toBe(false)
   })
 
   it('is cancelled with its call while the recognizer is looked for', async () => {
