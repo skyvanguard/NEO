@@ -128,7 +128,7 @@ async function loadComposition(server: MockServer, videoInputMaxBytes: number): 
     "  name: '@neo/tool-fs'",
     '  config:',
     '    videoWatchMaxSeconds: 20',
-    '    videoWatchMaxTokens: 2000',
+    '    videoWatchMaxTokens: 6000',
     '',
   ].join('\n'))
 
@@ -205,7 +205,8 @@ describe('watch_video real composition', () => {
     expect(first?.tools?.map(tool => tool.function.name)).toContain('watch_video')
 
     // The request about the clip: the three texts in order around the clip itself, and nothing of the conversation.
-    expect(asked).toMatchObject({ model: 'acme-watch', stream: true, max_completion_tokens: 2000 })
+    // The cap of the deployment is sent as it is, though the route declares 4096 output tokens for the model.
+    expect(asked).toMatchObject({ model: 'acme-watch', stream: true, max_completion_tokens: 6000 })
     expect(asked?.tools).toBeUndefined()
     expect(asked?.messages).toEqual([
       { role: 'system', content: WATCH_SYSTEM_PROMPT },
@@ -225,7 +226,7 @@ describe('watch_video real composition', () => {
     const [video] = (record.data.messages[0]?.content ?? []).filter(block => block.type === 'video')
     const stored = await ctx.attachments.readFile((video as { attachment: FileAttachmentRef }).attachment)
     expect(Buffer.from(stored.data).toString('base64')).toBe((asked?.messages[1]?.content as { input_video?: { data: string } }[])[1]?.input_video?.data)
-    expect(record.data).toMatchObject({ toolCallId: 'call_watch', path, range: { startSeconds: 10, endSeconds: 25 }, route: { provider: 'acme-gateway', model: 'acme-watch' }, maxTokens: 2000 })
+    expect(record.data).toMatchObject({ toolCallId: 'call_watch', path, range: { startSeconds: 10, endSeconds: 25 }, route: { provider: 'acme-gateway', model: 'acme-watch' }, maxTokens: 6000 })
 
     // The record sits inside the turn, between the call and its result, and the turn still ends.
     const types = agent.session.events.map(event => event.type)
