@@ -53,6 +53,13 @@ const TOP_CELLS = 1
  */
 const CANVAS_GRID_PIXELS = 4
 
+/**
+ * Fewest rows a scaled picture has, in pixels. Scaled to a width, a very wide picture comes to no rows at all: at
+ * 40 pixels wide a picture of 1920x40 has less than one. ffmpeg's `scale` takes a height of 0 to mean that of its
+ * input, which is no size a canvas was made for.
+ */
+const PICTURE_MIN_ROWS = 2
+
 /** The room a time takes above a frame. */
 interface LabelRoom {
   /** Height in pixels of the band added above the picture. */
@@ -160,8 +167,8 @@ export function timeLabel(text: string, pictureWidth: number, canvas?: PictureSi
 
 /**
  * One size for several frames of a video scaled to the same width: the size
- * ffmpeg's `scale=w=<width>:h=-2` gives the picture, and a canvas with room
- * for the band and for the longest of the times.
+ * ffmpeg's `scale=w=<width>:h=-2` gives the picture, never less than two rows
+ * of it, and a canvas with room for the band and for the longest of the times.
  * @param texts - the time written above each frame.
  * @param picture - the size of the video's picture.
  * @param width - the width in pixels the frames are scaled to.
@@ -169,7 +176,7 @@ export function timeLabel(text: string, pictureWidth: number, canvas?: PictureSi
  */
 export function uniformCut(texts: readonly string[], picture: PictureSize, width: number): UniformCut {
   // `-2` keeps the shape of the picture and rounds its height to an even number of rows.
-  const height = 2 * Math.round(width * picture.height / (2 * picture.width))
+  const height = Math.max(PICTURE_MIN_ROWS, 2 * Math.round(width * picture.height / (2 * picture.width)))
   const rooms = texts.map(text => labelRoom(text, width))
   const widest = Math.max(width, ...rooms.map(room => room.minWidth))
   // The band follows the width alone.

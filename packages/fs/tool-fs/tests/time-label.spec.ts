@@ -97,6 +97,14 @@ describe('a frame cut to a size it shares with others', () => {
     expect(uniformCut(['2.5', '12.5'], { width: 640, height: 360 }, 320)).toEqual({ picture: { width: 320, height: 180 }, canvas: { width: 320, height: 200 } })
   })
 
+  it('gives a picture too wide to have a row at that width two rows, never none', () => {
+    // At 40 pixels wide a picture of 1920x40 has five sixths of a row, which rounds to none.
+    expect(uniformCut(['15', '45'], { width: 1920, height: 40 }, 40)).toEqual({ picture: { width: 40, height: 2 }, canvas: { width: 40, height: 24 } })
+    expect(uniformCut(['15'], { width: 4000, height: 2 }, 1).picture).toEqual({ width: 1, height: 2 })
+    // One with rows to spare keeps the rows its shape gives it.
+    expect(uniformCut(['15'], { width: 1920, height: 200 }, 40).picture).toEqual({ width: 40, height: 4 })
+  })
+
   it('is, for one frame, the size that frame comes out as by itself', () => {
     const picture = { width: 896, height: 504 }
     expect(uniformCut(['30'], picture, 449).canvas).toEqual(labelledSize('30', picture, 449))

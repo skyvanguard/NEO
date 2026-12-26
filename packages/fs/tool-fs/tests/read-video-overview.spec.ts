@@ -296,6 +296,20 @@ describe('an overview read', () => {
     expectCut(filters, [40, 22], [48, 44])
   })
 
+  it('gives the thumbnails of a very wide picture two rows of it, where its shape leaves them none', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    const banner = JSON.stringify({
+      streams: [{ codec_name: 'h264', codec_type: 'video', width: 1920, height: 40, avg_frame_rate: '25/1', duration: '60.000000' }],
+      format: { start_time: '0.000000', duration: '60.000000' },
+    })
+    subprocess.handler = clipWith(Array.from({ length: 60 }, (_, second) => second), 0, banner)
+    const result = await readVideo(ctx, { file_path: 'clip.mp4', overview: true, frames: 2, width: 160 })
+    expect(result.isError).toBe(false)
+    // A height of 0 is one ffmpeg reads as the height of the picture it was handed, which no canvas was made for.
+    expectCut(filtersOf(subprocess), [40, 2], [40, 24])
+  })
+
   it('never makes a thumbnail wider than the picture of the video', async () => {
     await clip()
     const { ctx, subprocess } = await setup()
