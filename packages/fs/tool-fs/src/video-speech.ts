@@ -91,7 +91,9 @@ function failed(job: MediaJob, reason: TranscriptGapReason, error: unknown): Vid
   const detail = reason === 'out-of-time'
     ? 'the time this call had ran out first'
     : quotable(message.startsWith(opening) ? message.slice(opening.length) : message, GAP_DETAIL_MAX_CHARS)
-  job.ctx.logger.warn('read_video: what is said in "%s" was not transcribed (%s): %s', job.displayPath, reason, detail)
+  // The error goes to the log whole. Its cause is what the host said when a program could not be started or the
+  // scratch file not kept, and the model is told none of that.
+  job.ctx.logger.warn('read_video: what is said in "%s" was not transcribed (%s): %s: %o', job.displayPath, reason, detail, error)
   return { untranscribed: { reason, detail } }
 }
 

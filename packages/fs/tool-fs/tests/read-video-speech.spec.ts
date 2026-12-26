@@ -43,8 +43,19 @@ function untold(why: string): string {
 
 const WAYS_OUT = 'Narrow the range, or call read_audio for the sound alone.'
 
-/** How a transcription that failed is logged. */
-const GAP_LOG = 'read_video: what is said in "%s" was not transcribed (%s): %s'
+/** How a transcription that failed is logged: the file, the reason and the words for it, and then the error itself. */
+const GAP_LOG = 'read_video: what is said in "%s" was not transcribed (%s): %s: %o'
+
+/**
+ * The one warning a read logged.
+ * @param warn - the spy on the logger.
+ * @returns what the warning says ahead of the error, and the error it carries.
+ */
+function logged(warn: { mock: { calls: unknown[][] } }): { said: unknown[]; error: unknown } {
+  expect(warn.mock.calls).toHaveLength(1)
+  const args = warn.mock.calls[0] as unknown[]
+  return { said: args.slice(0, -1), error: args.at(-1) }
+}
 
 /** A deployment that transcribes, playing the film unless told otherwise. */
 async function filming(handler: FakeSubprocess['handler'] = film(), toolFs: { speechMaxSeconds?: number } = {}) {
@@ -330,7 +341,7 @@ describe('a transcription that comes to nothing', () => {
     expect(line).toBe(untold(`${detail}.`))
     expect(soundPrograms(subprocess)).toEqual([])
     expect(scratchCount()).toBe(0)
-    expect(warn).toHaveBeenCalledExactlyOnceWith(GAP_LOG, path, 'recognizer-missing', detail)
+    expect(logged(warn).said).toEqual([GAP_LOG, path, 'recognizer-missing', detail])
   })
 
   it('returns the frames and quotes ffmpeg when the sound cannot be decoded', async () => {
@@ -340,23 +351,37 @@ describe('a transcription that comes to nothing', () => {
     const { path, subprocess, warn, line } = await gapOf(broken)
     expect(line).toBe(untold(`${detail}.`))
     expect(soundPrograms(subprocess)).toEqual(['soundProbe', 'extraction'])
-    expect(warn).toHaveBeenCalledExactlyOnceWith(GAP_LOG, path, 'sound-unreadable', detail)
+    expect(logged(warn).said).toEqual([GAP_LOG, path, 'sound-unreadable', detail])
     expect((await valueOf({ file_path: 'clip.mp4', frames: 2 }, broken)).untranscribed).toEqual({ reason: 'sound-unreadable', detail })
   })
 
   it('counts a scratch file the host would not make as sound it could not get, in the words of that failure', async () => {
-    refuseNextScratch(new Error('read_audio could not keep the sound to transcribe in a scratch file'))
+    const refusal = new Error('read_audio could not keep the sound to transcribe in a scratch file', { cause: new Error('ENOSPC: no space left on device') })
+    refuseNextScratch(refusal)
     const { path, subprocess, warn, line } = await gapOf(film())
     expect(line).toBe(untold('read_audio could not keep the sound to transcribe in a scratch file.'))
     expect(soundPrograms(subprocess)).toEqual([])
-    expect(warn).toHaveBeenCalledExactlyOnceWith(GAP_LOG, path, 'sound-unreadable', 'read_audio could not keep the sound to transcribe in a scratch file')
+    const { said, error } = logged(warn)
+    expect(said).toEqual([GAP_LOG, path, 'sound-unreadable', 'read_audio could not keep the sound to transcribe in a scratch file'])
+    // The model is told that the sound was not kept; why the host refused is for whoever reads the log.
+    expect(error).toBe(refusal)
+  })
+
+  it('says under its own name that a program could not be started, and logs what the host said of it', async () => {
+    const host = new Error('spawn EACCES')
+    const detail = 'read_video could not run ffmpeg'
+    const { path, warn, line } = await gapOf(film({ extraction: { throws: host } }))
+    expect(line).toBe(untold(`${detail}.`))
+    const { said, error } = logged(warn)
+    expect(said).toEqual([GAP_LOG, path, 'sound-unreadable', detail])
+    expect((error as Error).cause).toBe(host)
   })
 
   it('tells of a failure that is no error object in whatever words it came with, made safe to quote', async () => {
     refuseNextScratch('the disk\u0007 is\u202E full' as unknown as Error)
     const { path, warn, line } = await gapOf(film())
     expect(line).toBe(untold('the disk  is  full.'))
-    expect(warn).toHaveBeenCalledExactlyOnceWith(GAP_LOG, path, 'sound-unreadable', 'the disk  is  full')
+    expect(warn).toHaveBeenCalledExactlyOnceWith(GAP_LOG, path, 'sound-unreadable', 'the disk  is  full', 'the disk\u0007 is\u202E full')
   })
 
   it('returns the frames and quotes the recognizer when it fails', async () => {
@@ -365,7 +390,7 @@ describe('a transcription that comes to nothing', () => {
     const { path, subprocess, warn, line } = await gapOf(failing)
     expect(line).toBe(untold(`${detail}.`))
     expect(soundPrograms(subprocess)).toEqual(['soundProbe', 'extraction', 'recognizer'])
-    expect(warn).toHaveBeenCalledExactlyOnceWith(GAP_LOG, path, 'recognizer-failed', detail)
+    expect(logged(warn).said).toEqual([GAP_LOG, path, 'recognizer-failed', detail])
     expect((await valueOf({ file_path: 'clip.mp4', frames: 2 }, failing)).untranscribed).toEqual({ reason: 'recognizer-failed', detail })
   })
 
@@ -388,7 +413,7 @@ describe('a transcription that comes to nothing', () => {
       expect(soundPrograms(subprocess)).toEqual(['soundProbe', 'extraction', 'recognizer'])
       // The recognizer was gone before the read returned.
       expect(subprocess.drained).toBe(subprocess.spawns.filter(spec => spec.stdio.stdout === 'pipe').length)
-      expect(warn).toHaveBeenCalledExactlyOnceWith(GAP_LOG, path, 'out-of-time', detail)
+      expect(logged(warn).said).toEqual([GAP_LOG, path, 'out-of-time', detail])
     })
 
     it('stops waiting behind another transcription when the time is up, and returns the frames', async () => {
