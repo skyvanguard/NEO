@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, expect, vi } from 'vitest'
+import type { MockInstance } from 'vitest'
 import type { Context } from '@neo/cordis'
 import type { SubprocessSpawnSpec } from '@neo/subprocess'
 import { SpeechScratch } from '../src/audio-scratch.ts'
@@ -185,6 +186,9 @@ export function programsRun(subprocess: { spawns: SubprocessSpawnSpec[] }): Prog
 /** The scratch files made since the test began. */
 let opened: Promise<SpeechScratch>[] = []
 
+/** The watch on every scratch file being completed since the test began. */
+let completions: MockInstance<SpeechScratch['finish']> | undefined
+
 /** What happens to the next scratch file on its way to the read that asked for it. */
 let mishap: ((made: SpeechScratch) => Promise<SpeechScratch>) | undefined
 
@@ -204,6 +208,7 @@ export function useScratchWatch(): void {
       mishap = undefined
       return befalls === undefined ? made : made.then(befalls)
     })
+    completions = vi.spyOn(SpeechScratch.prototype, 'finish')
   })
   afterEach(async () => {
     try {
@@ -219,6 +224,20 @@ export function useScratchWatch(): void {
 /** How many scratch files the test has asked for so far. */
 export function scratchCount(): number {
   return opened.length
+}
+
+/**
+ * Wait until `count` stretches of sound have been kept since the test began,
+ * and until the read that kept the last of them has got to its next wait: its
+ * turn among the transcriptions, when another one holds it. A test that goes
+ * on from here does so at a known point of the read, whatever the load of the
+ * machine.
+ * @param count - how many scratch files have to be complete.
+ */
+export async function soundKept(count: number): Promise<void> {
+  await vi.waitFor(() => { expect(completions?.mock.settledResults[count - 1]?.type).toBe('fulfilled') })
+  // Everything a read does between keeping its sound and its next wait, it does without yielding to the host.
+  await new Promise((resolve) => { setImmediate(resolve) })
 }
 
 /** Have the host refuse every write to the next scratch file: it is closed and gone before the read gets it. */

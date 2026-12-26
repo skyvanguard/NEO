@@ -15,8 +15,8 @@ import type { Recognizer } from './audio-programs.ts'
 import { attemptSpeech, noSoundLine, noSpeechLine, shownSecond, transcriptLine } from './audio-speech.ts'
 import type { SpeechOptions, SpeechStop, Stretch, Transcript } from './audio-speech.ts'
 import { roundSeconds } from './audio-transcript.ts'
-import { quotable } from './media-programs.ts'
-import type { MediaJob } from './media-programs.ts'
+import { quotable, withDeadline } from './media-programs.ts'
+import type { MediaJob, TimedJob } from './media-programs.ts'
 import { formatSeconds } from './video-frames.ts'
 import type { VideoFacts } from './video-frames.ts'
 
@@ -98,9 +98,37 @@ function failed(job: MediaJob, reason: TranscriptGapReason, error: unknown): Vid
 }
 
 /**
+ * Find the recognizer and have it write down what is said in a range, within the time given for both.
+ * @param job - the job of the call, whose own cancellation ends the read.
+ * @param timed - the same job with the time the sound has.
+ * @param speech - speech recognition as the deployment fixed it.
+ * @param range - the range to transcribe, already checked against what one call transcribes.
+ * @returns what is said in the range, or why that is not known.
+ */
+async function transcribeInTime(job: MediaJob, timed: TimedJob, speech: SpeechOptions, range: Stretch): Promise<VideoSaid> {
+  const { startSeconds, endSeconds } = range
+  let recognizer: Recognizer
+  try {
+    recognizer = await findRecognizer(timed.job, speech.transcriber)
+  } catch (error: unknown) {
+    // The call's own signal: the one of the timed job also aborts when its time runs out.
+    if (job.exec.signal.aborted) throw error
+    return failed(job, timed.isOver() ? 'out-of-time' : 'recognizer-missing', error)
+  }
+  // The range is the bound: it was checked against the deployment's, and none of it is left for a later call.
+  const attempt = await attemptSpeech(job, recognizer, { start: startSeconds, end: endSeconds }, endSeconds - startSeconds, timed)
+  if ('error' in attempt) return failed(job, STOP_REASONS[attempt.stoppedBy], attempt.error)
+  const { segments, noSoundFrom } = attempt.read
+  return { transcript: { range: attempt.read.range, segments, ...noSoundFrom === undefined ? {} : { noSoundFrom } } }
+}
+
+/**
  * Have the range a read samples transcribed. Nothing here fails the read: a
  * range that is not transcribed is told with its reason, and a transcription
- * that failed is logged as well. A cancelled call throws.
+ * that failed is logged as well. A cancelled call throws. Everything done for
+ * the sound, from the search for the recognizer on, ends by `deadlineAt`:
+ * what is still waiting or running then is given up, and the read is told
+ * that the time ran out.
  * @param job - the programs, guards and refusal wording of this call.
  * @param speech - speech recognition as the deployment fixed it.
  * @param video - the probed facts of the video.
@@ -120,18 +148,12 @@ export async function transcribeRange(
     const detail = `the range is longer than the ${formatSeconds(speech.maxSeconds)} one call transcribes`
     return { untranscribed: { reason: 'range-too-long', detail, maxSeconds: speech.maxSeconds } }
   }
-  let recognizer: Recognizer
+  const timed = withDeadline(job, deadlineAt)
   try {
-    recognizer = await findRecognizer(job, speech.transcriber)
-  } catch (error: unknown) {
-    if (job.exec.signal.aborted) throw error
-    return failed(job, 'recognizer-missing', error)
+    return await transcribeInTime(job, timed, speech, range)
+  } finally {
+    timed.release()
   }
-  // The range is the bound: it was checked against the deployment's, and none of it is left for a later call.
-  const attempt = await attemptSpeech(job, recognizer, { start: startSeconds, end: endSeconds }, endSeconds - startSeconds, deadlineAt)
-  if ('error' in attempt) return failed(job, STOP_REASONS[attempt.stoppedBy], attempt.error)
-  const { segments, noSoundFrom } = attempt.read
-  return { transcript: { range: attempt.read.range, segments, ...noSoundFrom === undefined ? {} : { noSoundFrom } } }
 }
 
 /**

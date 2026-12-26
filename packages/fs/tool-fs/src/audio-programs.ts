@@ -66,13 +66,23 @@ export interface Recognizer {
 }
 
 /**
- * Find the recognizer and fix its arguments.
+ * Refuse to start anything under a job whose call is cancelled or whose time has run out.
+ * @param job - the job about to be worked under.
+ */
+function refuseIfOver(job: MediaJob): void {
+  if (job.exec.signal.aborted) throw abortedError(job.medium)
+}
+
+/**
+ * Find the recognizer and fix its arguments. Under a job whose call is
+ * cancelled, or whose time has run out, nothing is looked for.
  * @param job - the execution context and refusal wording of this call.
  * @param transcriber - speech recognition as the deployment configured it.
  * @returns the program and the arguments it takes ahead of the file.
  */
 export async function findRecognizer(job: MediaJob, transcriber: Transcriber): Promise<Recognizer> {
   const { ctx, exec } = job
+  refuseIfOver(job)
   let path: string
   try {
     path = await ctx.subprocess.resolveExecutable(transcriber.program, undefined, exec.signal)

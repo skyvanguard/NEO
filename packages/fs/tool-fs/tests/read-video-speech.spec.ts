@@ -16,7 +16,7 @@ import { formatVideoReadOutput, TRANSCRIPT_RETURN_MARGIN_MS, VIDEO_MAX_PIXELS, V
 import type { VideoReadValue } from '../src/read-video.ts'
 import {
   breakNextScratch, film, isExtraction, readAudio, RECOGNIZER, RECOGNIZER_ARGS, recordingFile, refuseNextScratch, scratchCount, SEGMENTS,
-  soundProgram, SPEECH, TRANSCRIPT_LINES, useScratchWatch,
+  soundKept, soundProgram, SPEECH, TRANSCRIPT_LINES, useScratchWatch,
 } from './read-audio-kit.ts'
 import {
   ABORTED, agentOn, call, clip, CONFINED, cutsAt, FakeRuntime, FakeSubprocess, framesFollow, grabs, isGrab, NO_CHANGE, ONE_FRAME, PER_SHOT,
@@ -100,16 +100,21 @@ function frameTimeUp(): void {
   vi.advanceTimersByTime(VIDEO_TIMEOUT_MS)
 }
 
+/** Have the whole time of every call under way run out, and with it the time of its sound. */
+function timeUp(): void {
+  vi.advanceTimersByTime(TOOL_TIMEOUT_MS)
+}
+
 /**
- * Run `read` in a call whose transcription has `leftMs` left of the call's time when it starts: the clock jumps
- * there as the one frame of the read is decoded.
+ * Run `read` in a call whose time for the sound is already over by `overMs` when the sound's turn comes: the clock
+ * jumps there as the one frame of the read is decoded.
  */
-async function withTimeLeft<T>(subprocess: FakeSubprocess, leftMs: number, read: () => Promise<T>): Promise<T> {
+async function withNoTimeLeft<T>(subprocess: FakeSubprocess, overMs: number, read: () => Promise<T>): Promise<T> {
   let now = 0
   const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
   const play = subprocess.handler
   subprocess.handler = (spec) => {
-    if (isGrab(spec)) now = VIDEO_TIMEOUT_MS + SPEECH_MIN_TIMEOUT_MS - TRANSCRIPT_RETURN_MARGIN_MS - leftMs
+    if (isGrab(spec)) now = TOOL_TIMEOUT_MS - TRANSCRIPT_RETURN_MARGIN_MS + overMs
     return play(spec)
   }
   try {
@@ -444,12 +449,13 @@ describe('a transcription that comes to nothing', () => {
   })
 
   describe('for want of time', () => {
+    useHeldTimers()
     const detail = 'the time this call had ran out first'
     const gone = `${untold(`${detail}.`)} ${WAYS_OUT}`
 
-    /** A read of one frame of the film whose transcription starts with `leftMs` of the call's time left. */
-    async function pressed(ctx: Context, subprocess: FakeSubprocess, leftMs: number) {
-      const result = await withTimeLeft(subprocess, leftMs, () => readVideo(ctx, { file_path: 'clip.mp4', frames: 1 }))
+    /** A read of one frame of the film: its one frame is returned whatever the sound came to. */
+    async function oneFrame(ctx: Context, read = () => readVideo(ctx, { file_path: 'clip.mp4', frames: 1 })) {
+      const result = await read()
       expect(result.isError).toBe(false)
       expect(result.content.filter(block => block.type === 'image')).toHaveLength(1)
       return text(result)
@@ -457,8 +463,8 @@ describe('a transcription that comes to nothing', () => {
 
     it('stops a recognizer still running when the time is up, and returns the frames', async () => {
       const path = await clip()
-      const { ctx, subprocess, warn } = await filming(film({ recognizer: endless() }))
-      expect(await pressed(ctx, subprocess, 40)).toContain(`with an audio track\n${gone}\n${ONE_FRAME}\n1. 30 s\n</content>`)
+      const { ctx, subprocess, warn } = await filming(film({ recognizer: endlessUntil(timeUp) }))
+      expect(await oneFrame(ctx)).toContain(`with an audio track\n${gone}\n${ONE_FRAME}\n1. 30 s\n</content>`)
       expect(soundPrograms(subprocess)).toEqual(['soundProbe', 'extraction', 'recognizer'])
       // The recognizer was gone before the read returned.
       expect(subprocess.drained).toBe(subprocess.spawns.filter(spec => spec.stdio.stdout === 'pipe').length)
@@ -475,7 +481,11 @@ describe('a transcription that comes to nothing', () => {
       const { ctx, subprocess } = await filming(film({ recognizer: () => (++recognizers === 1 ? { holds: held, stdout: [] } : {}) }))
       const recorded = readAudio(ctx, { file_path: 'talk.flac', end: 10 })
       await vi.waitFor(() => { expect(recognizers).toBe(1) })
-      expect(await pressed(ctx, subprocess, 200)).toContain(`with an audio track\n${gone}\n${ONE_FRAME}\n1. 30 s\n</content>`)
+      const watched = oneFrame(ctx)
+      // The sound of the recording was kept, and now that of the video: its read is in line behind the recognizer.
+      await soundKept(2)
+      timeUp()
+      expect(await watched).toContain(`with an audio track\n${gone}\n${ONE_FRAME}\n1. 30 s\n</content>`)
       // The sound of the video was kept, and its recognizer never started.
       expect(subprocess.spawns.filter(isExtraction)).toHaveLength(2)
       expect(recognizers).toBe(1)
@@ -483,22 +493,47 @@ describe('a transcription that comes to nothing', () => {
       expect((await recorded).isError).toBe(false)
     })
 
-    it.each([0, -2_000])('starts nothing for the sound in a call with %s ms left, and returns the frames', async (leftMs) => {
+    it('counts the search for the recognizer in the time of the sound', async () => {
+      const path = await clip()
+      const { ctx, subprocess, warn } = await filming()
+      const find = subprocess.resolveExecutable.bind(subprocess)
+      vi.spyOn(subprocess, 'resolveExecutable').mockImplementation((command) => {
+        if (command !== 'sherpa-onnx-vad-with-offline-asr') return find(command)
+        // A lookup that hangs until it is given up, as the time of the sound runs out.
+        return new Promise<string>((_resolve, reject) => {
+          queueMicrotask(() => {
+            timeUp()
+            reject(new Error('the lookup was given up'))
+          })
+        })
+      })
+      expect(await oneFrame(ctx)).toContain(`with an audio track\n${gone}\n${ONE_FRAME}\n1. 30 s\n</content>`)
+      expect(soundPrograms(subprocess)).toEqual([])
+      expect(scratchCount()).toBe(0)
+      // A recognizer that was not found in time is not one that is missing.
+      expect(logged(warn).said).toEqual([GAP_LOG, path, 'out-of-time', detail])
+    })
+
+    it.each([0, 2_000])('starts nothing for the sound in a call whose time for it is over by %s ms, and returns the frames', async (overMs) => {
       await clip()
       const { ctx, subprocess } = await filming()
-      expect(await pressed(ctx, subprocess, leftMs)).toContain(`with an audio track\n${gone}\n${ONE_FRAME}\n1. 30 s\n</content>`)
+      const said = await withNoTimeLeft(subprocess, overMs, () => oneFrame(ctx))
+      expect(said).toContain(`with an audio track\n${gone}\n${ONE_FRAME}\n1. 30 s\n</content>`)
       expect(soundPrograms(subprocess)).toEqual([])
+      expect(scratchCount()).toBe(0)
+      // Not even the recognizer was looked for: ffprobe, ffmpeg and prlimit are all the host was asked about.
+      expect(subprocess.lookups).toBe(3)
     })
 
     it('names the reason in the value', async () => {
       await clip()
       const { ctx, subprocess } = await setup({ toolMode: 'code', toolFs: SPEECH })
       vi.spyOn(ctx.logger, 'warn').mockImplementation(() => undefined)
-      subprocess.handler = film({ recognizer: endless() })
+      subprocess.handler = film({ recognizer: endlessUntil(timeUp) })
       const runtime = ctx.codeRuntime as FakeRuntime
       runtime.behavior = async request => ({ logs: [], value: await request.bindings[0]!.functions.read_video!({ file_path: 'clip.mp4', frames: 1 }) })
       const run = { code: 'return await tools.read_video(args)', description: 'Watch a clip' }
-      const result = await withTimeLeft(subprocess, 40, () => call(ctx, RUN_CODE_NAME, run, agentOn('vision-model')))
+      const result = await call(ctx, RUN_CODE_NAME, run, agentOn('vision-model'))
       const value = JSON.parse(text(result).slice(text(result).indexOf('{'))) as Partial<VideoReadValue>
       expect(value.untranscribed).toEqual({ reason: 'out-of-time', detail })
     })

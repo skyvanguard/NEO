@@ -13,8 +13,8 @@ import type { Recognizer, Transcriber } from './audio-programs.ts'
 import type { SpeechScratch } from './audio-scratch.ts'
 import { coveredStretch, resumePoint, withinStretch } from './audio-transcript.ts'
 import type { AudioFacts, TranscriptSegment } from './audio-transcript.ts'
-import { statedLength, takeMediaTurn, takeSpeechTurn, withDeadline } from './media-programs.ts'
-import type { MediaJob } from './media-programs.ts'
+import { statedLength, takeMediaTurn, takeSpeechTurn } from './media-programs.ts'
+import type { MediaJob, TimedJob } from './media-programs.ts'
 import { formatSeconds } from './video-frames.ts'
 
 /**
@@ -256,14 +256,14 @@ async function transcribeStretch(
  * @param recognizer - the recognizer and its arguments.
  * @param request - the stretch asked for.
  * @param maxSeconds - the most seconds of sound one call transcribes.
- * @param deadlineAt - the instant, on the clock of `performance.now()`, by which the transcription has to be done:
- *   its waits are given up and its programs stopped then. Without one, only the end of the call stops it.
+ * @param timed - the time the transcription has, as `withDeadline` gave it to `job`: its waits are given up and its
+ *   programs stopped when that runs out. Whoever made it releases it. Without one, only the end of the call stops
+ *   the transcription.
  * @returns what the transcription gave, or what stopped it.
  */
 export async function attemptSpeech(
-  job: MediaJob, recognizer: Recognizer, request: SpeechRequest, maxSeconds: number, deadlineAt?: number,
+  job: MediaJob, recognizer: Recognizer, request: SpeechRequest, maxSeconds: number, timed?: TimedJob,
 ): Promise<SpeechAttempt> {
-  const timed = deadlineAt === undefined ? undefined : withDeadline(job, deadlineAt)
   let step: SpeechStop = 'sound'
   try {
     const scratch = await openSpeechScratch(job, Math.min(askedSeconds(request), maxSeconds))
@@ -276,8 +276,6 @@ export async function attemptSpeech(
     // The call's own signal: the one of a timed job also aborts when its time runs out.
     if (job.exec.signal.aborted) throw error
     return { stoppedBy: timed?.isOver() === true ? 'time' : step, error }
-  } finally {
-    timed?.release()
   }
 }
 
