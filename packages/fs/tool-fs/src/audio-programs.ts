@@ -1,7 +1,8 @@
 /**
- * What `read_audio` asks of the host's programs over one file: the facts of
- * its sound from ffprobe, a stretch of it as plain 16 kHz mono from ffmpeg,
- * and the words in that stretch from the speech recognizer.
+ * What a transcription asks of the host's programs over one file, for
+ * `read_audio` and for the range a `read_video` samples: the facts of its
+ * sound from ffprobe, a stretch of it as plain 16 kHz mono from ffmpeg, and
+ * the words in that stretch from the speech recognizer.
  * `media-programs.ts` finds ffprobe and ffmpeg, bounds them and runs them, and
  * `audio-scratch.ts` keeps the stretch in a file between the two programs that
  * handle it. Only ffprobe and ffmpeg see the untrusted file; the recognizer
@@ -12,7 +13,7 @@
 import { SPEECH_SAMPLE_RATE, SpeechScratch } from './audio-scratch.ts'
 import { parseAudioProbe, parseTranscript } from './audio-transcript.ts'
 import type { AudioProbe, TranscriptSegment } from './audio-transcript.ts'
-import { abortedError, runMediaProgram, unreadableError } from './media-programs.ts'
+import { abortedError, runMediaProgram, toolName, unreadableError } from './media-programs.ts'
 import type { MediaJob, MediaProgram } from './media-programs.ts'
 import { formatSeconds } from './video-frames.ts'
 
@@ -65,13 +66,23 @@ export interface Recognizer {
 }
 
 /**
- * Find the recognizer and fix its arguments.
+ * Refuse to start anything under a job whose call is cancelled or whose time has run out.
+ * @param job - the job about to be worked under.
+ */
+function refuseIfOver(job: MediaJob): void {
+  if (job.exec.signal.aborted) throw abortedError(job.medium)
+}
+
+/**
+ * Find the recognizer and fix its arguments. Under a job whose call is
+ * cancelled, or whose time has run out, nothing is looked for.
  * @param job - the execution context and refusal wording of this call.
  * @param transcriber - speech recognition as the deployment configured it.
  * @returns the program and the arguments it takes ahead of the file.
  */
 export async function findRecognizer(job: MediaJob, transcriber: Transcriber): Promise<Recognizer> {
   const { ctx, exec } = job
+  refuseIfOver(job)
   let path: string
   try {
     path = await ctx.subprocess.resolveExecutable(transcriber.program, undefined, exec.signal)
@@ -112,11 +123,12 @@ export async function probeAudio(job: MediaJob): Promise<AudioProbe> {
 
 /**
  * Make the file a stretch of sound is kept in while it is transcribed.
+ * @param job - the call the sound is kept for; a host that refuses the file is reported under its tool's name.
  * @param seconds - the most the stretch may last.
  * @returns the file, empty; whoever makes it removes it.
  */
-export function openSpeechScratch(seconds: number): Promise<SpeechScratch> {
-  return SpeechScratch.open(seconds + CLOSING_SILENCE_SECONDS + SCRATCH_MARGIN_SECONDS)
+export function openSpeechScratch(job: MediaJob, seconds: number): Promise<SpeechScratch> {
+  return SpeechScratch.open(seconds + CLOSING_SILENCE_SECONDS + SCRATCH_MARGIN_SECONDS, toolName(job.medium))
 }
 
 /**
@@ -170,7 +182,9 @@ export async function transcribeSpeech(
       return true
     },
   })
-  if (heard.isCutShort) throw new Error(`${job.refusal}: its transcript is larger than the ${TRANSCRIPT_MAX_BYTES} bytes read_audio reads in one call`)
+  if (heard.isCutShort) {
+    throw new Error(`${job.refusal}: its transcript is larger than the ${TRANSCRIPT_MAX_BYTES} bytes ${toolName(job.medium)} reads in one call`)
+  }
   if (heard.exitCode !== 0) {
     // The recognizer prints how it was set up before anything else; what went wrong is the last thing it says.
     throw new Error(`${job.refusal}: the speech recognizer failed${heard.closing === '' ? '' : ` (${heard.closing})`}`)

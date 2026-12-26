@@ -1,18 +1,20 @@
 /**
- * What the `read_audio` specs share on top of the video kit: a recording the
- * scripted subprocess service plays (its probe, the sound ffmpeg decodes and
- * the transcript), a watch on the scratch files the tool makes, and the helper
- * that calls the tool.
+ * What the specs of the tools that transcribe share on top of the video kit: a
+ * recording the scripted subprocess service plays (its probe, the sound ffmpeg
+ * decodes and the transcript), the same sound under the pictures of a video, a
+ * watch on the scratch files the tools make, and the helper that calls
+ * `read_audio`.
  */
 
 import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, expect, vi } from 'vitest'
+import type { MockInstance } from 'vitest'
 import type { Context } from '@neo/cordis'
 import type { SubprocessSpawnSpec } from '@neo/subprocess'
 import { SpeechScratch } from '../src/audio-scratch.ts'
-import { agentOn, call, programOf, workDir } from './read-video-kit.ts'
+import { agentOn, call, defaultRun, programOf, workDir } from './read-video-kit.ts'
 import type { ScriptedRun } from './read-video-kit.ts'
 
 /** Where the models are: a whole path on every platform, which `/models` alone is not on Windows. */
@@ -120,6 +122,62 @@ export function recording(
   }
 }
 
+/** What a healthy ffprobe prints for the one-minute clip of the video kit with a stereo sound track under its pictures. */
+const FILM_PROBE = JSON.stringify({
+  programs: [],
+  streams: [
+    { codec_name: 'h264', codec_type: 'video', width: 640, height: 360, avg_frame_rate: '25/1', duration: '60.000000' },
+    { codec_name: 'aac', codec_type: 'audio', sample_rate: '48000', channels: 2, duration: '60.000000' },
+  ],
+  format: { start_time: '0.000000', duration: '60.000000' },
+})
+
+/** True when the spec is the ffprobe run that asks what sound a file holds. */
+function isSoundProbe(spec: SubprocessSpawnSpec): boolean {
+  return programName(spec) === 'ffprobe' && spec.argv.some(arg => arg.includes('sample_rate'))
+}
+
+/** True when the spec is the ffmpeg run that decodes a stretch of sound. */
+export function isExtraction(spec: SubprocessSpawnSpec): boolean {
+  return programName(spec) === 'ffmpeg' && spec.argv.includes('s16le')
+}
+
+/** The programs that deal with the sound of a file, by the name a script gives each. */
+type SoundProgram = 'soundProbe' | 'extraction' | 'recognizer'
+
+/** Which of the programs that deal with sound a spec runs; undefined for one that deals with pictures. */
+export function soundProgram(spec: SubprocessSpawnSpec): SoundProgram | undefined {
+  if (programName(spec) === 'recognizer') return 'recognizer'
+  if (isExtraction(spec)) return 'extraction'
+  return isSoundProbe(spec) ? 'soundProbe' : undefined
+}
+
+/**
+ * A handler for a video with sound: both probes describe the one-minute clip
+ * with a sound track, its sound is decoded and transcribed as a healthy
+ * recording's is, and its pictures go as `pictures` plays them, except for the
+ * programs scripted otherwise.
+ * @param script - the run of each program that deals with sound and departs from the healthy one.
+ * @param pictures - what the programs that deal with pictures do; a healthy clip unless told otherwise.
+ * @param soundSeconds - how long the sound track runs.
+ */
+export function film(
+  script: Partial<Record<SoundProgram, Scripted>> = {},
+  pictures: (spec: SubprocessSpawnSpec) => ScriptedRun = defaultRun,
+  soundSeconds = 60,
+): (spec: SubprocessSpawnSpec) => ScriptedRun {
+  const healthy = recording({}, soundSeconds)
+  return (spec) => {
+    const program = soundProgram(spec)
+    // The probe of the pictures finds the sound track as well.
+    const isProbe = programName(spec) === 'ffprobe' && spec.argv.includes('json')
+    if (program === undefined) return isProbe ? { stdout: [FILM_PROBE] } : pictures(spec)
+    const scripted = script[program]
+    if (scripted !== undefined) return typeof scripted === 'function' ? scripted(spec) : scripted
+    return program === 'soundProbe' ? { stdout: [FILM_PROBE] } : healthy(spec)
+  }
+}
+
 /** The programs spawned so far, by name and in order. */
 export function programsRun(subprocess: { spawns: SubprocessSpawnSpec[] }): ProgramName[] {
   return subprocess.spawns.map(programName)
@@ -127,6 +185,9 @@ export function programsRun(subprocess: { spawns: SubprocessSpawnSpec[] }): Prog
 
 /** The scratch files made since the test began. */
 let opened: Promise<SpeechScratch>[] = []
+
+/** The watch on every scratch file being completed since the test began. */
+let completions: MockInstance<SpeechScratch['finish']> | undefined
 
 /** What happens to the next scratch file on its way to the read that asked for it. */
 let mishap: ((made: SpeechScratch) => Promise<SpeechScratch>) | undefined
@@ -140,13 +201,14 @@ export function useScratchWatch(): void {
     opened = []
     mishap = undefined
     const open = SpeechScratch.open.bind(SpeechScratch)
-    vi.spyOn(SpeechScratch, 'open').mockImplementation((maxSeconds) => {
-      const made = open(maxSeconds)
+    vi.spyOn(SpeechScratch, 'open').mockImplementation((maxSeconds, tool) => {
+      const made = open(maxSeconds, tool)
       opened.push(made)
       const befalls = mishap
       mishap = undefined
       return befalls === undefined ? made : made.then(befalls)
     })
+    completions = vi.spyOn(SpeechScratch.prototype, 'finish')
   })
   afterEach(async () => {
     try {
@@ -164,6 +226,20 @@ export function scratchCount(): number {
   return opened.length
 }
 
+/**
+ * Wait until `count` stretches of sound have been kept since the test began,
+ * and until the read that kept the last of them has got to its next wait: its
+ * turn among the transcriptions, when another one holds it. A test that goes
+ * on from here does so at a known point of the read, whatever the load of the
+ * machine.
+ * @param count - how many scratch files have to be complete.
+ */
+export async function soundKept(count: number): Promise<void> {
+  await vi.waitFor(() => { expect(completions?.mock.settledResults[count - 1]?.type).toBe('fulfilled') })
+  // Everything a read does between keeping its sound and its next wait, it does without yielding to the host.
+  await new Promise((resolve) => { setImmediate(resolve) })
+}
+
 /** Have the host refuse every write to the next scratch file: it is closed and gone before the read gets it. */
 export function breakNextScratch(): void {
   mishap = async (made) => {
@@ -178,6 +254,20 @@ export function refuseNextScratch(error: Error): void {
     await made.remove()
     throw error
   }
+}
+
+/**
+ * Have something happen while the next scratch file is being removed, ahead of the removal itself.
+ * @param then - what happens: the time of the call running out.
+ */
+export function duringNextRemoval(then: () => void): void {
+  const removals = vi.spyOn(SpeechScratch.prototype, 'remove')
+  removals.mockImplementation(async function (this: SpeechScratch) {
+    // Back to the removal there is, which this one then goes on with.
+    removals.mockRestore()
+    then()
+    await this.remove()
+  })
 }
 
 /** Call `read_audio`; the calling agent is on a model that takes text only, which is all the tool needs. */

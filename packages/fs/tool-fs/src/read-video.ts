@@ -18,6 +18,10 @@
  * the images would arrive as a list anyway. And each image carries its own
  * time in a band above the picture, so a frame is tied to its instant by more
  * than its place in the order.
+ *
+ * Where the deployment has a speech recognizer, `video-speech.ts` has the same
+ * range transcribed once the frames are stored, and that list holds what is
+ * said as well, each line at the second it starts.
  * @module @neo/tool-fs/src/read-video
  */
 
@@ -29,16 +33,20 @@ import type { ContentBlock } from '@neo/llm'
 import { defineTool } from '@neo/tools'
 import type { GenericCallView } from '@neo/tools'
 import type {} from '@neo/fs'
+import { speechTimeoutMs, TRANSCRIPT_SCHEMA } from './audio-speech.ts'
+import type { SpeechOptions } from './audio-speech.ts'
 import { assertImageCapableRoute, imageRefFromValue } from './read-image.ts'
 import type { ImageReadValue } from './read-image.ts'
 import { resolveRegularReadTarget } from './read-target.ts'
 import { formatSeconds, frameTimes } from './video-frames.ts'
 import type { FrameSample, FrameSpan, ReadCaution, VideoFacts } from './video-frames.ts'
 import { CUT_MIN_GAP_SECONDS, cutSearchLimit, shotTimes, strongestCuts } from './video-shots.ts'
-import { openMediaJob, takeMediaTurn } from './media-programs.ts'
+import { openMediaJob, takeMediaTurn, withDeadline } from './media-programs.ts'
 import type { MediaJob } from './media-programs.ts'
 import { findCuts, grabFrame, probeVideo, sampleFrames, videoLength } from './video-programs.ts'
 import type { FrameSize } from './video-programs.ts'
+import { listOpening, soundLines, timeline, TRANSCRIPT_GAP_REASONS, transcribeRange } from './video-speech.ts'
+import type { VideoSaid } from './video-speech.ts'
 
 /**
  * Extensions `read_video` accepts, each with the one container parser ffmpeg is
@@ -77,10 +85,18 @@ const VIDEO_MAX_WIDTH = 1920
 export const VIDEO_MAX_PIXELS = 4096 * 2304
 
 /**
- * Cooperative tool-call budget (ms): a probe, one pass over the frame timestamps, the search for picture changes,
- * and one short decode per frame.
+ * Time (ms) a call has for its frames: a probe, one pass over the frame timestamps, the search for picture changes,
+ * and one short decode per frame. It is the tool's cooperative budget where the deployment does not transcribe, and
+ * where it does, the part of that budget the tool holds its frames to by itself.
  */
 export const VIDEO_TIMEOUT_MS = 120_000
+
+/**
+ * Time (ms) a read keeps back from the transcription of its range, to hand over what it has before the tool's own
+ * time is up: a result that comes later than that is replaced by a timeout, frames and all. A program told to stop
+ * has two seconds to end before it is killed, and the scratch file is removed after it.
+ */
+export const TRANSCRIPT_RETURN_MARGIN_MS = 5_000
 
 /**
  * Seconds of video a read searches for picture changes unless the deployment
@@ -107,7 +123,7 @@ export const VIDEO_LISTED_CUTS = 40
 const CUT_SEARCH_TIME_SHARE = 0.5
 
 /** What a read found out about the video besides its frames. */
-export interface VideoFindings {
+export interface VideoFindings extends VideoSaid {
   /** Set when the file was not read cleanly, so that it may be incomplete. */
   caution?: ReadCaution
   /**
@@ -146,14 +162,22 @@ export interface VideoReadValue extends VideoFindings {
 
 /** What the deployment fixes for the tool. */
 export interface ReadVideoOptions {
-  /** True when `read_audio` is registered beside this tool, so that a video's sound has somewhere to go. */
-  canTranscribe: boolean
+  /**
+   * Speech recognition as the deployment configured it, the same `read_audio` is given. With it a read transcribes
+   * the range it samples, unless the call says not to; without it the sound of a video is not read.
+   */
+  speech?: SpeechOptions
   /**
    * Seconds of 1280x720 video at 30 frames a second that one read may search for picture changes; a non-negative
    * integer of at most {@link VIDEO_MAX_CUT_SEARCH_SECONDS}, and 0 for a deployment that places every frame evenly.
    */
   cutSearchSeconds: number
 }
+
+/** The argument a deployment with a speech recognizer adds to the tool. */
+const TRANSCRIPT_PARAMETER = {
+  transcript: { type: 'boolean', description: 'Whether to transcribe what is said in the range. Defaults to true.' },
+} as const
 
 /** Validated `read_video` arguments after defaulting. */
 interface VideoRequest {
@@ -162,6 +186,8 @@ interface VideoRequest {
   end: number | undefined
   frames: number
   width: number
+  /** False when the call asked for the frames alone. */
+  transcript: boolean
 }
 
 /**
@@ -203,37 +229,51 @@ function placementLine(findings: VideoFindings): string {
 }
 
 /**
+ * What the facts of a video say about its sound.
+ * @param video - the probed facts.
+ * @param findings - what the read has to tell about the sound of its range.
+ * @param canTranscribe - true when `read_audio` can be called for the sound.
+ * @returns the words: no track, a track the read goes on to tell about, or one it left out.
+ */
+function soundWords(video: VideoFacts, findings: VideoFindings, canTranscribe: boolean): string {
+  if (!video.hasAudio) return 'no audio track'
+  if (findings.transcript !== undefined || findings.untranscribed !== undefined) return 'with an audio track'
+  return `with an audio track (not included${canTranscribe ? '; read_audio transcribes it' : ''})`
+}
+
+/**
  * Format a video read as the model-facing envelope ahead of its frames.
  * @param displayPath - the backend-resolved path rendered in the envelope's `<path>` element.
  * @param video - the probed facts to summarize.
  * @param frames - when each frame that follows was on screen, in ascending order; at least one.
- * @param findings - what else the read found out: a file not read cleanly, and the picture changes of the range.
+ * @param findings - what else the read found out: a file not read cleanly, the picture changes of the range, and
+ *   what is said in it.
  * @param canTranscribe - true when `read_audio` can be called for the sound.
  * @returns the model-facing envelope; the frames follow as image blocks in the listed order.
  */
 export function formatVideoReadOutput(
   displayPath: string, video: VideoFacts, frames: readonly FrameSpan[], findings: VideoFindings = {}, canTranscribe = false,
 ): string {
-  const { caution } = findings
+  const { caution, transcript } = findings
   const rate = video.frameRate === undefined ? '' : `, ${video.frameRate} fps`
-  const audio = video.hasAudio ? `with an audio track (not included${canTranscribe ? '; read_audio transcribes it' : ''})` : 'no audio track'
   const warning = caution === undefined
     ? ''
     : `\nWarning: the file was not read cleanly (${caution.complaint}); it may be incomplete. Its last readable frame is at ${formatSeconds(caution.lastFrameSeconds)}, `
       + 'and whatever is listed past that time is that frame again, not what the video held then.'
   const following = frames.length === 1
-    ? '1 frame follows as an image, with its time in seconds in a band above the picture:'
-    : `${frames.length} frames follow as images, in this order, each with its time in seconds in a band above the picture:`
+    ? `1 frame follows as an image, with its time in seconds in a band above the picture${listOpening('the frame, numbered', transcript)}`
+    : `${frames.length} frames follow as images, in this order, each with its time in seconds in a band above the picture${listOpening('the frames, numbered', transcript)}`
   const listed = frames.map((frame, index) => {
     const held = frame.untilSeconds === undefined ? '' : ` to ${formatSeconds(frame.untilSeconds)} (unchanged)`
-    return `${index + 1}. ${formatSeconds(frame.atSeconds)}${held}`
+    return { atSeconds: frame.atSeconds, line: `${index + 1}. ${formatSeconds(frame.atSeconds)}${held}` }
   })
+  const facts = `${video.codec} video, ${video.width}x${video.height} px${rate}, ${formatSeconds(video.durationSeconds)}, ${soundWords(video, findings, canTranscribe)}`
   return `<path>${displayPath}</path>
 <type>video</type>
 <content>
-${video.codec} video, ${video.width}x${video.height} px${rate}, ${formatSeconds(video.durationSeconds)}, ${audio}${warning}${placementLine(findings)}
+${facts}${warning}${placementLine(findings)}${soundLines(findings)}
 ${following}
-${listed.join('\n')}
+${timeline(listed, transcript).join('\n')}
 </content>`
 }
 
@@ -257,6 +297,8 @@ interface VideoArgs {
   end?: number
   frames?: number
   width?: number
+  /** Declared only where the deployment has a speech recognizer. */
+  transcript?: boolean
 }
 
 /**
@@ -286,7 +328,7 @@ function parseVideoArgs(args: VideoArgs, maxImages: number): VideoRequest {
   if (width < VIDEO_MIN_WIDTH || width > VIDEO_MAX_WIDTH) {
     throw new Error(`width must be an integer between ${VIDEO_MIN_WIDTH} and ${VIDEO_MAX_WIDTH}`)
   }
-  return { demuxer, start, end: args.end, frames, width }
+  return { demuxer, start, end: args.end, frames, width, transcript: args.transcript ?? true }
 }
 
 /**
@@ -337,14 +379,16 @@ interface FramePlacement extends Omit<VideoFindings, 'caution'> {
   instants: number[]
 }
 
-/** What bounds the search for picture changes of one call. */
-interface CutSearchBounds {
-  /** The deployment's budget, in seconds of 1280x720 video at 30 frames a second; 0 turns the search off. */
+/** What bounds the frames of one call, and its search for picture changes. */
+interface FrameBounds {
+  /** The deployment's budget for the search, in seconds of 1280x720 video at 30 frames a second; 0 turns the search off. */
   budgetSeconds: number
   /**
-   * When the call runs out of the time the tool declares ({@link VIDEO_TIMEOUT_MS} from the start of `execute`),
-   * on the clock of `performance.now()`. `@neo/tool-call-timeout-policy` is what ends a call then; the search is
-   * measured against this instant whether or not the composition mounts that policy.
+   * When the call runs out of the time it has for its frames ({@link VIDEO_TIMEOUT_MS} from the start of `execute`),
+   * on the clock of `performance.now()`. The tool ends its frames by this instant itself, the wait for its turn
+   * included: `@neo/tool-call-timeout-policy` ends a call at the end of the time the tool declares, which is later
+   * where the deployment transcribes, and a composition may not mount that policy at all. The search for picture
+   * changes is measured against the same instant.
    */
   deadlineAt: number
 }
@@ -363,11 +407,11 @@ interface CutSearchBounds {
  * @param video - the probed facts; the size and the rate of the picture set how long a range is searched.
  * @param request - the validated arguments.
  * @param end - where the range ends, in seconds.
- * @param bounds - the deployment's search budget, and when the call runs out of time.
+ * @param bounds - the deployment's search budget, and when the call runs out of time for its frames.
  * @returns the instants, with the changes found or the limit that kept the range from being searched.
  */
 async function placeFrames(
-  job: MediaJob, video: VideoFacts, request: VideoRequest, end: number, bounds: CutSearchBounds,
+  job: MediaJob, video: VideoFacts, request: VideoRequest, end: number, bounds: FrameBounds,
 ): Promise<FramePlacement> {
   const { start, frames } = request
   const even = frameTimes(start, end, frames)
@@ -385,6 +429,16 @@ async function placeFrames(
 }
 
 /**
+ * Where the range of a read ends.
+ * @param request - the validated arguments.
+ * @param video - the probed facts.
+ * @returns the `end` asked for, or the end of the video when that comes first or none was asked for.
+ */
+function rangeEnd(request: VideoRequest, video: VideoFacts): number {
+  return Math.min(request.end ?? video.durationSeconds, video.durationSeconds)
+}
+
+/**
  * Everything a read does with the media programs: probe the file, place the
  * instants of the range, and decode and store the frames on screen at them.
  * @param job - the programs, guards and refusal wording of this call.
@@ -394,14 +448,14 @@ async function placeFrames(
  * @returns the facts, the stored frames and what else the read found out.
  */
 async function readFrames(
-  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: CutSearchBounds,
+  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: FrameBounds,
 ): Promise<Omit<VideoReadValue, 'path'>> {
   const probe = await probeVideo(job)
   const video: VideoFacts = { durationSeconds: await videoLength(job, probe), ...probe.stream }
   if (request.start >= video.durationSeconds) {
     throw new Error(`${job.refusal}: start (${formatSeconds(request.start)}) is at or past its end (${formatSeconds(video.durationSeconds)})`)
   }
-  const end = Math.min(request.end ?? video.durationSeconds, video.durationSeconds)
+  const end = rangeEnd(request, video)
   const { instants, ...placed } = await placeFrames(job, video, request, end, bounds)
   const { samples, caution } = await sampleFrames(job, probe.startSeconds, instants)
   const size = { width: request.width, video, maxPixels: attachments.imageLimits.maxImagePixels }
@@ -410,6 +464,31 @@ async function readFrames(
     throw new Error(`${job.refusal}: no frame could be decoded between ${formatSeconds(request.start)} and ${formatSeconds(end)}`)
   }
   return { video, frames, ...caution === undefined ? {} : { caution }, ...placed }
+}
+
+/**
+ * Wait for the turn of this read among all media work of the process and get
+ * its frames, within the time a call has for them. When that runs out, the
+ * wait is given up or the program that is running stopped, and the call ends
+ * as a call that timed out does. A program that never ends therefore holds
+ * the turn for no longer than that, however much time the tool declares for
+ * the sound that follows.
+ * @param job - the programs, guards and refusal wording of this call.
+ * @param request - the validated arguments.
+ * @param attachments - where the frames are stored, and the limits they must fit.
+ * @param bounds - when the time of the frames runs out, and what bounds the search for picture changes.
+ * @returns the facts, the stored frames and what else the read found out.
+ */
+async function readFramesInTime(
+  job: MediaJob, request: VideoRequest, attachments: AttachmentStore, bounds: FrameBounds,
+): Promise<Omit<VideoReadValue, 'path'>> {
+  const timed = withDeadline(job, bounds.deadlineAt)
+  try {
+    // One read at a time in the whole process, whoever asked: what a decoder takes is up to the file.
+    return await takeMediaTurn('video', timed.job.exec.signal, () => readFrames(timed.job, request, attachments, bounds))
+  } finally {
+    timed.release()
+  }
 }
 
 /**
@@ -422,14 +501,20 @@ async function readFrames(
  * @param options - what the deployment fixed.
  */
 export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): void {
-  const { canTranscribe, cutSearchSeconds } = options
+  const { speech, cutSearchSeconds } = options
+  const canTranscribe = speech !== undefined
+  // The time of the frames, and after it the time `read_audio` has for as much sound as one call transcribes.
+  const timeoutMs = VIDEO_TIMEOUT_MS + (speech === undefined ? 0 : speechTimeoutMs(speech.maxSeconds))
+  const sound = speech === undefined
+    ? 'Audio is not included.'
+    : `What is said in the range is transcribed and listed with the frames by time, for ranges of up to ${speech.maxSeconds} seconds; read_audio transcribes longer ones.`
   const sampled = cutSearchSeconds === 0 ? 'frames sampled evenly across it, or across a time range,' : 'frames from across it, or across a time range,'
   const placed = cutSearchSeconds === 0
     ? ''
     : ' Frames follow the changes of picture where the range is short enough to look for them, and are evenly spaced otherwise; each read says which.'
   ctx.tools.register(defineTool({
     name: 'read_video',
-    description: `Watch an MP4/M4V/MOV/MKV/WebM/AVI file: returns ${sampled} as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size.${placed} Audio is not included${canTranscribe ? '; read_audio transcribes it' : ''}. Start with the whole video, then narrow the range to look closer. Requires the current model to accept image input and ffmpeg on the host.`,
+    description: `Watch an MP4/M4V/MOV/MKV/WebM/AVI file: returns ${sampled} as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size.${placed} ${sound} Start with the whole video, then narrow the range to look closer. Requires the current model to accept image input and ffmpeg on the host.`,
     parameters: {
       file_path: { type: 'string', required: true, description: 'Path to the video file, resolved by the filesystem backend.' },
       start: { type: 'number', description: 'Start of the range to sample, in seconds. Defaults to 0.' },
@@ -439,6 +524,7 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
         type: 'integer',
         description: `Frame width in pixels, ${VIDEO_MIN_WIDTH} to ${VIDEO_MAX_WIDTH}; frames are never enlarged. Defaults to ${VIDEO_DEFAULT_WIDTH}. Small on-screen text needs more; the context cost of a frame grows with its area.`,
       },
+      ...speech === undefined ? {} : TRANSCRIPT_PARAMETER,
     },
     output: {
       schema: {
@@ -497,14 +583,26 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
           isCutSearchComplete: { type: 'boolean' },
           hasMoreShotsThanFrames: { type: 'boolean' },
           cutSearchLimitSeconds: { type: 'number' },
+          transcript: { type: 'object', additionalProperties: false, properties: TRANSCRIPT_SCHEMA },
+          untranscribed: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              reason: { type: 'string', required: true, enum: [...TRANSCRIPT_GAP_REASONS] },
+              detail: { type: 'string', required: true },
+              maxSeconds: { type: 'number' },
+            },
+          },
         },
       },
       render: (_args, value) => videoReadContent(value, canTranscribe),
     },
-    timeoutMs: VIDEO_TIMEOUT_MS,
+    timeoutMs,
     // Not declared concurrency-safe: sibling calls would only wait for each other inside `takeMediaTurn`.
-    async execute(args, exec) {
-      const bounds: CutSearchBounds = { budgetSeconds: cutSearchSeconds, deadlineAt: performance.now() + VIDEO_TIMEOUT_MS }
+    async execute(args: VideoArgs, exec) {
+      const startedAt = performance.now()
+      // The frames, and the search for picture changes among them, have the time of the frames, whatever the sound adds to the call.
+      const bounds: FrameBounds = { budgetSeconds: cutSearchSeconds, deadlineAt: startedAt + VIDEO_TIMEOUT_MS }
       // Every gate runs before any filesystem or process I/O.
       const attachments = ctx.get('attachments')
       if (attachments === undefined) {
@@ -525,9 +623,16 @@ export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): voi
         displayPath: target.displayPath,
         maxPixels: Math.min(maxImagePixels, VIDEO_MAX_PIXELS),
       })
-      // One read at a time in the whole process, whoever asked: what a decoder takes is up to the file.
-      const read = await takeMediaTurn('video', exec.signal, () => readFrames(job, request, attachments, bounds))
-      const value: VideoReadValue = { path: target.displayPath, ...read }
+      const read = await readFramesInTime(job, request, attachments, bounds)
+      // The frames are stored by now: what the sound comes to adds to the read, or leaves it as it is. The rest of the
+      // tool's time is the sound's alone.
+      const said = speech === undefined || !request.transcript
+        ? {}
+        : await transcribeRange(
+          job, speech, read.video, { startSeconds: request.start, endSeconds: rangeEnd(request, read.video) },
+          startedAt + timeoutMs - TRANSCRIPT_RETURN_MARGIN_MS,
+        )
+      const value: VideoReadValue = { path: target.displayPath, ...read, ...said }
       if (exec.parent !== undefined) {
         exec.deferContext(createUserMessage({
           content: videoReadContent(value, canTranscribe),

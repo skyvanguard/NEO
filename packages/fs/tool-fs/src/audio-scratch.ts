@@ -41,9 +41,14 @@ const SOUND_BYTES_PER_SECOND = SPEECH_SAMPLE_RATE * 2
 /** Bytes of the header a WAV file of plain samples starts with. */
 const WAV_HEADER_BYTES = 44
 
-/** The error of a scratch file the host would not keep; the host's own error is its cause. */
-function scratchError(cause: unknown): Error {
-  return new Error('read_audio could not keep the sound to transcribe in a scratch file', { cause })
+/**
+ * The error of a scratch file the host would not keep; the host's own error is its cause.
+ * @param tool - the tool the sound is kept for, which the error names.
+ * @param cause - what the host said.
+ * @returns the error to throw.
+ */
+function scratchError(tool: string, cause: unknown): Error {
+  return new Error(`${tool} could not keep the sound to transcribe in a scratch file`, { cause })
 }
 
 /**
@@ -100,29 +105,34 @@ export class SpeechScratch {
   /** Bytes of sound kept so far. */
   private soundBytes = 0
 
+  /** The tool the sound is kept for, named by the error of a host that refuses the file. */
+  private readonly tool: string
+
   /** What went wrong keeping the sound, once something did. */
   private refused: Error | undefined
 
-  private constructor(path: string, file: FileHandle, limitBytes: number) {
+  private constructor(path: string, file: FileHandle, limitBytes: number, tool: string) {
     this.path = path
     this.file = file
     this.limitBytes = limitBytes
+    this.tool = tool
   }
 
   /**
    * Make the file, empty.
    * @param maxSeconds - the most sound it may come to hold.
+   * @param tool - the tool the sound is kept for: `read_audio`, or `read_video` for the sound of a range it samples.
    * @returns the file, open for the sound.
    */
-  static async open(maxSeconds: number): Promise<SpeechScratch> {
+  static async open(maxSeconds: number, tool: string): Promise<SpeechScratch> {
     // Resolved here: the program that reads the file runs in another directory than the harness.
     const path = join(resolve(tmpdir()), `neo-read-audio-${randomUUID()}.wav`)
     try {
       // `wx` makes the file and fails when the name is taken, by a link too. The mode keeps other users out; Windows
       // has no such mode, and there the user's own temporary directory does.
-      return new SpeechScratch(path, await open(path, 'wx', 0o600), Math.ceil(maxSeconds * SOUND_BYTES_PER_SECOND))
+      return new SpeechScratch(path, await open(path, 'wx', 0o600), Math.ceil(maxSeconds * SOUND_BYTES_PER_SECOND), tool)
     } catch (error: unknown) {
-      throw scratchError(error)
+      throw scratchError(tool, error)
     }
   }
 
@@ -141,7 +151,7 @@ export class SpeechScratch {
     try {
       await writeAll(this.file, chunk, WAV_HEADER_BYTES + this.soundBytes)
     } catch (error: unknown) {
-      this.refused = scratchError(error)
+      this.refused = scratchError(this.tool, error)
       return false
     }
     this.soundBytes += chunk.byteLength
@@ -157,7 +167,7 @@ export class SpeechScratch {
       await writeAll(this.file, wavHeader(this.soundBytes), 0)
       await this.file.close()
     } catch (error: unknown) {
-      throw scratchError(error)
+      throw scratchError(this.tool, error)
     }
     return this.soundBytes / SOUND_BYTES_PER_SECOND
   }

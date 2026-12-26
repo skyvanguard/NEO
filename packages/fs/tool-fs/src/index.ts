@@ -16,7 +16,7 @@ import { applyListDirTool } from './list-dir.ts'
 import { applyReadImageTool } from './read-image.ts'
 import { applyReadVideoTool, VIDEO_DEFAULT_CUT_SEARCH_SECONDS, VIDEO_MAX_CUT_SEARCH_SECONDS } from './read-video.ts'
 import { applyReadAudioTool, AUDIO_DEFAULT_MAX_SECONDS, AUDIO_DEFAULT_THREADS, AUDIO_MAX_SECONDS } from './read-audio.ts'
-import type { ReadAudioOptions } from './read-audio.ts'
+import type { SpeechOptions } from './audio-speech.ts'
 import { applyAttachFileTool } from './attach-file.ts'
 import { READ_MAX_BYTES, READ_MAX_LINE_LENGTH } from './read-render.ts'
 import { FsSandboxController } from './sandbox.ts'
@@ -82,11 +82,11 @@ function assertPositiveInteger(name: string, value: number): void {
 }
 
 /**
- * What `read_audio` is given, for a deployment that configured speech recognition.
+ * What the tools that transcribe are given, for a deployment that configured speech recognition.
  * @param config - the resolved plugin config.
  * @returns the recognizer and the bound of one call; undefined when the deployment names no model.
  */
-function speechOptions(config: ResolvedConfig): ReadAudioOptions | undefined {
+function speechOptions(config: ResolvedConfig): SpeechOptions | undefined {
   const { speechModel, speechVadModel, speechProgram } = config
   if (speechModel === undefined && speechVadModel === undefined) return undefined
   // A recognizer without its voice detector, or the reverse, transcribes nothing: say so when the plugin loads.
@@ -149,7 +149,7 @@ export function apply(ctx: Context, config: Config): void {
   // read_video needs both a durable home for its frames and a way to run
   // ffmpeg; whether ffmpeg is installed is only known when a call runs it.
   ctx.inject(['attachments', 'subprocess'], (videoCtx) => {
-    applyReadVideoTool(videoCtx, { canTranscribe: speech !== undefined, cutSearchSeconds: resolved.videoCutSearchSeconds })
+    applyReadVideoTool(videoCtx, { ...speech === undefined ? {} : { speech }, cutSearchSeconds: resolved.videoCutSearchSeconds })
   })
   // read_audio returns text, so it needs no attachment store: a way to run ffmpeg and the recognizer, and a
   // deployment that says where the recognizer's models are.

@@ -1,5 +1,5 @@
 /**
- * The scratch file `read_audio` keeps a stretch of sound in, over the real
+ * The scratch file a transcription keeps a stretch of sound in, over the real
  * filesystem: what it holds once complete, how much it takes, that it is made
  * only where nothing is, and that a host that refuses it is reported instead
  * of followed. A host that writes or closes a file in an unusual way is played
@@ -91,8 +91,8 @@ function samples(seconds: number): Buffer {
 describe('a scratch file', () => {
   it('is made empty in the temporary directory, under a name of its own, for its user alone', async () => {
     useTempDir(scratchDir)
-    const first = await SpeechScratch.open(10)
-    const second = await SpeechScratch.open(10)
+    const first = await SpeechScratch.open(10, 'read_audio')
+    const second = await SpeechScratch.open(10, 'read_audio')
     try {
       expect(dirname(first.path)).toBe(scratchDir)
       expect(basename(first.path)).toMatch(/^neo-read-audio-[\da-f-]{36}\.wav$/)
@@ -110,7 +110,7 @@ describe('a scratch file', () => {
 
   it('holds the sound it took as a WAV file a program can read, however the sound arrived', async () => {
     useTempDir(scratchDir)
-    const scratch = await SpeechScratch.open(10)
+    const scratch = await SpeechScratch.open(10, 'read_audio')
     const sound = samples(1.5)
     try {
       expect(await scratch.take(sound.subarray(0, 7))).toBe(true)
@@ -138,7 +138,7 @@ describe('a scratch file', () => {
   it('is made at a whole path, wherever the temporary directory is given from', async () => {
     // The program that reads the file runs in another directory than the harness.
     useTempDir(relative(process.cwd(), scratchDir))
-    const scratch = await SpeechScratch.open(1)
+    const scratch = await SpeechScratch.open(1, 'read_audio')
     try {
       expect(scratch.path).toBe(join(scratchDir, basename(scratch.path)))
     } finally {
@@ -149,7 +149,7 @@ describe('a scratch file', () => {
   it('holds all of the sound on a host that takes its writes a piece at a time', async () => {
     useTempDir(scratchDir)
     hostQuirk.value = takingAtMost(30)
-    const scratch = await SpeechScratch.open(1)
+    const scratch = await SpeechScratch.open(1, 'read_audio')
     try {
       const sound = samples(0.1)
       expect(await scratch.take(sound)).toBe(true)
@@ -167,7 +167,7 @@ describe('a scratch file', () => {
 
   it('holds a file of no sound at all', async () => {
     useTempDir(scratchDir)
-    const scratch = await SpeechScratch.open(1)
+    const scratch = await SpeechScratch.open(1, 'read_audio')
     try {
       expect(await scratch.finish()).toBe(0)
       const file = await readFile(scratch.path)
@@ -180,7 +180,7 @@ describe('a scratch file', () => {
 
   it('takes as much sound as it was made for and not a byte more', async () => {
     useTempDir(scratchDir)
-    const scratch = await SpeechScratch.open(1)
+    const scratch = await SpeechScratch.open(1, 'read_audio')
     try {
       expect(await scratch.take(samples(0.75))).toBe(true)
       // What would overflow it is refused whole, and what still fits after that is taken.
@@ -198,12 +198,12 @@ describe('a scratch file', () => {
 
   it('is removed once and for all, whatever state it is in', async () => {
     useTempDir(scratchDir)
-    const untouched = await SpeechScratch.open(1)
+    const untouched = await SpeechScratch.open(1, 'read_audio')
     await untouched.remove()
     await untouched.remove()
     expect(existsSync(untouched.path)).toBe(false)
 
-    const complete = await SpeechScratch.open(1)
+    const complete = await SpeechScratch.open(1, 'read_audio')
     await complete.take(samples(0.1))
     await complete.finish()
     await complete.remove()
@@ -221,7 +221,7 @@ describe('a scratch file', () => {
       }
       return file
     }
-    const scratch = await SpeechScratch.open(1)
+    const scratch = await SpeechScratch.open(1, 'read_audio')
     await scratch.take(samples(0.1))
     await expect(scratch.remove()).resolves.toBeUndefined()
     expect(existsSync(scratch.path)).toBe(false)
@@ -229,7 +229,7 @@ describe('a scratch file', () => {
 
   it('leaves alone what was put in its place, and says nothing of it', async () => {
     useTempDir(scratchDir)
-    const scratch = await SpeechScratch.open(1)
+    const scratch = await SpeechScratch.open(1, 'read_audio')
     await scratch.finish()
     await rm(scratch.path)
     await mkdir(scratch.path)
@@ -242,7 +242,7 @@ describe('a scratch file', () => {
 describe('a host that refuses the scratch file', () => {
   it('reports a file that cannot be made', async () => {
     useTempDir(join(scratchDir, 'no-such-directory'))
-    const failure = await SpeechScratch.open(1).then(() => undefined, (error: unknown) => error as Error)
+    const failure = await SpeechScratch.open(1, 'read_audio').then(() => undefined, (error: unknown) => error as Error)
     expect(failure?.message).toBe(REFUSED)
     expect((failure?.cause as NodeJS.ErrnoException).code).toBe('ENOENT')
   })
@@ -250,10 +250,10 @@ describe('a host that refuses the scratch file', () => {
   it('does not take the place of a file that is already there', async () => {
     useTempDir(scratchDir)
     fixedId.value = 'taken'
-    const first = await SpeechScratch.open(1)
+    const first = await SpeechScratch.open(1, 'read_audio')
     try {
       await first.take(samples(0.1))
-      const failure = await SpeechScratch.open(1).then(() => undefined, (error: unknown) => error as Error)
+      const failure = await SpeechScratch.open(1, 'read_audio').then(() => undefined, (error: unknown) => error as Error)
       expect(failure?.message).toBe(REFUSED)
       expect((failure?.cause as NodeJS.ErrnoException).code).toBe('EEXIST')
       // The file that was there is as it was.
@@ -271,21 +271,21 @@ describe('a host that refuses the scratch file', () => {
     const target = join(scratchDir, 'somebody-elses-file')
     await writeFile(target, 'untouched')
     await symlink(target, join(scratchDir, 'neo-read-audio-linked.wav'))
-    await expect(SpeechScratch.open(1)).rejects.toThrow(REFUSED)
+    await expect(SpeechScratch.open(1, 'read_audio')).rejects.toThrow(REFUSED)
     expect(await readFile(target, 'utf8')).toBe('untouched')
 
     // A link to nothing is not followed either: no file appears where it points.
     const nowhere = join(scratchDir, 'not-there-yet')
     fixedId.value = 'dangling'
     await symlink(nowhere, join(scratchDir, 'neo-read-audio-dangling.wav'))
-    await expect(SpeechScratch.open(1)).rejects.toThrow(REFUSED)
+    await expect(SpeechScratch.open(1, 'read_audio')).rejects.toThrow(REFUSED)
     expect(existsSync(nowhere)).toBe(false)
   })
 
   it('gives up on a host that takes none of a write and fails nothing', async () => {
     useTempDir(scratchDir)
     hostQuirk.value = takingAtMost(0)
-    const scratch = await SpeechScratch.open(1)
+    const scratch = await SpeechScratch.open(1, 'read_audio')
     try {
       expect(await scratch.take(samples(0.1))).toBe(false)
       expect(scratch.failure?.message).toBe(REFUSED)
@@ -296,9 +296,20 @@ describe('a host that refuses the scratch file', () => {
     }
   })
 
+  it('names the tool the sound was kept for, which is not always read_audio', async () => {
+    useTempDir(join(scratchDir, 'no-such-directory'))
+    await expect(SpeechScratch.open(1, 'read_video')).rejects.toThrow('read_video could not keep the sound to transcribe in a scratch file')
+    useTempDir(scratchDir)
+    const scratch = await SpeechScratch.open(1, 'read_video')
+    await scratch.remove()
+    expect(await scratch.take(samples(0.1))).toBe(false)
+    expect(scratch.failure?.message).toBe('read_video could not keep the sound to transcribe in a scratch file')
+    await expect(scratch.finish()).rejects.toThrow('read_video could not keep the sound to transcribe in a scratch file')
+  })
+
   it('remembers a write the host refused, stops taking sound, and cannot be completed', async () => {
     useTempDir(scratchDir)
-    const scratch = await SpeechScratch.open(1)
+    const scratch = await SpeechScratch.open(1, 'read_audio')
     expect(await scratch.take(samples(0.1))).toBe(true)
     // The file is closed under it, as a host out of room or a pulled disk would leave it: unwritable.
     await scratch.remove()

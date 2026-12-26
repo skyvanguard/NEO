@@ -52,7 +52,10 @@ describe('where the frames of a read are placed', () => {
       '-f', 'null', '-',
     ])
     expect(search.stdio).toEqual({ stdin: 'ignore', stdout: 'pipe', stderr: { maxBytes: 4 * 1024 } })
-    expect(search.signal).toBe(testToolSignal)
+    // A signal of the search's own: it ends with the call, and at the time the search is given.
+    expect(search.signal).toBeInstanceOf(AbortSignal)
+    expect(search.signal).not.toBe(testToolSignal)
+    expect(search.signal?.aborted).toBe(false)
   })
 
   it('puts a frame in every shot, and the frames left over in the longer shots', async () => {

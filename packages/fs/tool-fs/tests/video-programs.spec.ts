@@ -391,9 +391,13 @@ describe('a search for picture changes that does not reach the end of the range'
     expect((await readVideo(ctx, { file_path: 'clip.mp4', frames: 2 })).isError).toBe(false)
     const given = timers.mock.calls.map(([, ms]) => ms).filter((ms): ms is number => typeof ms === 'number' && ms > 1000)
     timers.mockRestore()
-    expect(given).toHaveLength(1)
-    expect(given[0]).toBeGreaterThan(VIDEO_TIMEOUT_MS / 2 - 5000)
-    expect(given[0]).toBeLessThanOrEqual(VIDEO_TIMEOUT_MS / 2)
+    // Two times are set: the one the frames have as a whole, and within it the one of the search.
+    expect(given).toHaveLength(2)
+    const [frames, search] = given as [number, number]
+    expect(frames).toBeGreaterThan(VIDEO_TIMEOUT_MS - 5000)
+    expect(frames).toBeLessThanOrEqual(VIDEO_TIMEOUT_MS)
+    expect(search).toBeGreaterThan(VIDEO_TIMEOUT_MS / 2 - 5000)
+    expect(search).toBeLessThanOrEqual(VIDEO_TIMEOUT_MS / 2)
     expect(warn).not.toHaveBeenCalled()
   })
 
