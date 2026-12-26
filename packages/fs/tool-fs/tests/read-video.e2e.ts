@@ -4,13 +4,19 @@
  * here with ffmpeg's built-in sources and encoders, so no binary fixture is
  * checked in. The suite skips itself on a host without ffmpeg; the last test
  * also needs a live image-capable model (`LLM_API_KEY`, `LLM_BASE_URL`).
+ *
+ * The tests of what is said in a range run the real ffmpeg over the sound and
+ * a program that is no recognizer; the ones that need words written down need
+ * the recognizer `read-audio.e2e.ts` does (`SPEECH_MODEL`, `SPEECH_VAD_MODEL`,
+ * `SPEECH_PROGRAM` when it is not on `PATH`) and skip themselves without it,
+ * and the last of them needs `SPEECH_SAMPLE` and `SPEECH_SAMPLE_WORD` too.
  */
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import type { ExecFileSyncOptions } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { extname, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Context } from '@neo/cordis'
 import AgentLoop from '@neo/agent-loop'
@@ -30,6 +36,14 @@ import * as ToolFs from '@neo/tool-fs'
 import { waitForIdle } from './harness.ts'
 
 const HAS_FFMPEG = spawnSync('ffmpeg', ['-version']).status === 0 && spawnSync('ffprobe', ['-version']).status === 0
+
+const SPEECH_PROGRAM = process.env.SPEECH_PROGRAM ?? 'sherpa-onnx-vad-with-offline-asr'
+const SPEECH_MODEL = process.env.SPEECH_MODEL
+const SPEECH_VAD_MODEL = process.env.SPEECH_VAD_MODEL
+const SPEECH_SAMPLE = process.env.SPEECH_SAMPLE
+const SPEECH_SAMPLE_WORD = process.env.SPEECH_SAMPLE_WORD
+const CAN_LISTEN = HAS_FFMPEG && SPEECH_MODEL !== undefined && SPEECH_VAD_MODEL !== undefined && spawnSync(SPEECH_PROGRAM, ['--help']).error === undefined
+const HAS_SAMPLE = CAN_LISTEN && SPEECH_SAMPLE !== undefined && SPEECH_SAMPLE_WORD !== undefined
 
 /** A route that declares image input; these tests never generate. */
 class VisionRoute extends LlmAdapter {
@@ -140,7 +154,15 @@ beforeAll(async () => {
   const whole = await readFile(join(dir, 'pattern.mkv'))
   await writeFile(join(dir, 'cut.mkv'), whole.subarray(0, Math.floor(whole.length * 0.6)))
   await writeFile(join(dir, 'playlist.mp4'), '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nfile:///etc/hostname\n#EXT-X-ENDLIST\n')
-}, 60_000)
+  if (!HAS_SAMPLE) return
+  // The first twenty seconds of someone speaking under a picture, starting five seconds into the video.
+  const sample = `talk${extname(SPEECH_SAMPLE).toLowerCase()}`
+  await copyFile(SPEECH_SAMPLE, join(dir, sample))
+  ffmpeg(
+    '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=10:d=25', '-itsoffset', '5', '-t', '20', '-i', sample,
+    '-map', '0:v', '-map', '1:a', '-c:v', 'mpeg4', '-q:v', '5', '-c:a', 'pcm_s16le', 'spoken.mkv',
+  )
+}, 120_000)
 
 afterAll(async () => {
   if (!HAS_FFMPEG) return
@@ -462,6 +484,99 @@ describe.skipIf(!HAS_FFMPEG)('read_video over the real ffmpeg', () => {
     expect(tooLarge.frames).toEqual([])
     await strict.fiber.dispose()
   })
+})
+
+/** A deployment that names `program` as its recognizer, and models that are not there. */
+function speechConfig(program: string, speechMaxSeconds = 600): ToolFs.Config {
+  return { speechProgram: program, speechModel: join(dir, 'no-model'), speechVadModel: join(dir, 'no-vad.onnx'), speechMaxSeconds }
+}
+
+describe.skipIf(!HAS_FFMPEG)('what is said in the range of a read, over the real ffmpeg', () => {
+  it('returns the frames and says that the host has no recognizer', async () => {
+    const ctx = await toolStack({}, speechConfig('no-such-recognizer-on-this-host'))
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'colours.mp4', frames: 3 })
+    expect(isError).toBe(false)
+    expect(frames).toHaveLength(3)
+    expect(text).toContain([
+      'mpeg4 video, 320x240 px, 10 fps, 6 s, with an audio track',
+      `Picture changes found at 2 s, 4 s (2 in all); ${PER_SHOT}`,
+      'What is said was not transcribed: the speech recognizer "no-such-recognizer-on-this-host" was not found on the host.',
+      `${framesFollow(3)}\n1. 1 s\n2. 3 s\n3. 5 s\n</content>`,
+    ].join('\n'))
+    await ctx.fiber.dispose()
+  })
+
+  it('gets the sound of the range out of the file, and returns the frames when what it is handed to fails', async () => {
+    // Node is no recognizer: it ends at once over the arguments one takes. By then ffmpeg has decoded the sound of
+    // the range into the scratch file, under the guards of the video.
+    const ctx = await toolStack({}, speechConfig(process.execPath))
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'colours.mp4', start: 1, end: 5, frames: 2 })
+    expect(isError).toBe(false)
+    expect(frames).toHaveLength(2)
+    // The last line node wrote: the last of the arguments it does not know.
+    expect(text).toMatch(/\nWhat is said was not transcribed: the speech recognizer failed \(.*bad option: --num-threads=4\)\.\n2 frames /)
+    expect(text).toContain('\n1. 1.5 s\n2. 3.5 s\n</content>')
+    expect(await Promise.all(frames.map(frame => colourOf(ctx, frame)))).toEqual(['red', 'green'])
+    await ctx.fiber.dispose()
+  })
+
+  it('starts nothing for a video without sound, a range over the bound, or a call that asks for the frames alone', async () => {
+    const ctx = await toolStack({}, speechConfig('no-such-recognizer-on-this-host', 2))
+    const mute = await readVideo(ctx, { file_path: 'pattern.mkv', frames: 2 })
+    expect(mute.isError).toBe(false)
+    expect(mute.text).toContain(`640x360 px, 10 fps, 3 s, no audio track\n${NO_CHANGE}\n${framesFollow(2)}\n`)
+
+    const long = await readVideo(ctx, { file_path: 'colours.mp4', frames: 3 })
+    expect(long.isError).toBe(false)
+    expect(long.frames).toHaveLength(3)
+    expect(long.text).toContain(
+      'What is said was not transcribed: the range is longer than the 2 s one call transcribes. Narrow the range, or call read_audio for the sound alone.\n'
+      + framesFollow(3),
+    )
+
+    const alone = await readVideo(ctx, { file_path: 'colours.mp4', start: 0, end: 2, frames: 1, transcript: false })
+    expect(alone.text).toContain(`6 s, with an audio track (not included; read_audio transcribes it)\n${ONE_FRAME}\n1. 1 s\n</content>`)
+    await ctx.fiber.dispose()
+  })
+})
+
+describe.skipIf(!CAN_LISTEN)('what is said in the range of a read, over the real recognizer', () => {
+  /** The deployment of these tests: the recognizer the host has. */
+  function listening(): ToolFs.Config {
+    return { speechProgram: SPEECH_PROGRAM, speechModel: SPEECH_MODEL as string, speechVadModel: SPEECH_VAD_MODEL as string }
+  }
+
+  it('says that nothing is said in a video whose sound holds no speech', async () => {
+    const ctx = await toolStack({}, listening())
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'colours.mp4', frames: 3 })
+    expect(isError).toBe(false)
+    expect(frames).toHaveLength(3)
+    expect(text).toMatch(/with an audio track\nPicture changes found at[^\n]+\nNo speech was found from 0 s to 6(\.0\d*)? s\.\n3 frames /)
+    expect(text).toContain(`${framesFollow(3)}\n1. 1 s\n2. 3 s\n3. 5 s\n</content>`)
+    await ctx.fiber.dispose()
+  }, 120_000)
+
+  it.skipIf(!HAS_SAMPLE)('lists what is said among the frames, each line at the second of the video it starts', async () => {
+    const ctx = await toolStack({}, listening())
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'spoken.mkv', frames: 5 })
+    expect(isError).toBe(false)
+    expect(frames).toHaveLength(5)
+    expect(text.toLowerCase()).toContain((SPEECH_SAMPLE_WORD as string).toLowerCase())
+    expect(text).toContain('Below, by time: the frames, numbered, and what is said from 0 s to 25 s, each line in brackets at the second it starts:\n')
+    const listed = text.slice(text.indexOf('second it starts:\n')).split('\n').slice(1, -1)
+    // Every line is a frame or a line of speech, and the list runs in the order of the video.
+    const seconds = listed.map((line) => {
+      const at = /^(?:\[(\d+(?:\.\d+)?)\] |\d+\. (\d+(?:\.\d+)?) s)/.exec(line)
+      expect(at, line).not.toBeNull()
+      return Number(at?.[1] ?? at?.[2])
+    })
+    expect(seconds).toEqual(seconds.toSorted((one, other) => one - other))
+    expect(listed.filter(line => /^\d+\. /.test(line))).toHaveLength(5)
+    // The sound starts five seconds into the video, and so does what is said.
+    const firstLine = Number(/^\[(\d+(?:\.\d+)?)\] /m.exec(text)?.[1])
+    expect(firstLine).toBeGreaterThanOrEqual(5)
+    await ctx.fiber.dispose()
+  }, 300_000)
 })
 
 describe.skipIf(!HAS_FFMPEG || !process.env.LLM_API_KEY)('read_video with a live model', () => {
