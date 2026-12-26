@@ -6,8 +6,9 @@
  * may be made. `video-programs.ts` has ffmpeg put a sheet together, and
  * `video-overview.ts` stores the sheets and tells of them.
  *
- * All the thumbnails of a read are cut to one size: ffmpeg's `tile` starts a
- * sheet over, without a word, when it is handed a picture of another size.
+ * All the thumbnails of a read are cut to one size, and encoded in one pixel
+ * format: ffmpeg's `tile` starts a sheet over, without a word, when it is
+ * handed a picture that differs from the one before in either.
  * @module @neo/tool-fs/src/video-sheets
  */
 

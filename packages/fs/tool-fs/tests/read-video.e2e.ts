@@ -68,6 +68,8 @@ let hasTurnedClip = false
 let hasHeldClip = false
 /** True when the last frame of the pattern clip was found where ffprobe says it is, and wiped. */
 let hasWipedClip = false
+/** True when this ffmpeg could write the clip whose pixel format changes part way. */
+let hasMixedClip = false
 
 function ffmpeg(...args: string[]): void {
   execFileSync('ffmpeg', ['-nostdin', '-v', 'error', '-y', ...args], { cwd: dir, stdio: ['ignore', 'ignore', 'pipe'] })
@@ -156,6 +158,16 @@ beforeAll(async () => {
     hasHeldClip = true
   } catch {
     // ffmpeg before 5.1 has no -fps_mode; the held-picture test skips itself.
+  }
+  try {
+    // Two seconds of red stored 4:2:0 and two of green stored 4:4:4, as one stream: the decoder changes its pixel format at 2 s.
+    ffmpeg(...colour('red'), '-c:v', 'libx264', '-pix_fmt', 'yuv420p', 'mixed-1.ts')
+    ffmpeg(...colour('green'), '-c:v', 'libx264', '-pix_fmt', 'yuv444p', 'mixed-2.ts')
+    await writeFile(join(dir, 'mixed.txt'), 'file \'mixed-1.ts\'\nfile \'mixed-2.ts\'\n')
+    ffmpeg('-f', 'concat', '-safe', '0', '-i', 'mixed.txt', '-c', 'copy', 'mixed.mkv')
+    hasMixedClip = true
+  } catch {
+    // An ffmpeg without libx264, or whose libx264 writes no 4:4:4; the test of that clip skips itself.
   }
   ffmpeg('-f', 'lavfi', '-i', 'color=c=red:s=320x240:r=1:d=1', '-frames:v', '1', '-c:v', 'mpeg4', '-q:v', '2', 'single.mkv')
   // Nine shots of very different lengths: evenly spaced frames land in the long ones.
@@ -620,6 +632,25 @@ describe.skipIf(!HAS_FFMPEG)('an overview read over the real ffmpeg', () => {
     const places = [[0, 0], [0, 1], [0, 2], [0, 3], [1, 0], [1, 1]] as const
     const pictures = places.map(([row, column]) => ({ ...tileAt(thumbnail, row, column).picture, width: 32 }))
     expect(await Promise.all(pictures.map(picture => colourOf(ctx, frames[0]!, picture)))).toEqual(['green', 'green', 'green', 'green', 'green', 'black'])
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps every thumbnail of a video whose pixel format changes part way', async (test) => {
+    if (!hasMixedClip) test.skip()
+    const ctx = await toolStack()
+    const { isError, text, frames } = await readVideo(ctx, { file_path: 'mixed.mkv', frames: 4, overview: true })
+    expect(isError).toBe(false)
+    expect(text).toContain('h264 video, 320x240 px, 10 fps, 4 s, no audio track\n')
+    expect(text).toContain('Their times, by row:\nrow 1: 0.5 s, 1.5 s, 2.5 s, 3.5 s\n</content>')
+    expect(frames.map(frame => [frame.width, frame.height])).toEqual([[4 * 320 + 5 * 4, 260 + 2 * 4]])
+    // Thumbnails encoded as their pictures are stored would be 4:2:0 and then 4:4:4. Handed those, ffmpeg starts the
+    // sheet over at the third and exits with 0: the two green ones in the first two cells, and nothing in the others.
+    const colours = await Promise.all([0, 1, 2, 3].map(column => colourOf(ctx, frames[0]!, tileAt(WHOLE, 0, column).picture)))
+    expect(colours).toEqual(['red', 'red', 'green', 'green'])
+    // A read by frames returns each picture as it is stored, on either side of the change.
+    const byFrames = await readVideo(ctx, { file_path: 'mixed.mkv', frames: 2 })
+    expect(byFrames.isError).toBe(false)
+    expect(await Promise.all(byFrames.frames.map(frame => colourOf(ctx, frame)))).toEqual(['red', 'green'])
     await ctx.fiber.dispose()
   })
 

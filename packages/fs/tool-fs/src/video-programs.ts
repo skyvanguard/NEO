@@ -217,6 +217,14 @@ export async function findCuts(job: MediaJob, start: number, end: number, maxMs:
 const FRAME_PIXEL_FORMATS = 'yuvj420p|yuvj422p|yuvj444p'
 
 /**
+ * The one pixel format every thumbnail of a sheet is encoded in, whatever the picture it was cut from. `tile` lays
+ * out the pictures of one size and one pixel format: handed one that differs in either, ffmpeg sets its filters up
+ * anew and the sheet starts over. A JPEG takes the chroma of its picture, so the thumbnails of a video whose pixel
+ * format changes part way, 4:2:0 to 4:4:4 say, would otherwise differ.
+ */
+const THUMBNAIL_PIXEL_FORMAT = 'yuvj420p'
+
+/**
  * The filters that scale a frame and write its time above it.
  * @param text - the time, as the list ahead of the images writes it.
  * @param size - what bounds the image, or the one size the frame is cut to with others.
@@ -224,8 +232,10 @@ const FRAME_PIXEL_FORMATS = 'yuvj420p|yuvj422p|yuvj444p'
  */
 function frameFilters(text: string, size: FrameSize | UniformCut): string {
   if ('canvas' in size) {
-    // An exact size, not one that follows the picture ffmpeg decodes: every frame cut this way comes out the same.
-    return `scale=w=${size.picture.width}:h=${size.picture.height},${timeLabel(text, size.picture.width, size.canvas).filters}`
+    // An exact size, one pixel format and square pixels, none of which follows the picture ffmpeg decodes: every frame
+    // cut this way comes out alike.
+    const scaled = `scale=w=${size.picture.width}:h=${size.picture.height},format=${THUMBNAIL_PIXEL_FORMAT},setsar=1`
+    return `${scaled},${timeLabel(text, size.picture.width, size.canvas).filters}`
   }
   const bounds = { maxPixels: size.maxPixels, maxSide: JPEG_MAX_SIDE }
   const width = fitLabelledWidth(text, size.video, Math.min(size.width, size.video.width), bounds)
@@ -276,9 +286,10 @@ export async function grabFrame(job: MediaJob, sample: FrameSample, size: FrameS
  * Put thumbnails on one sheet: a grid filled left to right and top to bottom,
  * with as many rows as they need. ffmpeg reads them from its standard input,
  * one JPEG after another, and may open nothing else. The thumbnails have to be
- * of one size: handed one of another, ffmpeg starts the sheet over and says
- * nothing. A sheet made from part of its input is refused, whatever ffmpeg's
- * exit code says: it would show fewer thumbnails than the read lists.
+ * of one size and one pixel format: handed one that differs in either, ffmpeg
+ * starts the sheet over, says nothing and exits with 0. A sheet made from part
+ * of its input is refused, whatever ffmpeg's exit code says: it would show
+ * fewer thumbnails than the read lists.
  * @param job - the programs, guards and refusal wording of this call.
  * @param thumbnails - the JPEG bytes of each thumbnail, in the order they are read on the sheet; one at least, and
  *   no more than a sheet holds.

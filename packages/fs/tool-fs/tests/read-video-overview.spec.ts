@@ -37,6 +37,18 @@ function opening(path: string): string[] {
   return [`<path>${path}</path>`, '<type>video</type>', '<content>', 'h264 video, 640x360 px, 25 fps, 60 s, no audio track', NO_CHANGE]
 }
 
+/**
+ * Check that every thumbnail is cut to one size: its picture scaled to that size exactly, converted to the one pixel
+ * format with square pixels, and laid under its band on one canvas.
+ * @param filters - the filters of each thumbnail.
+ * @param picture - the width and height every picture is scaled to.
+ * @param canvas - the width and height of every thumbnail, band included.
+ */
+function expectCut(filters: readonly string[], picture: readonly [number, number], canvas: readonly [number, number]): void {
+  const cut = `scale=w=${picture[0]}:h=${picture[1]},format=yuvj420p,setsar=1,pad=w=${canvas[0]}:h=${canvas[1]}:x=0:y=20:color=black,drawbox=`
+  for (const filter of filters) expect(filter.slice(0, cut.length)).toBe(cut)
+}
+
 /** The filters of every frame decoded so far, in order. */
 function filtersOf(subprocess: FakeSubprocess): string[] {
   return subprocess.spawns.filter(isGrab).map(spec => spec.argv[spec.argv.indexOf('-vf') + 1] as string)
@@ -155,7 +167,7 @@ describe('an overview read', () => {
     // Every thumbnail is a frame with its time above it, scaled to 320 by 180 on a canvas with room for the band.
     const filters = filtersOf(subprocess)
     expect(filters).toHaveLength(16)
-    for (const filter of filters) expect(filter).toMatch(/^scale=w=320:h=180,pad=w=320:h=200:x=0:y=20:color=black,drawbox=/)
+    expectCut(filters, [320, 180], [320, 200])
     // ffmpeg reads the thumbnails from its standard input, under the cap, and may open nothing else.
     const tiling = subprocess.spawns.filter(isTiling)
     expect(tiling.map(spec => [...spec.argv])).toEqual([[
@@ -269,7 +281,7 @@ describe('an overview read', () => {
     // A quarter of 1920, which the 640 pixels of the picture allow.
     const wide = await readVideo(ctx, { file_path: 'clip.mp4', overview: true, frames: 2, width: 1920 })
     expect(wide.isError).toBe(false)
-    for (const filter of filtersOf(subprocess)) expect(filter).toMatch(/^scale=w=480:h=270,pad=w=480:h=292:x=0:y=20:color=black,/)
+    expectCut(filtersOf(subprocess), [480, 270], [480, 292])
   })
 
   it('cuts every thumbnail to one size, wide enough for the longest of their times', async () => {
@@ -281,7 +293,7 @@ describe('an overview read', () => {
     expect(text(result)).toContain('row 1: 2.5 s, 7.5 s, 12.5 s, 17.5 s\n')
     const filters = filtersOf(subprocess)
     expect(filters).toHaveLength(4)
-    for (const filter of filters) expect(filter).toMatch(/^scale=w=40:h=22,pad=w=48:h=44:x=0:y=20:color=black,/)
+    expectCut(filters, [40, 22], [48, 44])
   })
 
   it('never makes a thumbnail wider than the picture of the video', async () => {
@@ -294,7 +306,7 @@ describe('an overview read', () => {
     subprocess.handler = clipWith(Array.from({ length: 60 }, (_, second) => second), 0, small)
     const result = await readVideo(ctx, { file_path: 'clip.mp4', overview: true, frames: 2 })
     expect(result.isError).toBe(false)
-    for (const filter of filtersOf(subprocess)) expect(filter).toMatch(/^scale=w=200:h=100,pad=w=200:h=120:x=0:y=20:color=black,/)
+    expectCut(filtersOf(subprocess), [200, 100], [200, 120])
   })
 
   it('leaves out a frame the decoder gives no picture for, and refuses when none gives one', async () => {
@@ -367,8 +379,7 @@ describe('the limits of an overview, which are those of its sheets', () => {
     // Both sheets hold thumbnails of that one size, though the second would fit wider ones.
     const filters = filtersOf(subprocess)
     expect(filters).toHaveLength(20)
-    const sized = `scale=w=${cut.picture.width}:h=${cut.picture.height},pad=w=${cut.canvas.width}:h=${cut.canvas.height}:x=0:y=20:color=black,`
-    for (const filter of filters) expect(filter.startsWith(sized)).toBe(true)
+    expectCut(filters, [cut.picture.width, cut.picture.height], [cut.canvas.width, cut.canvas.height])
   })
 
   it('surfaces what the attachment store says about a sheet it rejects', async () => {
