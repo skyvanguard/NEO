@@ -54,9 +54,12 @@ function rejected(detail: string): LlmError {
 }
 
 /**
- * Text as it leaves for the provider. pi-ai removes unpaired surrogates from
- * the text it serializes because providers reject the JSON they produce; these
- * parts replace what pi-ai serialized, so they are made well-formed here.
+ * Text as it leaves for the provider. An unpaired surrogate must not leave:
+ * providers reject the JSON it produces. pi-ai removes one from the text it
+ * serializes. These parts replace what pi-ai serialized, so they are made
+ * well-formed here, by `toWellFormed()`, which replaces one with U+FFFD. The
+ * two results differ: `"a\uD800b"` is sent as `ab` in a request without a
+ * video and as `a\uFFFDb` in the video's message.
  */
 function outgoingText(text: string): string {
   return sanitizeText(text).toWellFormed()

@@ -103,7 +103,7 @@ Resolution still fails loud, naming the offending route and model, when a route 
 
 ## Video input
 
-A request may carry one video for a model that takes video. The adapter sends the whole file inside the request body, base64-encoded, in the content part a llama.cpp server reads a video from:
+A `video-watch` request carries one video for a model that takes video. The adapter sends the whole file inside the request body, base64-encoded, in the content part a llama.cpp server reads a video from:
 
 ```json
 {
@@ -123,7 +123,7 @@ A request may carry one video for a model that takes video. The adapter sends th
 }
 ```
 
-Every other field of the body is the one pi-ai builds for any request.
+Every other field of the body is the one pi-ai builds for any request. A request of any other purpose sends no video; [Where a video is accepted](#where-a-video-is-accepted) states the rule.
 
 ### Declaring a video model
 
@@ -142,11 +142,13 @@ acme-gateway:
       input: [text, image, video]
 ```
 
-Both are checked when the profile is resolved, so a declaration the adapter could not send is refused where it is written, with a message that names the route and the model:
+The declaration is checked when the profile is resolved, so one the adapter could not send is refused where it is written, with a message that names the route and the model:
 
 - `video` on a model whose `api` is not `openai-completions` fails. That is the one protocol whose request body the adapter writes a video into. The check reads the resolved protocol of each model, so it also covers a video that reaches a model through `defaultInput` or `modelOverrides`.
+- `video` on a model that does not also declare `text` fails. A video is always sent beside the text that asks about it, so a model that takes video and no text could be sent none. A model that declares `image` alone resolves as before.
 - `video` without `videoInputMaxBytes` fails. The limit has no default: what a request body may weigh depends on the endpoint and on any proxy in front of it, which nothing here can interrogate. The file travels base64-encoded, so the body grows by four thirds of the file's size.
 - `videoInputMaxBytes` that is not a positive integer fails.
+- `videoInputMaxBytes` above 268435456 (256 MiB) fails. The file is sent base64-encoded inside one JSON request body, and that body is built as one string. The longest string the runtime builds is 2^29 - 24 characters and base64 takes four characters for every three bytes, so the encoding of a file of about 384 MiB alone reaches that length. 256 MiB encodes to two thirds of it and leaves the rest of the body the other third. The maximum is what the adapter can build; it does not say an endpoint accepts a body that large.
 
 `videoInputMaxBytes` on a route where no model declares `video` is accepted and has no effect. The settings layers merge per key and cannot delete one, so a deployment whose composition sets the limit could not otherwise stop declaring `video` from the user layer.
 
@@ -154,13 +156,16 @@ pi-ai's modality union is `text | image`, so `video` never enters pi-ai's model 
 
 ### Where a video is accepted
 
-A video is sent from one position: a top-level `video` block of the last user message, the only video of the request, in a message whose other blocks are all `text` and hold some text. That is the shape of an auxiliary request, one a tool builds outside the conversation to ask about a clip. The adapter checks the position and not who built the request, because the mark the agent loop puts on its requests does not survive the copy `LlmRuntime` may hand an adapter.
+The adapter sends a video in one kind of request: one whose `GenerateOptions.purpose` is `video-watch`. A tool or service builds that request outside the conversation to ask about one clip.
 
-`stream()` rejects every other case with `LlmError('UNSUPPORTED_CONTENT')` before any provider I/O. The checks run in this order, and all but the last run before the file is read:
+In a request of any other purpose, and in one that names none, a `video` block is not model input. The adapter leaves it out the way it leaves out a `file` block: it checks nothing about the block, does not read its file, and sends the body the request has without it. The rule exists because content reaches a conversation through entries that do not filter block types: the prompt of the SDK server, the subagent prompt of the API proxy, and the content a dynamic tool's renderer returns. A `video` block that enters a session through one of them stays in its history. Leaving it out keeps every later request of that session going out, and keeps the file the block names from being sent to a provider.
+
+In a `video-watch` request the video is sent from one position: a top-level `video` block of the last user message, the only video of the request, in a message whose other blocks are all `text` and hold some text. `stream()` rejects every other case with `LlmError('UNSUPPORTED_CONTENT')` before any provider I/O. The checks run in this order, and all but the last two run before the file is read:
 
 | Case | Message |
 |---|---|
 | A video in any message but the last user message | `pi-ai video input must be in the last user message of the request; message 1 of 2 (user) carries one` |
+| The request carries no video | `pi-ai video-watch request carries no video` |
 | A video inside a tool result of that message | `pi-ai video input must be a top-level block of the last user message; a tool result in it carries one` |
 | More than one video | `pi-ai video input is limited to one video a request; the last user message carries 2` |
 | A block that is not text beside the video | `pi-ai video input is sent beside text only; its message also carries a "image" block` |
@@ -169,16 +174,21 @@ A video is sent from one position: a top-level `video` block of the last user me
 | The model's protocol is not `openai-completions` | `pi-ai model "acme-read" speaks anthropic-messages; video input is sent on openai-completions only` |
 | The model did not declare `video` | `pi-ai model "acme-read" does not support video input` |
 | No attachment service is mounted | `pi-ai video input requires the durable attachment service` |
-| The file is larger than the route's limit | `pi-ai video input of 9000000 bytes exceeds the videoInputMaxBytes of provider "acme-gateway", 8388608` |
+| The file's reference is larger than the route's limit | `pi-ai video input of 9000000 bytes exceeds the videoInputMaxBytes of provider "acme-gateway", 8388608` |
+| The stored file is larger than the route's limit | The same message, with the size of the bytes read |
 | The request body has no place for the video | `pi-ai video input could not be placed: the request body has no user message; the request was not sent` |
 
-The size check reads the attachment reference, whose byte count the attachment service verifies against the stored file on every read.
+The image checks of any request run before these. A `video-watch` request that also carries an image is refused with `pi-ai model "acme-read" does not support image input` on a model that declares no `image`, and with `pi-ai image input requires the durable attachment service` when no attachment service is mounted, whatever the table says about its video.
+
+The size is checked twice. The first check reads the attachment reference, so a file over the limit is never loaded. The second reads the bytes the store returned, which are what is sent, so the limit holds even for a store that does not verify its bytes against the reference.
+
+A file the store cannot read ends the request before any provider I/O, with the store's message and the code `UNKNOWN`. The store's own code, such as `ATTACHMENT_CORRUPT`, does not reach the finish: the seam keeps the code of a `HarnessError` only, and the store's error is not one.
 
 ### How the video reaches the body
 
-pi-ai's Context carries text and images, and its Chat Completions converter writes every non-text user item as an image. So the video's message goes through pi-ai as its text, and the video is written into the body pi-ai built. The adapter reads the file through `attachments.readFile()`, passing the caller's cancellation signal, and gives pi-ai an `onPayload` hook only for a request that carries a video and passed every check; every other request is built exactly as before.
+pi-ai's Context carries text and images, and its Chat Completions converter writes every non-text user item as an image. So the video's message goes through pi-ai as its text, and the video is written into the body pi-ai built. The adapter reads the file through `attachments.readFile()`, passing the caller's cancellation signal, and gives pi-ai an `onPayload` hook only for a `video-watch` request that passed every check; every other request is built exactly as before.
 
-The hook is `withVideoParts()` in `src/video-payload.ts`, a pure function. It replaces the content of the last `role: "user"` message of the body with the message's parts in block order — each `text` block as a `text` part, the video as one `input_video` part — and returns a new body without mutating the one pi-ai built. Empty text blocks are left out, and the text is cleaned the way the rest of the request is: control characters removed, unpaired surrogates replaced.
+The hook is `withVideoParts()` in `src/video-payload.ts`, a pure function. It replaces the content of the last `role: "user"` message of the body with the message's parts in block order — each `text` block as a `text` part, the video as one `input_video` part — and returns a new body without mutating the one pi-ai built. Empty text blocks are left out, and control characters are removed as they are everywhere else in the request. An unpaired surrogate is handled differently from the rest of the request, with the same effect for the provider. pi-ai removes one from the text it converts, and the hook replaces one with U+FFFD: `"a\uD800b"` is sent as `ab` in a request without a video and as `a\uFFFDb` in the video's message. Both are well-formed, which is what a provider needs to parse the body.
 
 A body the hook cannot write the video into makes it throw. Returning nothing would let pi-ai send the body as built, which holds the question without the video, and the model would answer about a clip it never received. A throw is the only result that stops pi-ai before it sends. pi-ai reports a hook's throw as an error that keeps the message and loses the code, so the adapter keeps the error the hook threw and raises it itself: the request ends in `UNSUPPORTED_CONTENT`, and nothing was sent.
 
@@ -258,7 +268,7 @@ Conversion preserves logical request order without adding text, while the select
 
 #### What the model sees
 
-The last user message arrives as content parts in the order of its blocks: each text block as a `text` part and the video as one `input_video` part that holds the whole file. This package adds no text. The model receives the file's own container and codec; nothing here transcodes, trims, or samples it.
+The last user message of a `video-watch` request arrives as content parts in the order of its blocks: each text block as a `text` part and the video as one `input_video` part that holds the whole file. This package adds no text. The model receives the file's own container and codec; nothing here transcodes, trims, or samples it. A `video` block in a request of any other purpose adds nothing to what the model sees: the block is left out and no text stands in for it.
 
 #### Token effect
 
@@ -293,10 +303,12 @@ Recorded response content appends to the next request and does not invalidate it
 - **One wire protocol per route** — `api` applies to the whole route, so a mixed-protocol catalog route (an OpenAI-style catalog spanning Responses and Chat Completions) cannot host a model of the other protocol, and adding a model such a route does not describe requires naming `api` and moving every model onto it. Splitting the provider across two route keys is the workaround.
 - **A modality declaration is not verified, and over-claiming outlives the turn** — nothing interrogates an endpoint for what it accepts, so a model declaring `image` its gateway does not serve is refused by the provider mid-turn rather than here. Prompt admission commits the user message durably before the request is built, so the rejected image stays in the session log: that model keeps re-sending it, and model selection refuses a switch to any text-only model. Recovery is another image-capable model, a fork before the image, or a new session; rolling an unconsumed image message back out of the log on a failed send is deferred.
 - **Video is sent on `openai-completions` only, in the part a llama.cpp server reads** — the `input_video` part was measured against a llama.cpp server and no other endpoint. The declaration is not verified, the same as an image's: an OpenAI-compatible endpoint that does not read the part answers with its own error or ignores it. Sending video on another protocol needs that protocol's own body rewrite.
-- **A video is sent whole and inline** — the adapter does not trim, transcode, or upload it. The file is held in memory as bytes and again as base64 while the body is built, so `videoInputMaxBytes` is also what bounds that memory. Producing a clip small enough is the caller's work.
+- **A video is sent whole and inline** — the adapter does not trim, transcode, or upload it. The file is held in memory as bytes and again as base64 while the body is built, so `videoInputMaxBytes` is also what bounds that memory, and it may be at most 256 MiB, past which the encoded file does not fit in one request body. Producing a clip small enough is the caller's work.
 - **The output cap of a video request is computed without the video** — pi-ai lowers the cap to what its estimate leaves of the model's `contextWindow`, less a 4,096-token reserve, and it estimates from its own Context, which holds the message's text and not its video. A request whose video tokens plus that cap exceed the context window therefore leaves with a cap that does not fit; what the server does then was not measured. `videoInputMaxBytes` and the caller's own `maxTokens` are the two controls: at the measured rate above, 375 KB of 360p video is about 22,000 tokens.
-- **The video's message is rewritten whole** — the hook replaces the content pi-ai built for that message, so anything pi-ai attached to it is lost. Today that is the Anthropic-style cache marker pi-ai puts on the last message of a request when the model's catalog entry asks for that cache format.
-- **The adapter cannot tell an auxiliary request from a conversation request** — it accepts a video by position. No producer writes a `video` block into a session event; one that did would have its first request sent and every later request of that session refused, because the video would no longer sit in the last user message.
+- **The video's message is rewritten whole** — the hook replaces the content pi-ai built for that message, so anything pi-ai attached to it is lost. Today that is the Anthropic-style cache marker, which pi-ai puts on the last message of a request in two cases only. One is a model whose installed catalog entry asks for that cache format; in the installed catalog those are entries of the `openrouter` route only, all of them Anthropic models. The other is any model of a route named `openrouter` whose id starts with `anthropic/`, declared by hand or not, because pi-ai reads those two names. A profile cannot ask for the format, so no other route gets the marker.
+- **A `video` block outside a `video-watch` request is left out without notice** — the request goes out without it and nothing reports that a block was skipped, the same as for a `file` block. No producer writes a `video` block into a session event, so today only content that enters through an entry that does not filter block types reaches this.
+- **The purpose is the caller's word** — the adapter sends a video because the request says `video-watch`. It cannot verify that the request was built outside the conversation, so code that calls `ctx.llm` with that purpose and an attachment reference has that file sent to the route's endpoint. A content block cannot do this, because the purpose is a field of the request and not of its content.
+- **A video file that cannot be read fails without the store's code** — the request ends before any provider I/O with the store's message and the code `UNKNOWN`, since the seam keeps the code of a `HarnessError` only. A caller that needs to tell a corrupt file from a missing one has to read the message, or read the file itself first.
 - **An unauthenticated route depends on its protocol** — naming no credential resolves the route as configured-but-keyless, but pi-ai's OpenAI-compatible implementation still requires an API key or an `Authorization` header, so a keyless local server needs a placeholder credential referenced by `apiKeyEnv` or an `Authorization` entry in `headers`.
 - **`GenerateOptions.stop` is unsupported** — pi-ai's common stream options cannot guarantee stop-sequence behavior across providers, so the adapter rejects the field.
 - **In-history `system` messages use pi-ai's common context conversion** — provider-specific placement follows pi-ai rather than a harness-owned wire override.
