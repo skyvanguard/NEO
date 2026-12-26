@@ -13,7 +13,9 @@ import { clipIntroduction, WATCH_SYSTEM_PROMPT } from '../src/video-watch-reques
 import { applyWatchVideoTool, VIDEO_WATCH_DEFAULT_REQUEST_SECONDS } from '../src/watch-video.ts'
 import type { WatchVideoOptions } from '../src/watch-video.ts'
 import { clip, text, useVideoWorkspace } from './read-video-kit.ts'
-import { answer, hangs, reasoningOnly, setupWatch, USAGE, WATCH_ABORTED, watcherOn, watchRecords, watchVideo } from './watch-video-kit.ts'
+import {
+  answer, eventTypes, hangs, reasoningOnly, setupWatch, USAGE, WATCH_ABORTED, watchAnswers, watcherOn, watchRecords, watchVideo,
+} from './watch-video-kit.ts'
 
 useVideoWorkspace()
 
@@ -148,14 +150,86 @@ describe('the request about a clip', () => {
     const ref = (video as { attachment: FileAttachmentRef }).attachment
     expect(ref.attachmentId).toMatch(/^sha256:[\da-f]{64}$/)
     expect((await ctx.attachments.readFile(ref)).ref).toEqual(ref)
-    // It is a record and nothing else: no message of the conversation carries the clip.
-    expect(agent.session.events.map(event => event.type)).toEqual(['video-watch/request'])
+    // It is a record and nothing else: no message of the conversation carries the clip, and the one other event says it was answered.
+    expect(eventTypes(agent)).toEqual(['video-watch/request', 'video-watch/answer'])
+    expect(JSON.stringify(agent.session.events.filter(event => event.type !== 'video-watch/request'))).not.toContain('"type":"video"')
   })
 
   it('stays on record when the request then fails', async () => {
     const { agent, result } = await asking(ending({ kind: 'error', failure: { code: 'HTTP_500', message: 'upstream fell over', status: 500 } }))
     expect(result.isError).toBe(true)
     expect(watchRecords(agent)).toHaveLength(1)
+  })
+})
+
+describe('what is on record of an answer', () => {
+  /** A response that says `Six times.` and reports `usage`, or reports no cost at all. */
+  function costing(usage?: object): StreamChunk[] {
+    const said = answer('Six times.').slice(0, 3)
+    const cost: StreamChunk[] = usage === undefined ? [] : [{ type: 'usage', usage: usage as typeof USAGE }]
+    return [...said, ...cost, { type: 'finish', reason: { kind: 'stop' } }]
+  }
+
+  it('says that the request was answered and what it cost, after the request and under the tool call of the request', async () => {
+    await clip()
+    const { ctx, adapter } = await setupWatch()
+    adapter.play = () => answer('Six times.')
+    const agent = watcherOn(ctx)
+    const result = await watchVideo(ctx, ARGS, agent, undefined, 'call-under-test')
+    expect(result.isError).toBe(false)
+    expect(eventTypes(agent)).toEqual(['video-watch/request', 'video-watch/answer'])
+    expect(watchAnswers(agent)).toEqual([{ toolCallId: 'call-under-test', isCutShort: false, usage: USAGE }])
+    // The tool call is what pairs the two records.
+    expect(watchRecords(agent)[0]?.toolCallId).toBe('call-under-test')
+    // The figures are the ones the result of the call carries, and the text of the answer stays in that result.
+    expect((result.value as { usage?: object }).usage).toEqual(watchAnswers(agent)[0]?.usage)
+    expect(JSON.stringify(watchAnswers(agent))).not.toContain('Six times.')
+  })
+
+  it.each([
+    // A route that reports the least, one that reports everything the tool declares, and one with figures of its own.
+    [{ inputTokens: 1620, outputTokens: 48 }, { inputTokens: 1620, outputTokens: 48 }],
+    [
+      { inputTokens: 1620, outputTokens: 48, cacheReadTokens: 1024, cacheWriteTokens: 596, reasoningTokens: 30 },
+      { inputTokens: 1620, outputTokens: 48, cacheReadTokens: 1024, cacheWriteTokens: 596, reasoningTokens: 30 },
+    ],
+    [{ ...USAGE, cacheReadTokens: 12, totalTokens: 1680, costUsd: 0.004 }, { ...USAGE, cacheReadTokens: 12 }],
+  ])('holds the figures the tool reports and no other: %j', async (reported, recorded) => {
+    const { agent, result } = await asking(costing(reported))
+    expect(result.isError).toBe(false)
+    expect(watchAnswers(agent).map(record => record.usage)).toEqual([recorded])
+  })
+
+  it('holds no cost when the route reported none', async () => {
+    const { agent, result } = await asking(costing())
+    expect(result.isError).toBe(false)
+    expect(watchAnswers(agent)).toHaveLength(1)
+    expect('usage' in (watchAnswers(agent)[0] as object)).toBe(false)
+    expect(watchAnswers(agent)[0]).toMatchObject({ isCutShort: false })
+  })
+
+  it('says so when the answer stops at the output limit', async () => {
+    const { agent, result } = await asking(answer('Six flashes, at 12, 15', { kind: 'max-tokens' }))
+    expect(result.isError).toBe(false)
+    expect(watchAnswers(agent)).toMatchObject([{ isCutShort: true, usage: USAGE }])
+  })
+
+  it.each<[string, StreamChunk[]]>([
+    ['failed', ending({ kind: 'error', failure: { code: 'SERVER', message: '503 Service Unavailable' } })],
+    ['was aborted by its route', ending({ kind: 'aborted', failure: { code: 'ABORTED', message: 'the stream went idle' } })],
+    ['used its output tokens before it answered', [...reasoningOnly({ kind: 'max-tokens' }).slice(0, 3), { type: 'usage', usage: USAGE }, { type: 'finish', reason: { kind: 'max-tokens' } }]],
+    ['stopped without a word of text', reasoningOnly({ kind: 'stop' })],
+    ['asked for a tool', [
+      { type: 'block-start', index: 0, blockType: 'tool-call' },
+      { type: 'block-end', index: 0, block: { type: 'tool-call', id: CallId('call-1'), name: 'read_video', arguments: '{}' } },
+      { type: 'finish', reason: { kind: 'tool-calls' } },
+    ]],
+    ['broke off before it was complete', unfinished('Six times.')],
+  ])('holds nothing of a request that %s: its call returns the failure, and the request stays on record alone', async (_how, chunks) => {
+    const { agent, result } = await asking(chunks)
+    expect(result.isError).toBe(true)
+    expect(watchAnswers(agent)).toEqual([])
+    expect(eventTypes(agent)).toEqual(['video-watch/request'])
   })
 })
 
@@ -403,8 +477,9 @@ describe('what ends a request early', () => {
     expect(text(result)).toContain(WATCH_ABORTED)
     // The route was told: the signal it was given ended with the call.
     expect(adapter.requests[0]?.signal?.aborted).toBe(true)
-    // The request had been sent, so it is on record.
+    // The request had been sent, so it is on record, and nothing says it was answered.
     expect(watchRecords(agent)).toHaveLength(1)
+    expect(watchAnswers(agent)).toEqual([])
   })
 
   it('stops reading a route that goes on after the call was cancelled, and takes nothing it sends then for an answer', async () => {
@@ -473,6 +548,7 @@ describe('what ends a request early', () => {
     expect(text(result)).not.toContain(WATCH_ABORTED)
     expect(adapter.requests[0]?.signal?.aborted).toBe(true)
     expect(watchRecords(agent)).toHaveLength(1)
+    expect(watchAnswers(agent)).toEqual([])
   })
 
   it('sends nothing, and records nothing, when the call is cancelled while its clip is stored', async () => {
@@ -521,7 +597,8 @@ describe('the time of a request', () => {
         hasClosed = true
       }
     }
-    const watching = watchVideo(ctx, ARGS)
+    const agent = watcherOn(ctx)
+    const watching = watchVideo(ctx, ARGS, agent)
     await whole.promise
     expect(hasClosed).toBe(false)
     // The time of the request runs out, and nothing else does: the call has longer.
@@ -531,6 +608,8 @@ describe('the time of a request', () => {
     expect(adapter.requests[0]?.signal?.aborted).toBe(true)
     expect(result.isError).toBe(false)
     expect(result.value).toMatchObject({ answer: 'Six times.', usage: USAGE })
+    // An answer that is returned is on record as one, with its cost.
+    expect(watchAnswers(agent)).toMatchObject([{ isCutShort: false, usage: USAGE }])
     expect(vi.getTimerCount()).toBe(0)
   })
 

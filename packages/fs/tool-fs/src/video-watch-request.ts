@@ -9,7 +9,9 @@
  * the frames `read_video` returns and no other. Only its text comes back: the
  * model's reasoning is dropped, and the `video` block never enters a
  * conversation event. The log-only `video-watch/request` event holds it, so
- * what the model was shown can be reconstructed from the session.
+ * what the model was shown can be reconstructed from the session, and a
+ * log-only `video-watch/answer` event holds what an answered request cost,
+ * which a tool result does not keep.
  * @module @neo/tool-fs/src/video-watch-request
  */
 
@@ -89,10 +91,26 @@ export interface VideoWatchRequestEventData {
   readonly maxTokens: number
 }
 
+/**
+ * How a request `watch_video` made was answered, and what it cost. The session keeps the text of a tool result
+ * and not its canonical value, so without this record the cost of the request would be in no event. The text of
+ * the answer is in the tool result and is not repeated here.
+ */
+export interface VideoWatchAnswerEventData {
+  /** The tool call the request was made for: the one its `video-watch/request` event names. */
+  readonly toolCallId: string
+  /** True when the model reached its output-token cap while it was answering, so the answer stops short. */
+  readonly isCutShort: boolean
+  /** What the request cost, in the fields the tool reports and no other; absent when the route reported none. */
+  readonly usage?: TokenUsage
+}
+
 declare module '@neo/session/types' {
   interface SessionEventMap {
     /** Log-only pre-dispatch record of the request `watch_video` asks a model about one clip with. */
     'video-watch/request': VideoWatchRequestEventData
+    /** Log-only record of a request of `watch_video` that was answered: whether the answer was cut short, and what the request cost. */
+    'video-watch/answer': VideoWatchAnswerEventData
   }
 }
 
@@ -267,6 +285,17 @@ function unfinishedError(job: MediaJob, timed: TimedJob, ask: WatchQuestion): Er
 }
 
 /**
+ * Put on record that a request was answered and what it cost, under the tool call its request is on record under.
+ * @param ask - the question; names the session and the tool call.
+ * @param answer - the answer the call is about to return.
+ */
+function recordAnswer(ask: WatchQuestion, answer: WatchAnswer): void {
+  const { isCutShort, usage } = answer
+  // A copy: the figures of the answer go on into the result of the call.
+  ask.agent.session.append('video-watch/answer', { toolCallId: ask.toolCallId, isCutShort, ...usage === undefined ? {} : { usage: { ...usage } } })
+}
+
+/**
  * Ask the model about the clip, in a request of its own. The exact request is
  * appended to the session as a `video-watch/request` event before it is sent,
  * so a request that fails or is cancelled is on record too. The request ends
@@ -274,7 +303,9 @@ function unfinishedError(job: MediaJob, timed: TimedJob, ask: WatchQuestion): Er
  * that reasons at length about a clip can take minutes, and the call says so
  * instead of running into the end of its own time. A response is an answer
  * once its `finish` chunk is in, and only then: one that was whole when the
- * time ran out is still read.
+ * time ran out is still read. A request that was answered leaves a
+ * `video-watch/answer` event too, with what it cost; one that failed, was
+ * cancelled or ran out of time leaves none, and its call returns the failure.
  * @param job - the call: its cancellation, and the tool it is reported under.
  * @param ask - the question, the clip and the route.
  * @returns the answer.
@@ -304,7 +335,9 @@ export async function askAboutClip(job: MediaJob, ask: WatchQuestion): Promise<W
       isFinished = chunk.type === 'finish'
     }
     if (!isFinished) throw unfinishedError(job, timed, ask)
-    return readAnswer(assembler, ask)
+    const answer = readAnswer(assembler, ask)
+    recordAnswer(ask, answer)
+    return answer
   } finally {
     timed.release()
   }

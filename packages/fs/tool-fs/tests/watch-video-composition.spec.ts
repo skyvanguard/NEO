@@ -228,11 +228,16 @@ describe('watch_video real composition', () => {
     expect(Buffer.from(stored.data).toString('base64')).toBe((asked?.messages[1]?.content as { input_video?: { data: string } }[])[1]?.input_video?.data)
     expect(record.data).toMatchObject({ toolCallId: 'call_watch', path, range: { startSeconds: 10, endSeconds: 25 }, route: { provider: 'acme-gateway', model: 'acme-watch' }, maxTokens: 6000 })
 
-    // The record sits inside the turn, between the call and its result, and the turn still ends.
+    // The two records sit inside the turn, between the call and its result: the request, then that it was answered. The turn still ends.
     const types = agent.session.events.map(event => event.type)
+    expect(types.filter(type => type.startsWith('video-watch/'))).toEqual(['video-watch/request', 'video-watch/answer'])
     expect(types.indexOf('tool/call')).toBeLessThan(types.indexOf('video-watch/request'))
-    expect(types.indexOf('video-watch/request')).toBeLessThan(types.indexOf('tool/result'))
+    expect(types.indexOf('video-watch/request')).toBeLessThan(types.indexOf('video-watch/answer'))
+    expect(types.indexOf('video-watch/answer')).toBeLessThan(types.indexOf('tool/result'))
     expect(types.at(-1)).toBe('turn/end')
+    // The record of the answer is paired with the request by the tool call, and holds what the endpoint said the request cost.
+    const answered = agent.session.events.find(event => event.type === 'video-watch/answer')
+    expect(answered?.data).toEqual({ toolCallId: 'call_watch', isCutShort: false, usage: { inputTokens: 1620, outputTokens: 14 } })
 
     // The conversation gets the report as text: no clip in its log, none in the request that follows.
     expect(toolResultText(agent)).toBe(`<path>${path}</path>

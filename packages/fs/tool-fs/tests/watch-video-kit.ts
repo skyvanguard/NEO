@@ -16,7 +16,7 @@ import LocalFileSystem from '@neo/fs-local'
 import LocalAttachmentStore from '@neo/attachment-local'
 import type { SubprocessSpawnSpec } from '@neo/subprocess'
 import * as ToolFs from '@neo/tool-fs'
-import type { VideoWatchRequestEventData, WatchAgent } from '../src/video-watch-request.ts'
+import type { VideoWatchAnswerEventData, VideoWatchRequestEventData, WatchAgent } from '../src/video-watch-request.ts'
 import { clipWith, FakeSubprocess, homeDir, PROBE_JSON, programOf, STEADY, testToolSignal, workDir } from './read-video-kit.ts'
 import type { ScriptedRun } from './read-video-kit.ts'
 
@@ -215,4 +215,16 @@ export function watchRecords(agent: Watcher): VideoWatchRequestEventData[] {
   return agent.session.events
     .filter((event): event is SessionEvent<'video-watch/request'> => event.type === 'video-watch/request')
     .map(event => event.data)
+}
+
+/** The log records of the requests of a session that were answered, in order. */
+export function watchAnswers(agent: Watcher): VideoWatchAnswerEventData[] {
+  return agent.session.events
+    .filter((event): event is SessionEvent<'video-watch/answer'> => event.type === 'video-watch/answer')
+    .map(event => event.data)
+}
+
+/** The types of the events a session holds, in order. */
+export function eventTypes(agent: Watcher): string[] {
+  return agent.session.events.map(event => event.type)
 }
