@@ -44,6 +44,21 @@ export interface ImageReadValue {
   }
 }
 
+/** How an output schema declares the stored image of a read; `read_video` declares its frames and sheets with it. */
+export const IMAGE_VALUE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: true,
+  properties: {
+    attachmentId: { type: 'string', required: true },
+    mediaType: { type: 'string', enum: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], required: true },
+    bytes: { type: 'integer', required: true },
+    width: { type: 'integer', required: true },
+    height: { type: 'integer', required: true },
+    name: { type: 'string' },
+  },
+} as const
+
 /**
  * Map a model-supplied path to its declared image media type by extension.
  * @param filePath - the raw `file_path` argument (not yet resolved).
@@ -100,6 +115,22 @@ export function imageRefFromValue(image: ImageReadValue['image']): ImageAttachme
 }
 
 /**
+ * Tell of a stored image as the output schemas declare it.
+ * @param ref - the reference the attachment service returned for the image.
+ * @returns the canonical image metadata.
+ */
+export function imageValueFromRef(ref: ImageAttachmentRef): ImageReadValue['image'] {
+  return {
+    attachmentId: ref.attachmentId,
+    mediaType: ref.mediaType,
+    bytes: ref.bytes,
+    width: ref.width,
+    height: ref.height,
+    ...ref.name === undefined ? {} : { name: ref.name },
+  }
+}
+
+/**
  * Format an image read as the model-facing envelope beside its image block.
  * @param displayPath - the backend-resolved path rendered in the envelope's `<path>` element.
  * @param image - the canonical image metadata to summarize.
@@ -147,19 +178,7 @@ export function applyReadImageTool(ctx: Context): void {
         additionalProperties: false,
         properties: {
           path: { type: 'string', required: true },
-          image: {
-            type: 'object',
-            additionalProperties: false,
-            required: true,
-            properties: {
-              attachmentId: { type: 'string', required: true },
-              mediaType: { type: 'string', enum: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], required: true },
-              bytes: { type: 'integer', required: true },
-              width: { type: 'integer', required: true },
-              height: { type: 'integer', required: true },
-              name: { type: 'string' },
-            },
-          },
+          image: IMAGE_VALUE_SCHEMA,
         },
       },
       render: (_args, value) => imageReadContent(value),
@@ -205,17 +224,7 @@ export function applyReadImageTool(ctx: Context): void {
         )
       }
       ctx.emit('fs/observed', target, { kind: 'present', version: info.version }, exec)
-      const value: ImageReadValue = {
-        path: target.displayPath,
-        image: {
-          attachmentId: ref.attachmentId,
-          mediaType: ref.mediaType,
-          bytes: ref.bytes,
-          width: ref.width,
-          height: ref.height,
-          ...ref.name === undefined ? {} : { name: ref.name },
-        },
-      }
+      const value: ImageReadValue = { path: target.displayPath, image: imageValueFromRef(ref) }
       if (exec.parent !== undefined) {
         exec.deferContext(createUserMessage({
           content: imageReadContent(value),
