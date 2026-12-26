@@ -15,7 +15,7 @@
 
 import { basename } from 'node:path'
 import type { FileAttachmentRef } from '@neo/attachment'
-import { BlockAssembler, createUserMessage, deepFreeze } from '@neo/llm'
+import { BlockAssembler, CONTEXT_WINDOW_EXCEEDED_CODE, createUserMessage, deepFreeze } from '@neo/llm'
 import type { GenerateOptions, LlmFailure, LlmRuntime, Message, ReasoningEffortId, TokenUsage } from '@neo/llm'
 import type { ToolExecution } from '@neo/tools'
 import { abortedError, quotable, withDeadline } from './media-programs.ts'
@@ -41,11 +41,23 @@ const NAME_MAX_CHARS = 120
  */
 const FAILURE_MAX_CHARS = 300
 
+/**
+ * How much of a failure's message is looked at, in UTF-16 units. A message that echoes the body is as long as the
+ * clip in base64, and nothing here reads it past this much: neither the search for what it says nor the quote.
+ */
+const FAILURE_SCAN_CHARS = 4 * FAILURE_MAX_CHARS
+
 /** How a route words the refusal of a clip over the size it sends. */
 const OVER_ROUTE_LIMIT = /\bbytes\b.*\bexceeds\b/i
 
 /** The HTTP status of an endpoint, or a proxy ahead of it, that refuses a body for its size. */
 const HTTP_CONTENT_TOO_LARGE = 413
+
+/**
+ * How that refusal reads in a message. `@neo/llm-pi-ai` reports no status of its own: the status opens the message
+ * of the failure it passes on, or the message says it in words.
+ */
+const BODY_TOO_LARGE = /^413\b|payload too large|request body too large|request entity too large/i
 
 /** The ways a request ends that leave an answer to read: the model stopped, or its output reached the cap. */
 const ANSWERED: ReadonlySet<string> = new Set(['stop', 'max-tokens'])
@@ -130,16 +142,31 @@ export function clipIntroduction(path: string, range: VideoRange): string {
 }
 
 /**
+ * Whether a failure says that the clip was too much: for the route to send, for the endpoint to take as a body, or
+ * for the model to hold in its context. Less of the video is what helps in each case.
+ * @param failure - what the route or the provider reported.
+ * @param said - the opening of its message, already cut.
+ * @returns true when asking for a shorter range is the advice to give.
+ */
+function isTooLarge(failure: LlmFailure, said: string): boolean {
+  return failure.status === HTTP_CONTENT_TOO_LARGE
+    || failure.code === CONTEXT_WINDOW_EXCEEDED_CODE
+    || BODY_TOO_LARGE.test(said)
+    || (failure.code === 'UNSUPPORTED_CONTENT' && OVER_ROUTE_LIMIT.test(said))
+}
+
+/**
  * The failure of a request that ended in an error, with as much of the cause as is safe to quote.
  * @param refusal - the opening of the refusal.
  * @param failure - what the route or the provider reported.
  * @returns the error to throw; one about the size of the clip says to ask for less of the video.
  */
 function failureError(refusal: string, failure: LlmFailure): Error {
-  const said = quotable(failure.message, FAILURE_MAX_CHARS)
-  const isTooLarge = failure.status === HTTP_CONTENT_TOO_LARGE
-    || (failure.code === 'UNSUPPORTED_CONTENT' && OVER_ROUTE_LIMIT.test(failure.message))
-  return new Error(`${refusal}: the request about its clip failed (${said === '' ? failure.code : said})${isTooLarge ? '; ask for a shorter range' : ''}`)
+  // Cut before anything reads it: the message may be the whole body that was sent.
+  const opening = failure.message.slice(0, FAILURE_SCAN_CHARS).trimStart()
+  const said = quotable(opening, FAILURE_MAX_CHARS)
+  const advice = isTooLarge(failure, opening) ? '; ask for a shorter range' : ''
+  return new Error(`${refusal}: the request about its clip failed (${said === '' ? failure.code : said})${advice}`)
 }
 
 /**

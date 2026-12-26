@@ -267,4 +267,22 @@ ${ANSWER}
     )
     expect(JSON.stringify(server.requests)).not.toContain('input_video')
   })
+
+  it('turns the 413 of an endpoint into the same advice, as the adapter reports it', async () => {
+    const path = await clip()
+    const server = await mockServer([
+      { events: toolCallEvents({ file_path: 'clip.mp4', question: QUESTION }) },
+      // An endpoint, or a proxy ahead of it, that refuses the body of the request about the clip for its size.
+      { status: 413, body: JSON.stringify({ error: { message: 'Request Entity Too Large' } }) },
+      { events: textEvents },
+    ])
+    const ctx = await loadComposition(server, 1024 * 1024)
+    const agent = await turn(ctx)
+
+    expect(server.requests).toHaveLength(3)
+    // The adapter reports no status of its own: the status opens the message it passes on.
+    expect(toolResultText(agent)).toContain(
+      `cannot watch "${path}": the request about its clip failed (413: {"message":"Request Entity Too Large"}); ask for a shorter range`,
+    )
+  })
 })

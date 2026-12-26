@@ -247,10 +247,41 @@ describe('how a request ends', () => {
     const unsupported = await asking(ending({ kind: 'error', failure: { code: 'UNSUPPORTED_CONTENT', message: 'pi-ai model "acme-read" does not support video input' } }))
     expect(unsupported.message).toContain('the request about its clip failed (pi-ai model "acme-read" does not support video input)')
     expect(unsupported.message).not.toContain('shorter range')
+  })
 
-    // An endpoint, or a proxy ahead of it, that refuses the body for its size.
-    const proxied = await asking(ending({ kind: 'error', failure: { code: 'HTTP_413', message: 'Request Entity Too Large', status: 413 } }))
-    expect(proxied.message).toContain('the request about its clip failed (Request Entity Too Large); ask for a shorter range')
+  it.each([
+    // The forms `@neo/llm-pi-ai` gives a body refused for its size: no status, the status or the words in the message.
+    [{ code: 'INVALID_REQUEST', message: '413 Request Entity Too Large' }, '413 Request Entity Too Large'],
+    [{ code: 'INVALID_REQUEST', message: '  413 status code (no body)' }, '413 status code (no body)'],
+    [{ code: 'INVALID_REQUEST', message: 'Payload Too Large' }, 'Payload Too Large'],
+    [{ code: 'INVALID_REQUEST', message: 'error: request body too large for this gateway' }, 'error: request body too large for this gateway'],
+    // The form it gives a clip that does not fit the context of the model.
+    [{ code: 'CONTEXT_WINDOW_EXCEEDED', message: 'the request exceeds the available context size' }, 'the request exceeds the available context size'],
+    // A route that does report the status.
+    [{ code: 'HTTP_413', message: 'too big', status: 413 }, 'too big'],
+  ])('says to ask for a shorter range when the endpoint or the model had no room for the clip: %j', async (failure, said) => {
+    const { path, message } = await asking(ending({ kind: 'error', failure }))
+    expect(message).toContain(`cannot watch "${path}": the request about its clip failed (${said}); ask for a shorter range`)
+  })
+
+  it.each([
+    [{ code: 'INVALID_REQUEST', message: '400 Bad Request: unknown field "input_video"' }],
+    // A status of 413 that is not the status of this response.
+    [{ code: 'SERVER', message: '502 Bad Gateway: upstream answered 413' }],
+    [{ code: 'RATE_LIMIT', message: '429 Too Many Requests' }],
+  ])('gives no such advice for a failure that less of the video would not help: %j', async (failure) => {
+    const { message } = await asking(ending({ kind: 'error', failure }))
+    expect(message).toContain(`the request about its clip failed (${failure.message})`)
+    expect(message).not.toContain('shorter range')
+  })
+
+  it('reads no more than the opening of a message, however long the message is', async () => {
+    // Words that would be advice, past what is read of a message that echoes megabytes of body.
+    const echoed = `invalid body ${'QUJD'.repeat(400_000)} payload too large`
+    const { message } = await asking(ending({ kind: 'error', failure: { code: 'INVALID_REQUEST', message: echoed } }))
+    expect(message).toContain('the request about its clip failed (invalid body QUJD')
+    expect(message.length).toBeLessThan(700)
+    expect(message).not.toContain('shorter range')
   })
 
   it('names the code of a failure that came without a message', async () => {
