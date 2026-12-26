@@ -86,6 +86,16 @@ describe('createCutList', () => {
     expect(list.count()).toBe(CUT_LIST_MAX + 2)
   })
 
+  it('drops the later of two cuts that are equally weak, so that a list of equals keeps the first ones', () => {
+    // A cut every second for ten minutes, all of one strength.
+    const equals = Array.from({ length: 600 }, (_, index): [number, number] => [index + 1, 1])
+    const { cuts, count } = listed([0, 700], ...equals)
+    expect(count).toBe(600)
+    expect(cuts.map(cut => cut.atSeconds)).toEqual(Array.from({ length: CUT_LIST_MAX }, (_, index) => index + 1))
+    // And that is the order `strongestCuts` ranks equals in.
+    expect(strongestCuts(cutsOf(...equals), CUT_LIST_MAX)).toEqual(cuts)
+  })
+
   it('returns the cuts in order of time, whatever order they came in', () => {
     expect(held([30, 0.5], [10, 0.6], [20, 0.7])).toEqual(cutsOf([10, 0.6], [20, 0.7], [30, 0.5]))
     expect(listed([0, 100])).toEqual({ cuts: [], count: 0 })

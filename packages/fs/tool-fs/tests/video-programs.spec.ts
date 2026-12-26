@@ -240,14 +240,14 @@ describe('a search for picture changes that does not reach the end of the range'
   }
 
   /**
-   * Run `read` in a call that is 40 ms short of its two minutes by the time its first program starts, so that
-   * its search for picture changes is given 20 ms.
+   * Run `read` in a call that has `leftMs` of its two minutes left by the time its first program starts: 40 ms
+   * unless told otherwise, so that its search for picture changes is given 20 ms.
    */
-  async function nearItsEnd<T>(subprocess: FakeSubprocess, search: ScriptedRun, read: () => Promise<T>): Promise<T> {
+  async function nearItsEnd<T>(subprocess: FakeSubprocess, search: ScriptedRun, read: () => Promise<T>, leftMs = 40): Promise<T> {
     let now = 0
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
     subprocess.handler = (spec) => {
-      now = VIDEO_TIMEOUT_MS - 40
+      now = VIDEO_TIMEOUT_MS - leftMs
       return isCutSearch(spec) ? search : defaultRun(spec)
     }
     try {
@@ -329,6 +329,33 @@ describe('a search for picture changes that does not reach the end of the range'
     expect(subprocess.spawns.map(spec => [isCutSearch(spec), isListing(spec), isGrab(spec)].indexOf(true))).toEqual([-1, 0, 1, 2, 2])
     expect(subprocess.mostAlive).toBe(1)
     expect(warn).toHaveBeenCalledExactlyOnceWith(STOP_LOG, path, 1, 'it was still running after the 20 ms it was given')
+  })
+
+  it('counts a search that ended well just as its time ran out as one that finished', async () => {
+    await clip()
+    const { ctx, subprocess } = await setup()
+    const warn = warnings(ctx)
+    // Told to stop, the program ends with exit code 0 all the same: it had reached the end of the range.
+    const finishing: ScriptedRun = { stdout: [scenes([[6, 0.6]])], holds: new Promise(() => undefined) }
+    const result = await nearItsEnd(subprocess, finishing, () => readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }))
+    expect(result.isError).toBe(false)
+    expect(text(result)).toContain('Picture change found at 6 s; frames are placed one per shot, more in the longer shots.\n')
+    expect(grabbedAt(subprocess)).toEqual(['3.000000', '33.000000'])
+    expect(subprocess.terminated).toBe(1)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it.each([0, -500])('starts no search in a call with %s ms left, and says that the search did not reach the end of the range', async (leftMs) => {
+    const path = await clip()
+    const { ctx, subprocess } = await setup()
+    const warn = warnings(ctx)
+    const found: ScriptedRun = { stdout: [scenes([[6, 0.6]])] }
+    const result = await nearItsEnd(subprocess, found, () => readVideo(ctx, { file_path: 'clip.mp4', frames: 2 }), leftMs)
+    expect(result.isError).toBe(false)
+    expect(text(result)).toMatch(new RegExp(`no audio track\\n${STOPPED}\\n2 frames follow as images, [^\\n]+\\n1\\. 15 s\\n2\\. 45 s\\n</content>`))
+    expect(subprocess.spawns.filter(isCutSearch)).toEqual([])
+    expect(subprocess.terminated).toBe(0)
+    expect(warn).toHaveBeenCalledExactlyOnceWith(STOP_LOG, path, 0, 'the call had no time left to start it')
   })
 
   it('takes a pipe the provider closes under the search it stopped as that stop, not as a failure', async () => {

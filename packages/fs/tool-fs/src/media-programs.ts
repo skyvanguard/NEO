@@ -84,7 +84,10 @@ interface MediaRun {
   text: string
   /** True when the sink ended the program early. */
   isCutShort: boolean
-  /** True when the program was stopped because it was still running after the time it was given. */
+  /**
+   * True when the program was stopped because it was still running after the time it was given. A program that
+   * ended with exit code 0 as that time ran out finished its work, and is not counted as stopped.
+   */
   isOverTime: boolean
   /** True when the decoder refused a picture larger than the pixel bound it was given. */
   isOverPixelLimit: boolean
@@ -368,7 +371,8 @@ export async function runMediaProgram(job: MediaJob, program: MediaProgram, args
     exitCode: outcome.exitCode ?? 1,
     text: handle.collected.stdout?.readFrom(0).text ?? '',
     isCutShort,
-    isOverTime: ranOverTime(),
+    // A terminated program ends with a signal or with a code other than 0.
+    isOverTime: ranOverTime() && outcome.exitCode !== 0,
     isOverPixelLimit: OVER_PIXEL_LIMIT.test(stderr),
     diagnostic: diagnosticLine(stderr, 'first'),
     closing: diagnosticLine(stderr, 'last'),

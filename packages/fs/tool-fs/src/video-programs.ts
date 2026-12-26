@@ -160,13 +160,22 @@ export async function sampleFrames(job: MediaJob, startSeconds: number, instants
  * (`-skip_frame noref`): a cut still shows at the next frame that is. A pass
  * that fails, or that is still running after `maxMs`, does not fail the read:
  * it gives the cuts it printed until then and says that it did not finish.
+ * With no time to run in, the program is not started and the search is one
+ * that did not finish.
  * @param job - the programs, guards and refusal wording of this call.
  * @param start - where the range starts, in seconds from the start of the video.
  * @param end - where the range ends, in seconds from the start of the video.
- * @param maxMs - how long the pass may run, in milliseconds.
+ * @param maxMs - how long the pass may run, in milliseconds; zero or less when the call has no time left.
  * @returns the cuts found, and whether the pass reached the end of the range.
  */
 export async function findCuts(job: MediaJob, start: number, end: number, maxMs: number): Promise<CutSearch> {
+  const warn = (found: number, reason: string): void => {
+    job.ctx.logger.warn('read_video: the search for picture changes in "%s" stopped after %d were found: %s', job.displayPath, found, reason)
+  }
+  if (maxMs <= 0) {
+    warn(0, 'the call had no time left to start it')
+    return { cuts: [], count: 0, isComplete: false }
+  }
   const list = createCutList(start, end)
   const reader = createSceneReader(start, list.add)
   // Seeking ahead of the input makes the printed times count from `start`.
@@ -184,16 +193,14 @@ export async function findCuts(job: MediaJob, start: number, end: number, maxMs:
     maxMs,
   })
   if (pass.isOverPixelLimit) throw new Error(job.pixelRefusal)
-  const isComplete = pass.exitCode === 0 && !pass.isOverTime
+  // A pass stopped on its time ends with a code other than 0, like one that failed.
+  const isComplete = pass.exitCode === 0
   // A program that was stopped may have been half way through a line.
   if (isComplete) reader.end()
   const search: CutSearch = { cuts: list.cuts(), count: list.count(), isComplete }
   if (isComplete) return search
   const failure = pass.diagnostic === '' ? 'the program gave no reason' : pass.diagnostic
-  job.ctx.logger.warn(
-    'read_video: the search for picture changes in "%s" stopped after %d were found: %s',
-    job.displayPath, search.count, pass.isOverTime ? `it was still running after the ${Math.round(maxMs)} ms it was given` : failure,
-  )
+  warn(search.count, pass.isOverTime ? `it was still running after the ${Math.round(maxMs)} ms it was given` : failure)
   return search
 }
 

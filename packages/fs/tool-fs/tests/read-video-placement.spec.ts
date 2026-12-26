@@ -227,7 +227,8 @@ describe('where the frames of a read are placed', () => {
     const searching = await setup()
     expect(searching.ctx.tools.get('read_video')?.description).toContain(
       'returns frames from across it, or across a time range, as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size. '
-      + 'Where the range is short enough to look for changes of picture the frames are placed one per shot, and evenly otherwise. Audio is not included.',
+      + 'Frames follow the changes of picture where the range is short enough to look for them, and are evenly spaced otherwise; each read says which. '
+      + 'Audio is not included.',
     )
   })
 

@@ -64,8 +64,8 @@ export interface CutList {
  * cut: it keeps the time of the first and takes the score of the strongest,
  * so a run of changes, however long, gives one cut for each gap it lasts and
  * no two cuts are closer than the gap. Past {@link CUT_LIST_MAX} cuts the
- * weakest one held is dropped, so memory does not grow with the video; the
- * count goes on.
+ * weakest one held is dropped, the latest of those that are equally weak, so
+ * memory does not grow with the video; the count goes on.
  * @param start - range start in seconds.
  * @param end - range end in seconds, at or after `start`.
  * @returns the list: feed it every change, then read what it holds.
@@ -90,7 +90,8 @@ export function createCutList(start: number, end: number): CutList {
       }
       held.push(latest)
       if (held.length <= CUT_LIST_MAX) return
-      const weakest = held.reduce((lowest, candidate, index) => (candidate.score < (held[lowest] as SceneCut).score ? index : lowest), 0)
+      // Of two cuts as weak as each other the later one goes, as `strongestCuts` ranks them.
+      const weakest = held.reduce((lowest, candidate, index) => (candidate.score <= (held[lowest] as SceneCut).score ? index : lowest), 0)
       held.splice(weakest, 1)
     },
     cuts(): SceneCut[] {

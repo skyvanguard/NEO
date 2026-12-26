@@ -341,7 +341,11 @@ interface FramePlacement extends Omit<VideoFindings, 'caution'> {
 interface CutSearchBounds {
   /** The deployment's budget, in seconds of 1280x720 video at 30 frames a second; 0 turns the search off. */
   budgetSeconds: number
-  /** When the call runs out of its own time, on the clock of `performance.now()`. */
+  /**
+   * When the call runs out of the time the tool declares ({@link VIDEO_TIMEOUT_MS} from the start of `execute`),
+   * on the clock of `performance.now()`. `@neo/tool-call-timeout-policy` is what ends a call then; the search is
+   * measured against this instant whether or not the composition mounts that policy.
+   */
   deadlineAt: number
 }
 
@@ -352,8 +356,9 @@ interface CutSearchBounds {
  * to hold a change away from both of its ends, and is no longer than the
  * deployment's budget allows for this video, give or take a fraction of a
  * second. The search may take {@link CUT_SEARCH_TIME_SHARE} of the time the
- * call has left when it starts; one that does not reach the end of the range
- * says nothing of the rest of it, so the frames are then spaced evenly.
+ * call has left when it starts, and is not started when none is left; one
+ * that does not reach the end of the range says nothing of the rest of it, so
+ * the frames are then spaced evenly.
  * @param job - the programs, guards and refusal wording of this call.
  * @param video - the probed facts; the size and the rate of the picture set how long a range is searched.
  * @param request - the validated arguments.
@@ -370,7 +375,7 @@ async function placeFrames(
   const limit = cutSearchLimit(video, bounds.budgetSeconds)
   // Whole seconds: a video said to run five minutes usually runs a few frames more.
   if (Math.floor(end - start) > limit) return { instants: even, cutSearchLimitSeconds: limit }
-  const search = await findCuts(job, start, end, Math.max(0, (bounds.deadlineAt - performance.now()) * CUT_SEARCH_TIME_SHARE))
+  const search = await findCuts(job, start, end, (bounds.deadlineAt - performance.now()) * CUT_SEARCH_TIME_SHARE)
   const cuts = strongestCuts(search.cuts, VIDEO_LISTED_CUTS).map(cut => cut.atSeconds)
   const found = { cuts, ...search.count > cuts.length ? { cutCount: search.count } : {} }
   if (!search.isComplete) return { instants: even, ...found, isCutSearchComplete: false }
@@ -419,7 +424,9 @@ async function readFrames(
 export function applyReadVideoTool(ctx: Context, options: ReadVideoOptions): void {
   const { canTranscribe, cutSearchSeconds } = options
   const sampled = cutSearchSeconds === 0 ? 'frames sampled evenly across it, or across a time range,' : 'frames from across it, or across a time range,'
-  const placed = cutSearchSeconds === 0 ? '' : ' Where the range is short enough to look for changes of picture the frames are placed one per shot, and evenly otherwise.'
+  const placed = cutSearchSeconds === 0
+    ? ''
+    : ' Frames follow the changes of picture where the range is short enough to look for them, and are evenly spaced otherwise; each read says which.'
   ctx.tools.register(defineTool({
     name: 'read_video',
     description: `Watch an MP4/M4V/MOV/MKV/WebM/AVI file: returns ${sampled} as images, each with its time in seconds in a band above the picture, with a numbered list of those times, plus its duration and size.${placed} Audio is not included${canTranscribe ? '; read_audio transcribes it' : ''}. Start with the whole video, then narrow the range to look closer. Requires the current model to accept image input and ffmpeg on the host.`,
