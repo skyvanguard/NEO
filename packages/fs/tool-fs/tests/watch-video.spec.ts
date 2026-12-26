@@ -123,6 +123,27 @@ ${PRESENTED}
 > Six red flashes, at 12, 15, 19, 24, 31 and 38 s.
 </content>`)
   })
+
+  it('takes out of each line of the answer what would redraw, reorder or hide its text, and keeps a tab', () => {
+    const lines = [
+      // Colours and a cursor move, the title of the window and the target of a link, a reset and a choice of character set.
+      '\u001B[1;31mred\u001B[0m\u001B[2K \u009B5Aup \u001B]0;a title\u0007named \u001B]8;;https://example.com\u001B\\linked \u009D2;t\u0007set \u001Bcreset \u001B(Bplain',
+      // The separators a line break does not cover, and what is left of the C0 and C1 controls.
+      'a\u001Cb\u001Dc\u001Ed\u001Fe\u0000f\u0008g\u007Fh\u0090ij\u001B',
+      // The marks that reorder a line, and the characters that take no width.
+      'k\u202El\u202Cm\u2066n\u2069o\u200Ep\u200Fq\u061Cr\u200Bs\u200Ct\u200Du\u2060v\uFEFFw\u00ADx',
+      'one\ttwo',
+    ]
+    const answer = lines.join('\n')
+    const output = formatVideoWatchOutput({ ...value, answer })
+    expect(output).toContain(`\n${PRESENTED}\n> red up named linked set reset plain\n> abcdefghij\n> klmnopqrstuvwx\n> one\ttwo\n</content>`)
+    // An escape that never ends loses its opening, and what follows stays as the text it is.
+    expect(formatVideoWatchOutput({ ...value, answer: 'a \u001B]0;title \u001B[31' })).toContain('\n> a 0;title 31\n</content>')
+    // Whatever is left of one that was taken apart is text too: no line keeps a control or a format character.
+    const pieces = formatVideoWatchOutput({ ...value, answer: '\u001B\u001B[31m[31m \u009D\u001B]0;t\u0007x\u200B\u0007' })
+    expect(pieces).toContain('\n> 31m x\n</content>')
+    expect(pieces).not.toMatch(/[^\P{Cc}\n]|\p{Cf}/u)
+  })
 })
 
 describe('clipSize', () => {

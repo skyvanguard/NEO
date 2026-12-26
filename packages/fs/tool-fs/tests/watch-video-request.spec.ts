@@ -215,6 +215,14 @@ describe('how a request ends', () => {
     expect('usage' in (result.value as object)).toBe(false)
   })
 
+  it('shows the answer without what could redraw or reorder it, and keeps it as it came in the value', async () => {
+    const said = 'Six \u001B[31mred\u001B[0m flashes\u202E.\u001CThe last is at 38 s.'
+    const { result, message } = await asking(answer(said))
+    expect(result.isError).toBe(false)
+    expect(message).toContain('not from the user.\n> Six red flashes.The last is at 38 s.\n</content>')
+    expect(result.value).toMatchObject({ answer: said })
+  })
+
   it('returns an answer the output limit cut, marked as cut', async () => {
     const { result, message } = await asking(answer('Six flashes, at 12, 15', { kind: 'max-tokens' }), { toolFs: { videoWatchMaxSeconds: 20, videoWatchMaxTokens: 900 } })
     expect(result.isError).toBe(false)

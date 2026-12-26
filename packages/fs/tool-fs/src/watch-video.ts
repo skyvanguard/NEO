@@ -166,15 +166,45 @@ const REPORT_LINE_MARK = '> '
 /** Every way a text starts a new line. */
 const LINE_BREAK = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/u
 
+/** A terminal escape that colours or moves text, such as `ESC [ 31 m`, in either of the two ways one opens. */
+const CONTROL_SEQUENCE = /(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]/gu
+
+/** A terminal escape that carries a text of its own, such as the title of a window or the target of a link, when it is closed. */
+const COMMAND_STRING = /(?:\u001B\]|\u009D)[^\u0007\u001B]*(?:\u0007|\u001B\\)/gu
+
+/** Any other escape: the escape character, what selects a function, and the one character that ends it. */
+const SHORT_ESCAPE = /\u001B[ -/]*[0-~]/gu
+
+/**
+ * A control or a format character other than the tab: what is left of the C0 and C1 controls once the lines are
+ * apart, the marks that reorder text, and the characters that take no width.
+ */
+const UNSEEN_CHARACTER = /(?!\t)[\p{Cc}\p{Cf}]/gu
+
+/**
+ * One line of the answer without what would redraw, reorder or hide its text: terminal escapes, each taken out
+ * whole so that no part of one is left as text, then every control and format character but the tab.
+ * @param line - one line of the answer.
+ * @returns the line as it reads.
+ */
+function readableLine(line: string): string {
+  return line
+    .replaceAll(CONTROL_SEQUENCE, '')
+    .replaceAll(COMMAND_STRING, '')
+    .replaceAll(SHORT_ESCAPE, '')
+    .replaceAll(UNSEEN_CHARACTER, '')
+}
+
 /**
  * The answer as it stands in the envelope, with the mark ahead of each of its lines. The answer says what a file
  * shows, and a file can show a line that reads as the end of the envelope with an order after it: marked, no line
- * of the answer can pass for a line of the tool.
+ * of the answer can pass for a line of the tool, and no line carries what would make it read as something else.
+ * The answer itself stays as it came, in the canonical value.
  * @param answer - what the model that watched answered.
  * @returns the lines of the answer, each one marked.
  */
 function reportLines(answer: string): string {
-  return answer.split(LINE_BREAK).map(line => `${REPORT_LINE_MARK}${line}`).join('\n')
+  return answer.split(LINE_BREAK).map(line => `${REPORT_LINE_MARK}${readableLine(line)}`).join('\n')
 }
 
 /**
