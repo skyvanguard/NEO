@@ -64,3 +64,58 @@ describe('modality schema boundary', () => {
     expect(absent.providers['acme-gateway']?.defaultInput).toEqual(['text'])
   })
 })
+
+describe('video schema boundary', () => {
+  type Materialized = {
+    providers: Record<string, { videoInputMaxBytes?: unknown; defaultInput?: unknown; models?: { input?: unknown }[] }>
+  }
+
+  it('accepts video at either level, beside the route\u2019s size limit', () => {
+    const route = (routeWith({
+      videoInputMaxBytes: 1_048_576,
+      defaultInput: ['text', 'video'],
+      models: [{ id: 'm', input: ['text', 'image', 'video'] }],
+    })() as Materialized).providers['acme-gateway']
+    expect(route?.videoInputMaxBytes).toBe(1_048_576)
+    expect(route?.defaultInput).toEqual(['text', 'video'])
+    expect(route?.models?.[0]?.input).toEqual(['text', 'image', 'video'])
+  })
+
+  it('gives the size limit no default', () => {
+    const route = (routeWith({})() as Materialized).providers['acme-gateway']
+    expect(route).toBeDefined()
+    expect(route?.videoInputMaxBytes).toBeUndefined()
+  })
+
+  it('rejects a size limit that is not a positive integer', () => {
+    expect(routeWith({ videoInputMaxBytes: 0 })).toThrow(/expected/)
+    expect(routeWith({ videoInputMaxBytes: -1 })).toThrow(/expected/)
+    expect(routeWith({ videoInputMaxBytes: 1.5 })).toThrow(/expected/)
+    expect(routeWith({ videoInputMaxBytes: '1048576' })).toThrow(/expected/)
+  })
+
+  it('refuses, where it is written, a video declaration the adapter could not send', () => {
+    // The schema accepts each of these as well-typed; the namespace validator
+    // is what refuses them, naming the route and the model.
+    const serviceable = (profile: Record<string, unknown>): (() => void) =>
+      () => { assertServiceable(routeWith(profile)() as Config) }
+
+    expect(serviceable({ models: [{ id: 'm', input: ['text', 'video'] }] })).toThrow(
+      'llm-pi-ai: provider "acme-gateway" model "m" declares video input, so the route must set'
+      + ' videoInputMaxBytes, the largest video file in bytes it sends; the limit has no default because it'
+      + ' belongs to the endpoint',
+    )
+    expect(serviceable({
+      api: 'anthropic-messages',
+      videoInputMaxBytes: 1_048_576,
+      models: [{ id: 'm', input: ['text', 'video'] }],
+    })).toThrow(
+      'llm-pi-ai: provider "acme-gateway" model "m" declares video input, but its api is "anthropic-messages";'
+      + ' this adapter sends video on openai-completions only',
+    )
+    expect(serviceable({ videoInputMaxBytes: 1_048_576, models: [{ id: 'm', input: ['text', 'video'] }] }))
+      .not.toThrow()
+    // A limit past what one request body can hold is well-typed too, and refused the same way.
+    expect(serviceable({ videoInputMaxBytes: 268_435_457 })).toThrow(/videoInputMaxBytes must be at most 268435456/)
+  })
+})

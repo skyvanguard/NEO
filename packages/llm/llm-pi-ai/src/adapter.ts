@@ -43,15 +43,19 @@ import type {
   LlmModelInfo,
   LlmProviderInfo,
   LlmResolvedModelInfo,
+  ModelModality,
   ReasoningEffortId as ReasoningEffortIdType,
   ResolvedRetryPolicy,
   StreamChunk,
 } from '@neo/llm'
 import type { AttachmentStore } from '@neo/attachment'
 import { idleWatchdog, timeoutOf } from '@neo/timeout'
+import { VIDEO_API } from './catalog.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { toPiContext } from './context.ts'
 import { toStreamChunks } from './stream.ts'
+import { videoMessageParts, videoWatchRequest, withVideoParts } from './video-payload.ts'
+import type { VideoMessagePart, VideoRequest } from './video-payload.ts'
 
 /** One resolution's frozen view: the profiles and the collection built from them. */
 interface PiAiSnapshot {
@@ -168,6 +172,18 @@ function reasoningInfo(
   }
 }
 
+/**
+ * The request modalities one model reports: the ones pi-ai's descriptor
+ * records, plus `video` when the route's catalog declared it for this model.
+ * pi-ai's modality union has no `video`, so the descriptor cannot carry it.
+ * @param profile - the route's resolved profile.
+ * @param model - the resolved model descriptor.
+ * @returns a detached modality list.
+ */
+function inputModalities(profile: ResolvedPiAiProviderProfile, model: Model<Api>): ModelModality[] {
+  return profile.videoMaxBytes.has(model.id) ? [...model.input, 'video'] : [...model.input]
+}
+
 /** Merge deployment headers while removing case-insensitive attribution collisions. */
 function requestHeaders(headers: Readonly<Record<string, string>> | undefined): Record<string, string> {
   const attribution = attributionHeaders()
@@ -238,12 +254,12 @@ export class PiAiAdapter extends LlmAdapter {
   override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     return Promise.resolve().then(() => {
       const snapshot = this.current()
-      this.profileOf(snapshot, provider)
+      const profile = this.profileOf(snapshot, provider)
       return snapshot.models.getModels(provider).map(model => ({
         provider,
         id: model.id,
         name: model.name,
-        inputModalities: [...model.input],
+        inputModalities: inputModalities(profile, model),
       }))
     })
   }
@@ -265,12 +281,57 @@ export class PiAiAdapter extends LlmAdapter {
         provider,
         id: model,
         name: resolvedModel.name,
-        inputModalities: [...resolvedModel.input],
+        inputModalities: inputModalities(profile, resolvedModel),
         context: { contextWindow: resolvedModel.contextWindow },
         ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
         ...reasoningInfo(resolvedModel, defaultLevel),
       }
     })
+  }
+
+  /**
+   * Admit the video of a `video-watch` request on this route and read its
+   * file. Every refusal happens before provider I/O. The size is checked on
+   * the reference before the read, so an oversized file is never loaded, and
+   * again on the bytes the store returned, which are what is sent: the route's
+   * limit must hold even for a store that does not verify its bytes against
+   * the reference.
+   * @param video - the video, already validated for where it sits in the request.
+   * @param model - the resolved model descriptor.
+   * @param profile - the route's resolved profile.
+   * @param signal - caller cancellation for the attachment read.
+   * @returns the content parts of the video's message, with the file base64-encoded.
+   * @throws LlmError `UNSUPPORTED_CONTENT` when the model's wire protocol or
+   *   modalities, a missing attachment service, or the file's size refuses it.
+   */
+  private async readVideoParts(
+    video: VideoRequest,
+    model: Model<Api>,
+    profile: ResolvedPiAiProviderProfile,
+    signal: AbortSignal,
+  ): Promise<VideoMessagePart[]> {
+    if (model.api !== VIDEO_API) {
+      throw new LlmError(
+        `pi-ai model "${model.id}" speaks ${model.api}; video input is sent on ${VIDEO_API} only`,
+        'UNSUPPORTED_CONTENT',
+      )
+    }
+    const maxBytes = profile.videoMaxBytes.get(model.id)
+    if (maxBytes === undefined) {
+      throw new LlmError(`pi-ai model "${model.id}" does not support video input`, 'UNSUPPORTED_CONTENT')
+    }
+    const attachments = this.config.resolveAttachments?.()
+    if (attachments === undefined) {
+      throw new LlmError('pi-ai video input requires the durable attachment service', 'UNSUPPORTED_CONTENT')
+    }
+    const oversized = (bytes: number): LlmError => new LlmError(
+      `pi-ai video input of ${bytes} bytes exceeds the videoInputMaxBytes of provider "${profile.provider}", ${maxBytes}`,
+      'UNSUPPORTED_CONTENT',
+    )
+    if (video.attachment.bytes > maxBytes) throw oversized(video.attachment.bytes)
+    const stored = await attachments.readFile(video.attachment, signal)
+    if (stored.data.byteLength > maxBytes) throw oversized(stored.data.byteLength)
+    return videoMessageParts(video, stored.data)
   }
 
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -307,6 +368,30 @@ export class PiAiAdapter extends LlmAdapter {
       if (containsImage && attachments === undefined) {
         throw new LlmError('pi-ai image input requires the durable attachment service', 'UNSUPPORTED_CONTENT')
       }
+      // Only a `video-watch` request sends a video. In a request of any other
+      // purpose a `video` block is not model input, as a `file` block is not:
+      // it is left out without being validated or read. A block that reached
+      // a conversation through an entry that does not filter block types
+      // therefore cannot fail that session's requests, and cannot make this
+      // adapter send the file it names.
+      const videoParts = options.purpose === 'video-watch'
+        ? await this.readVideoParts(videoWatchRequest(options.messages), model, profile, upstream)
+        : undefined
+      // pi-ai reports a throw inside `onPayload` as an error event that keeps
+      // the message and loses the code. The throw is what stops pi-ai before
+      // it sends a body without the video, so the hook still throws; the
+      // coded error is kept here and raised from this generator instead.
+      let unplacedVideo: LlmError | undefined
+      const onPayload = videoParts === undefined
+        ? undefined
+        : (payload: unknown): unknown => {
+          try {
+            return withVideoParts(payload, videoParts)
+          } catch (error: unknown) {
+            if (error instanceof LlmError) unplacedVideo = error
+            throw error
+          }
+        }
       const context = attachments === undefined
         ? toPiContext(options)
         : await toPiContext(options, attachments)
@@ -315,6 +400,7 @@ export class PiAiAdapter extends LlmAdapter {
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
+        ...onPayload === undefined ? {} : { onPayload },
         signal: watchdog.signal,
         // Profile headers are deployment-owned; attribution names are
         // Harness-owned and therefore win collisions.
@@ -327,6 +413,7 @@ export class PiAiAdapter extends LlmAdapter {
           const result = await watchdog.next(iterator)
           const timeout = timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT')
           if (timeout !== undefined) throw timeout
+          if (unplacedVideo !== undefined) throw unplacedVideo
           if (result.done) {
             exhausted = true
             return

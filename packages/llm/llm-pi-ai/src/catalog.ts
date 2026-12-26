@@ -31,21 +31,50 @@ import type {
  */
 const NO_COST: ModelCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 
-/** One request modality a pi-ai model may accept. */
-export type PiAiModality = Model<Api>['input'][number]
+/** One request modality pi-ai's own `Model.input` records. */
+type PiModelInput = Model<Api>['input'][number]
+
+/**
+ * One request modality a profile may declare: pi-ai's own, plus `video`. pi-ai
+ * has no video content type, so a declared `video` never enters `Model.input`.
+ * It is kept in {@link RouteCatalog.videoMaxBytes}, and the adapter sends the
+ * video itself through the request-body hook in `video-payload.ts`.
+ */
+export type PiAiModality = PiModelInput | 'video'
 
 /**
  * Every pi-ai request modality. The `Record` key type is a drift gate: a pi-ai
  * upgrade that adds or removes a modality fails compilation here naming the
- * drifted key, instead of silently narrowing what a profile may declare.
+ * drifted key, instead of silently narrowing what a profile may declare. An
+ * upgrade that adds `video` fails here too, which is the moment to send video
+ * through pi-ai's own content type.
  */
-const MODALITY_GATE: Record<PiAiModality, true> = {
+const MODALITY_GATE: Record<PiModelInput, true> = {
   text: true,
   image: true,
 }
 
-/** Every request modality a profile may declare. */
-export const MODALITIES = Object.keys(MODALITY_GATE) as readonly PiAiModality[]
+/** Every request modality a profile may declare: pi-ai's own, then `video`. */
+export const MODALITIES: readonly PiAiModality[] = [...Object.keys(MODALITY_GATE) as PiModelInput[], 'video']
+
+/**
+ * The one wire protocol video is sent on. The adapter writes a video into the
+ * request body pi-ai built (`video-payload.ts`), and it knows the body of this
+ * protocol only, so a model of any other protocol cannot declare `video`.
+ */
+export const VIDEO_API = 'openai-completions'
+
+/**
+ * The largest `videoInputMaxBytes` a route may set: 256 MiB. A video is sent
+ * base64-encoded inside one JSON request body, and that body is built as one
+ * string. V8's longest string is 2^29 - 24 characters and base64 takes four
+ * characters for every three bytes, so the encoding of a file of about 384 MiB
+ * alone reaches that length, with no room for the body around it. 256 MiB
+ * encodes to about 358 million characters, two thirds of the limit, and leaves
+ * the other third to the rest of the body. This bounds what a route may ask
+ * for; it does not say an endpoint takes a body that large.
+ */
+const MAX_VIDEO_INPUT_BYTES = 256 * 1024 * 1024
 
 /**
  * One entry's modality list, or `undefined` when it states no answer. Absent
@@ -56,8 +85,8 @@ export const MODALITIES = Object.keys(MODALITY_GATE) as readonly PiAiModality[]
  * @param configured - the list a `models` or `modelOverrides` entry supplied.
  * @returns the declared modalities, or `undefined` to ask the next level.
  */
-function declaredInput(configured: readonly PiAiModality[] | undefined): Model<Api>['input'] | undefined {
-  return configured === undefined || configured.length === 0 ? undefined : [...configured]
+function declaredInput(configured: readonly PiAiModality[] | undefined): readonly PiAiModality[] | undefined {
+  return configured === undefined || configured.length === 0 ? undefined : configured
 }
 
 /**
@@ -246,7 +275,9 @@ export interface PiAiModelProfile {
    * what the catalog records. This is a claim about the endpoint, not a check
    * of it: nothing interrogates a gateway for what it accepts, so a model
    * claiming images its endpoint refuses is refused by the provider instead,
-   * mid-turn.
+   * mid-turn. Declaring `video` requires the model to speak
+   * `openai-completions`, to declare `text` beside it, and its route to set
+   * `videoInputMaxBytes`; any one missing fails resolution.
    */
   input?: PiAiModality[]
   /**
@@ -289,7 +320,9 @@ export interface RouteCatalogRequest {
   /** Output capability for a model neither the entry nor the catalog sizes. */
   defaultMaxTokens: number
   /** Modalities for a model neither the entry nor the catalog declares. */
-  defaultInput: Model<Api>['input']
+  defaultInput: readonly PiAiModality[]
+  /** Largest video file in bytes the route sends; required once a model on it declares `video`. */
+  videoInputMaxBytes?: number
 }
 
 /** Report a route the deployment cannot serve, naming the settings key at fault. */
@@ -457,6 +490,29 @@ export interface RouteCatalog {
    * picked, so only an explicit configuration lands here.
    */
   configuredMaxTokens: ReadonlyMap<string, number>
+  /**
+   * The largest video file each video-declaring model is sent, in bytes, by
+   * model id. A model has an entry exactly when its resolved modality list
+   * names `video`, and the value is the route's `videoInputMaxBytes`.
+   *
+   * Separate from `Model.input` because pi-ai's modality union has no `video`:
+   * the declaration cannot ride the model descriptor, so it is kept beside it
+   * and joined back when the adapter reports a model's `inputModalities`.
+   */
+  videoMaxBytes: ReadonlyMap<string, number>
+}
+
+/**
+ * Split one resolved modality list into what pi-ai's `Model.input` records
+ * and whether the list also names `video`.
+ * @param modalities - the list that won resolution for one model.
+ * @returns a detached pi-ai input list and the video declaration.
+ */
+function splitInput(modalities: readonly PiAiModality[]): { input: Model<Api>['input']; video: boolean } {
+  return {
+    input: modalities.filter((modality): modality is PiModelInput => modality !== 'video'),
+    video: modalities.includes('video'),
+  }
 }
 
 /**
@@ -511,8 +567,18 @@ export function resolveRouteModels(request: RouteCatalogRequest): RouteCatalog {
   const routeApi = sharedCatalogApi(defaults)
   const routeCompatDefined = request.compat?.thinkingFormat !== undefined
     || request.compat?.supportsReasoningEffort !== undefined
+  const { videoInputMaxBytes } = request
+  if (videoInputMaxBytes !== undefined && (!Number.isInteger(videoInputMaxBytes) || videoInputMaxBytes <= 0)) {
+    invalid(provider, 'videoInputMaxBytes must be a positive integer')
+  }
+  if (videoInputMaxBytes !== undefined && videoInputMaxBytes > MAX_VIDEO_INPUT_BYTES) {
+    invalid(provider, `videoInputMaxBytes must be at most ${MAX_VIDEO_INPUT_BYTES} (256 MiB); a video is sent`
+      + ' base64-encoded inside one JSON request body, and a larger file does not fit in the longest string the'
+      + ' runtime can build')
+  }
   const seen = new Set<string>()
   const configuredMaxTokens = new Map<string, number>()
+  const videoMaxBytes = new Map<string, number>()
   const models = entries.map((entry) => {
     if (entry.id.length === 0) invalid(provider, 'has a model with an empty id')
     if (seen.has(entry.id)) invalid(provider, `lists model "${entry.id}" more than once`)
@@ -542,6 +608,24 @@ export function resolveRouteModels(request: RouteCatalogRequest): RouteCatalog {
     // Only a value the profile named is a deployment choice; the catalog's is
     // the model's capability and stays out of request defaults.
     if (entry.maxTokens !== undefined) configuredMaxTokens.set(entry.id, entry.maxTokens)
+    const { input, video } = splitInput(declaredInput(entry.input) ?? base?.input ?? request.defaultInput)
+    if (video) {
+      // Each is refused here, never skipped: a declared video the adapter
+      // could not send would report a capability every request then refuses.
+      if (api !== VIDEO_API) {
+        invalid(provider, `model "${entry.id}" declares video input, but its api is "${api}"; this adapter sends`
+          + ` video on ${VIDEO_API} only`)
+      }
+      if (!input.includes('text')) {
+        invalid(provider, `model "${entry.id}" declares video input without text; a video is always sent beside the`
+          + ' text that asks about it, so the model must declare text too')
+      }
+      if (videoInputMaxBytes === undefined) {
+        invalid(provider, `model "${entry.id}" declares video input, so the route must set videoInputMaxBytes, the`
+          + ' largest video file in bytes it sends; the limit has no default because it belongs to the endpoint')
+      }
+      videoMaxBytes.set(entry.id, videoInputMaxBytes)
+    }
     return {
       // The installed entry lays the floor, and the fields below override it.
       // Enumerating instead would silently drop every `Model` field this
@@ -554,7 +638,7 @@ export function resolveRouteModels(request: RouteCatalogRequest): RouteCatalog {
       api,
       provider,
       baseUrl,
-      input: declaredInput(entry.input) ?? base?.input ?? [...request.defaultInput],
+      input,
       cost: base?.cost ?? NO_COST,
       contextWindow,
       maxTokens,
@@ -566,5 +650,5 @@ export function resolveRouteModels(request: RouteCatalogRequest): RouteCatalog {
     invalid(provider, 'sets compat reasoning switches, but no model on the route speaks openai-completions;'
       + ' thinkingFormat and supportsReasoningEffort exist only on that protocol')
   }
-  return { models, configuredMaxTokens }
+  return { models, configuredMaxTokens, videoMaxBytes }
 }

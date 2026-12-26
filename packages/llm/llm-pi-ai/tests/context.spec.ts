@@ -201,6 +201,20 @@ describe('pi-ai request context conversion', () => {
     await expect(toPiContext(request(messages), attachments)).resolves.toMatchObject({ messages: expected })
   })
 
+  it('carries the text of a video’s message and leaves the video to the adapter', async () => {
+    // pi-ai's Context has no video content, so neither path converts the
+    // block; the adapter writes it into the request body pi-ai builds.
+    const messages = [user([
+      { type: 'text', text: 'Watch this. ' },
+      { type: 'video', attachment: { attachmentId: ref.attachmentId, mediaType: 'video/mp4', bytes: 1 } },
+      { type: 'text', text: 'What happens?' },
+    ])]
+    const expected = { messages: [{ role: 'user', content: 'Watch this. What happens?', timestamp: 0 }] }
+
+    expect(toPiContext({ provider: 'openai', model: 'gpt-4.1', messages })).toEqual(expected)
+    await expect(toPiContext({ provider: 'openai', model: 'gpt-4.1', messages }, attachments)).resolves.toEqual(expected)
+  })
+
   it('strips control bytes from every outgoing text so images stay tokenizable', async () => {
     const nul = String.fromCharCode(0)
     const callId = CallId('binary-call')

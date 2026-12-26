@@ -1,6 +1,12 @@
 /**
  * Harness request-history conversion into pi-ai's Context vocabulary.
  *
+ * A `video` block has no pi-ai content type and is never converted here. In a
+ * `video-watch` request the Context carries the text of the video's message,
+ * and `PiAiAdapter.stream` writes the video into the request body afterwards
+ * (`video-payload.ts`), having validated where it sits. In a request of any
+ * other purpose the block is not sent, as a `file` block is not.
+ *
  * @module @neo/llm-pi-ai/context
  */
 
@@ -56,6 +62,11 @@ async function userContent(
             content.push(...nested)
           }
         }
+        break
+      case 'video':
+        // pi-ai has no video content type. The adapter writes the video of a
+        // `video-watch` request into the request body itself; in any other
+        // request a video is not sent, as a `file` is not.
         break
       default:
         // Other merge-extensible blocks are not user-input vocabulary for pi-ai.
