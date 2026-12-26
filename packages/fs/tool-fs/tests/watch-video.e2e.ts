@@ -27,8 +27,10 @@ import SystemPrompt from '@neo/system-prompt'
 import ToolRuntime from '@neo/tools'
 import * as ToolFs from '@neo/tool-fs'
 import { closeMockServers, mockServer, textEvents } from '../../../llm/llm-pi-ai/tests/mock-server.ts'
+import type { WatchAgent } from '../src/video-watch-request.ts'
 import type { VideoWatchValue } from '../src/watch-video.ts'
 import { WatchAdapter } from './watch-video-kit.ts'
+import type { Watcher } from './watch-video-kit.ts'
 
 const HAS_FFMPEG = spawnSync('ffmpeg', ['-version']).status === 0 && spawnSync('ffprobe', ['-version']).status === 0
 const HAS_ENCODER = HAS_FFMPEG && spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' }).stdout.includes('libx264')
@@ -141,12 +143,14 @@ let callCounter = 0
 async function watchVideo(ctx: Context, args: unknown, route = { provider: 'visual', model: 'watch-model' }) {
   const id = ++callCounter
   const session = ctx.sessions.create(SessionId(`watch-e2e-${id}`), { meta: { cwd: dir } })
+  const agent = { options: route, session } satisfies Watcher
   const result = await ctx.tools.execute({
     signal: new AbortController().signal,
     callId: CallId(`watch-e2e-${id}`),
     name: 'watch_video',
     arguments: args,
-    agent: { options: route, session } as never,
+    // The tool reads the two members a `Watcher` has; the type of a call asks for the whole agent.
+    agent: agent as WatchAgent,
   })
   const text = result.content.filter(block => block.type === 'text').map(block => (block as { text: string }).text).join('')
   const record = session.events.find(event => event.type === 'video-watch/request')

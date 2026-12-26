@@ -9,14 +9,14 @@ import { Context } from '@neo/cordis'
 import { CallId, LlmAdapter, LlmRuntime, ReasoningEffortId } from '@neo/llm'
 import type { FinishReason, GenerateOptions, LlmModelInfo, LlmModelReasoningInfo, LlmResolvedModelInfo, StreamChunk, TokenUsage } from '@neo/llm'
 import SessionStore, { SessionId } from '@neo/session'
-import type { Session, SessionEvent } from '@neo/session'
+import type { SessionEvent } from '@neo/session'
 import SystemPrompt from '@neo/system-prompt'
 import ToolRuntime from '@neo/tools'
 import LocalFileSystem from '@neo/fs-local'
 import LocalAttachmentStore from '@neo/attachment-local'
 import type { SubprocessSpawnSpec } from '@neo/subprocess'
 import * as ToolFs from '@neo/tool-fs'
-import type { VideoWatchRequestEventData } from '../src/video-watch-request.ts'
+import type { VideoWatchRequestEventData, WatchAgent } from '../src/video-watch-request.ts'
 import { clipWith, FakeSubprocess, homeDir, PROBE_JSON, programOf, STEADY, testToolSignal, workDir } from './read-video-kit.ts'
 import type { ScriptedRun } from './read-video-kit.ts'
 
@@ -173,34 +173,28 @@ export async function setupWatch(options: WatchSetupOptions = {}) {
   return { ctx, subprocess, adapter }
 }
 
-/** An agent on one model of the scripted route, with a real session in the workspace of the running test. */
-export interface Watcher {
-  options: { provider?: string; model?: string }
-  session: Session
-}
+/**
+ * What the tool reads of the agent a call runs for: the route its options name, and its session. The session is
+ * a real one, in the workspace of the running test.
+ */
+export type Watcher = Pick<WatchAgent, 'options' | 'session'>
 
 let sessionCounter = 0
 
 /** A calling agent whose session has routed no request yet, so its options name the route; `null` for an agent that names none. */
 export function watcherOn(ctx: Context, model: string | null = 'watch-model'): Watcher {
   const session = ctx.sessions.create(SessionId(`watch-session-${++sessionCounter}`), { meta: { cwd: workDir() } })
-  return { options: model === null ? {} : { provider: 'visual', model }, session }
+  return { options: model === null ? {} : { provider: 'visual', model }, session } satisfies Watcher
 }
 
 /**
  * A calling agent whose session has routed a request on `model`, which then names the route whatever its options
- * say. The session is a real one behind the one accessor that differs.
+ * say. The session holds the header an agent loop logs with its first request.
  */
 export function routedWatcher(ctx: Context, model: string): Watcher {
   const { session } = watcherOn(ctx, null)
-  const routed = {
-    id: session.id,
-    header: session.header,
-    requestHeader: () => ({ config: { provider: 'visual', model } }),
-    append: session.append.bind(session),
-    get events() { return session.events },
-  }
-  return { options: { provider: 'elsewhere', model: 'other-model' }, session: routed as unknown as Session }
+  session.append('request/header', { header: { config: { provider: 'visual', model } }, reason: 'initial' })
+  return { options: { provider: 'elsewhere', model: 'other-model' }, session } satisfies Watcher
 }
 
 let callCounter = 0
@@ -211,7 +205,8 @@ export function watchVideo(ctx: Context, args: unknown, agent?: Watcher, signal:
     callId: CallId(callId),
     name: 'watch_video',
     arguments: args,
-    agent: (agent ?? watcherOn(ctx)) as never,
+    // The one cast of the kit: the tool reads the two members a `Watcher` has, and the type of a call asks for the whole agent.
+    agent: (agent ?? watcherOn(ctx)) as WatchAgent,
   })
 }
 
