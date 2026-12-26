@@ -20,7 +20,7 @@ import LocalAttachmentStore from '@neo/attachment-local'
 import type { FileAttachmentRef } from '@neo/attachment'
 import * as ToolFs from '@neo/tool-fs'
 import { VIDEO_MAX_PIXELS, VIDEO_TIMEOUT_MS } from '../src/read-video.ts'
-import { clipHeight } from '../src/video-clip.ts'
+import { clipSize } from '../src/video-clip.ts'
 import { applyWatchVideoTool, formatVideoWatchOutput } from '../src/watch-video.ts'
 import type { VideoWatchValue, WatchVideoOptions } from '../src/watch-video.ts'
 import { clip, CONFINED, FakeSubprocess, homeDir, testToolSignal, text, useVideoWorkspace, workDir } from './read-video-kit.ts'
@@ -49,7 +49,7 @@ describe('formatVideoWatchOutput', () => {
     path: '/work/demo.mp4',
     durationSeconds: 95.5,
     range: { startSeconds: 10, endSeconds: 40 },
-    clip: { bytes: 2048, height: 360, fps: 4, seconds: 30 },
+    clip: { bytes: 2048, width: 640, height: 360, fps: 4, seconds: 30 },
     route: { provider: 'visual', model: 'watch-model' },
     answer: 'Six red flashes, at 12, 15, 19, 24, 31 and 38 s.',
     isCutShort: false,
@@ -78,12 +78,39 @@ The report stops there: the model reached its limit of 16000 output tokens. Ask 
   })
 })
 
-describe('clipHeight', () => {
-  it('is the height set, or the video\u2019s own when that is less, and always even', () => {
-    expect(clipHeight(360, 1080)).toBe(360)
-    expect(clipHeight(360, 240)).toBe(240)
-    expect(clipHeight(360, 241)).toBe(240)
-    expect(clipHeight(361, 1080)).toBe(360)
+describe('clipSize', () => {
+  it.each([
+    // A widescreen picture comes out at the height set, and an upright one at that width: the two cost the same.
+    [1920, 1080, 640, 360],
+    [1080, 1920, 360, 640],
+    // A squarer picture is bounded by its shorter side.
+    [1440, 1080, 480, 360],
+    // One more drawn out than widescreen is bounded by its longer side, whichever way it lies.
+    [2560, 1080, 640, 270],
+    [1080, 2560, 270, 640],
+    [8192, 1152, 640, 90],
+    // A picture that fits is not enlarged, and an odd side comes out even.
+    [320, 240, 320, 240],
+    [323, 241, 322, 240],
+    [400, 100, 400, 100],
+    // A strip keeps two rows at the least, which the encoder needs.
+    [16_000, 144, 640, 4],
+    [65_500, 8, 640, 2],
+  ])('fits a picture of %ix%i into %ix%i', (width, height, clipWidth, clipHeight) => {
+    expect(clipSize(360, { width, height })).toEqual({ width: clipWidth, height: clipHeight })
+  })
+
+  it('takes an odd bound as the even number below it, and a bound that makes no whole side as the even number below that', () => {
+    expect(clipSize(361, { width: 1920, height: 1080 })).toEqual({ width: 640, height: 360 })
+    // 16/9 of 240 is 426.67.
+    expect(clipSize(240, { width: 640, height: 360 })).toEqual({ width: 426, height: 240 })
+  })
+
+  it('never lands under an even side for the rounding of a ratio', () => {
+    // Every height from 144 to 720 against a 1080p picture: the shorter side is the bound itself, made even.
+    for (let bound = 144; bound <= 720; bound++) {
+      expect(clipSize(bound, { width: 1920, height: 1080 }).height).toBe(2 * Math.trunc(bound / 2))
+    }
   })
 })
 
@@ -220,7 +247,7 @@ ${ANSWER}
       path,
       durationSeconds: 60,
       range: { startSeconds: 10, endSeconds: 25.5 },
-      clip: { bytes: CLIP.length, height: 360, fps: 4, seconds: 15.5 },
+      clip: { bytes: CLIP.length, width: 640, height: 360, fps: 4, seconds: 15.5 },
       route: { provider: 'visual', model: 'watch-model' },
       answer: ANSWER,
       isCutShort: false,
@@ -255,7 +282,7 @@ ${ANSWER}
         ...CONFINED, '/usr/bin/ffmpeg', '-nostdin', '-filter_threads', '1', ...guards, '-noaccurate_seek', '-ss', '10.000000', '-i', `file:${path}`,
         '-t', '15.500000', '-map', '0:v:0', '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
         // The picture is held from second zero of the clip and to the end of the stretch, which is second 25.5 of the video.
-        '-vf', 'fps=4:eof_action=pass,tpad=stop_mode=clone:stop_duration=25.500000,fps=4:start_time=0,scale=-2:\'2*trunc(min(360,ih)/2)\'',
+        '-vf', 'fps=4:eof_action=pass,tpad=stop_mode=clone:stop_duration=25.500000,fps=4:start_time=0,scale=640:360',
         '-threads', '1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'matroska', 'pipe:1',
       ],
     ])
@@ -271,7 +298,7 @@ ${ANSWER}
     expect(subprocess.drained).toBe(1)
   })
 
-  it('cuts at the height and the rate the deployment set, without the memory cap on a host that has no prlimit', async () => {
+  it('cuts at the size and the rate the deployment set, without the memory cap on a host that has no prlimit', async () => {
     await clip()
     const { ctx, subprocess } = await setupWatch({ toolFs: { videoWatchMaxSeconds: 20, videoWatchHeight: 241, videoWatchFps: 2 } })
     subprocess.missing.add('prlimit')
@@ -279,9 +306,10 @@ ${ANSWER}
     expect(result.isError).toBe(false)
     expect(subprocess.spawns.map(spec => spec.argv[0])).toEqual(['/usr/bin/ffprobe', '/usr/bin/ffmpeg'])
     const cut = subprocess.spawns.find(isClipCut)
-    expect(cut?.argv).toContain('fps=2:eof_action=pass,tpad=stop_mode=clone:stop_duration=20.000000,fps=2:start_time=0,scale=-2:\'2*trunc(min(241,ih)/2)\'')
-    // The height the clip comes out at, even, and the rate it was cut at.
-    expect(result.value).toMatchObject({ clip: { height: 240, fps: 2 } })
+    // The 640x360 picture at a height of 241: 240 rows, and the even number of columns under 428.44.
+    expect(cut?.argv).toContain('fps=2:eof_action=pass,tpad=stop_mode=clone:stop_duration=20.000000,fps=2:start_time=0,scale=428:240')
+    // The size the clip comes out at and the rate it was cut at.
+    expect(result.value).toMatchObject({ clip: { width: 428, height: 240, fps: 2 } })
   })
 
   it('takes a path and nothing else for the video: an argument that names a stored file changes nothing', async () => {

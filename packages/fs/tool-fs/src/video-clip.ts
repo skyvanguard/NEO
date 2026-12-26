@@ -11,6 +11,7 @@
 import { roundSeconds } from './audio-transcript.ts'
 import { runMediaProgram, takeMediaTurn, withDeadline } from './media-programs.ts'
 import type { MediaJob } from './media-programs.ts'
+import type { PictureSize } from './time-label.ts'
 import { formatSeconds } from './video-frames.ts'
 import { probeVideo, videoLength } from './video-programs.ts'
 
@@ -25,6 +26,12 @@ const MISSING_ENCODER = /Unknown encoder/
  * picture of the file ends before the stretch does: that file is no clip.
  */
 const MATROSKA_CLUSTER_ID = Buffer.from([0x1F, 0x43, 0xB6, 0x75])
+
+/**
+ * The most the longer side of a clip is to its shorter one: a widescreen picture, 16 to 9. A wider or taller video is
+ * scaled until its longer side fits, so that no shape of video makes a clip of more pixels than a widescreen one.
+ */
+const CLIP_LONG_SIDE = { per: 16, of: 9 } as const
 
 /** The media type a clip is stored under: Matroska, a container ffmpeg can write to a pipe. */
 export const CLIP_MEDIA_TYPE = 'video/x-matroska'
@@ -43,7 +50,7 @@ export interface ClipRequest {
   end: number | undefined
   /** The longest stretch one call cuts, in seconds. */
   maxSeconds: number
-  /** The tallest a clip is, in pixels; a video that is less tall is not enlarged. */
+  /** The most pixels along the shorter side of a clip, which is its height for a video that is wider than tall. */
   height: number
   /** Frames a second of the clip. */
   fps: number
@@ -67,8 +74,8 @@ export interface CutClip {
   durationSeconds: number
   /** The stretch of the video the clip holds. */
   range: VideoRange
-  /** The height of the clip's picture, in pixels. */
-  height: number
+  /** The size of the clip's picture, in pixels. */
+  size: PictureSize
 }
 
 /**
@@ -82,15 +89,36 @@ export function watchRefusal(path: string): string {
 }
 
 /**
- * The height a clip comes out at: the one the deployment set, or the video's
- * own when that is less, rounded down to an even number, which the encoder
- * needs.
- * @param maxHeight - the tallest a clip is, in pixels.
- * @param videoHeight - the height of the video's picture as displayed, in pixels.
- * @returns the height of the clip's picture, in pixels.
+ * How much a picture is scaled down to fit the box of a clip, as a fraction of whole numbers: a ratio in floating
+ * point can fall a hair short of an even side and cost two pixels.
+ * @param maxShortSide - the most pixels along the shorter side of a clip.
+ * @param short - the shorter side of the video's picture, in pixels.
+ * @param long - its longer side.
+ * @returns the fraction to multiply a side by; one over one for a picture that fits.
  */
-export function clipHeight(maxHeight: number, videoHeight: number): number {
-  return 2 * Math.trunc(Math.min(maxHeight, videoHeight) / 2)
+function clipScale(maxShortSide: number, short: number, long: number): { times: number; over: number } {
+  const { per, of } = CLIP_LONG_SIDE
+  const fits = { times: 1, over: 1 }
+  // A picture more drawn out than the box is bounded by its longer side, any other by its shorter one.
+  if (of * long > per * short) return of * long > per * maxShortSide ? { times: per * maxShortSide, over: of * long } : fits
+  return short > maxShortSide ? { times: maxShortSide, over: short } : fits
+}
+
+/**
+ * The size a clip comes out at. The picture is fitted into a box: its shorter
+ * side is `maxShortSide` at the most and its longer side 16/9 of that, so an
+ * upright video is bounded by its width and costs what the same video lying
+ * on its side does. A picture that fits is not enlarged. Both sides are
+ * rounded down to an even number, which the encoder needs, and are 2 at the
+ * least.
+ * @param maxShortSide - the most pixels along the shorter side of a clip.
+ * @param video - the size of the video's picture as displayed, in pixels.
+ * @returns the size of the clip's picture, in pixels.
+ */
+export function clipSize(maxShortSide: number, video: PictureSize): PictureSize {
+  const { times, over } = clipScale(maxShortSide, Math.min(video.width, video.height), Math.max(video.width, video.height))
+  const even = (side: number): number => Math.max(2, 2 * Math.trunc(side * times / over / 2))
+  return { width: even(video.width), height: even(video.height) }
 }
 
 /**
@@ -140,16 +168,17 @@ function clipTiming(range: VideoRange, request: ClipRequest): string {
 
 /**
  * Encode one stretch of the video as a clip, into memory. Only the first
- * video stream is taken, and it is always encoded anew: scaled down to the
- * clip's height, at the clip's frame rate, as H.264 in Matroska. A clip that
- * outgrows `maxBytes` ends the program and is refused, and so is a stretch
- * the file has no picture in.
+ * video stream is taken, and it is always encoded anew: scaled to the clip's
+ * size, at the clip's frame rate, as H.264 in Matroska. A clip that outgrows
+ * `maxBytes` ends the program and is refused, and so is a stretch the file
+ * has no picture in.
  * @param job - the programs, guards and refusal wording of this call.
  * @param range - the stretch to encode.
- * @param request - the size, the rate and the byte bound of the clip.
+ * @param size - the size of the clip's picture.
+ * @param request - the rate and the byte bound of the clip.
  * @returns the bytes of the clip.
  */
-async function encodeClip(job: MediaJob, range: VideoRange, request: ClipRequest): Promise<Uint8Array> {
+async function encodeClip(job: MediaJob, range: VideoRange, size: PictureSize, request: ClipRequest): Promise<Uint8Array> {
   const chunks: Uint8Array[] = []
   let bytes = 0
   // One thread each for the filters and the encoder, as for a frame.
@@ -157,8 +186,8 @@ async function encodeClip(job: MediaJob, range: VideoRange, request: ClipRequest
     '-nostdin', '-filter_threads', '1', ...job.guards, '-noaccurate_seek', '-ss', range.startSeconds.toFixed(6), '-i', job.input,
     '-t', (range.endSeconds - range.startSeconds).toFixed(6),
     '-map', '0:v:0', '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
-    // The quotes keep the comma of `min()` from ending the filter; the height is halved and doubled to come out even.
-    '-vf', `${clipTiming(range, request)},scale=-2:'2*trunc(min(${request.height},ih)/2)'`,
+    // The size is worked out here and handed over as two whole numbers, so the filter has nothing to compute from the file.
+    '-vf', `${clipTiming(range, request)},scale=${size.width}:${size.height}`,
     '-threads', '1', '-c:v', CLIP_ENCODER, '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'matroska', 'pipe:1',
   ], {
     sink: (chunk) => {
@@ -202,8 +231,9 @@ async function cutClip(job: MediaJob, request: ClipRequest): Promise<CutClip> {
   const probe = await probeVideo(job)
   const durationSeconds = await videoLength(job, probe)
   const range = clipRange(job, request, durationSeconds)
-  const data = await encodeClip(job, range, request)
-  return { data, durationSeconds, range, height: clipHeight(request.height, probe.stream.height) }
+  const size = clipSize(request.height, probe.stream)
+  const data = await encodeClip(job, range, size, request)
+  return { data, durationSeconds, range, size }
 }
 
 /**

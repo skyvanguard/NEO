@@ -40,7 +40,10 @@ import type { WatchAgent } from './video-watch-request.ts'
  */
 export const VIDEO_WATCH_MAX_SECONDS = 600
 
-/** Height of a clip in pixels when the deployment names none: what the measurements of the tool were made at. */
+/**
+ * Height in pixels of the clip of a video that is wider than tall, when the deployment names none: what the
+ * measurements of the tool were made at.
+ */
 export const VIDEO_WATCH_DEFAULT_HEIGHT = 360
 
 /** Least height a deployment may set for a clip. */
@@ -87,7 +90,7 @@ const WATCH_RETURN_MARGIN_MS = 5_000
 export interface WatchVideoOptions {
   /** Longest stretch one call watches, in seconds: a positive integer of at most {@link VIDEO_WATCH_MAX_SECONDS}. */
   maxSeconds: number
-  /** Height of a clip in pixels; a video that is less tall is not enlarged. */
+  /** Most pixels along the shorter side of a clip: its height for a video that is wider than tall. Nothing is enlarged. */
   height: number
   /** Frames a second of a clip. */
   fps: number
@@ -109,7 +112,7 @@ export interface VideoWatchValue {
   /** The stretch that was watched, in seconds from the start of the video. */
   range: VideoRange
   /** The clip the model was sent: its size, its picture and how long it runs. */
-  clip: { bytes: number; height: number; fps: number; seconds: number }
+  clip: { bytes: number; width: number; height: number; fps: number; seconds: number }
   /** The route the question went out on, which is the conversation's, and the reasoning effort it was sent with. */
   route: { provider: string; model: string; reasoningEffort?: string }
   /** What the model that watched the clip answered. */
@@ -243,6 +246,7 @@ const WATCH_VALUE_SCHEMA = {
       required: true,
       properties: {
         bytes: { type: 'integer', required: true },
+        width: { type: 'integer', required: true },
         height: { type: 'integer', required: true },
         fps: { type: 'integer', required: true },
         seconds: { type: 'number', required: true },
@@ -321,7 +325,7 @@ async function watchStretch(ctx: Context, options: WatchVideoOptions, args: Watc
     path,
     durationSeconds: cut.durationSeconds,
     range,
-    clip: { bytes: clip.bytes, height: cut.height, fps: options.fps, seconds: roundSeconds(range.endSeconds - range.startSeconds) },
+    clip: { bytes: clip.bytes, ...cut.size, fps: options.fps, seconds: roundSeconds(range.endSeconds - range.startSeconds) },
     route: { ...route, ...effort },
     answer: answer.text,
     isCutShort: answer.isCutShort,

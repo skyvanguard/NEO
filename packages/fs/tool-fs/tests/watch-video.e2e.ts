@@ -75,6 +75,10 @@ beforeAll(async () => {
   ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=323x241:r=10:d=3', '-c:v', 'mpeg4', '-q:v', '4', 'odd.mkv')
   // A picture taller than a clip is.
   ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=10:d=2', '-c:v', 'mpeg4', '-q:v', '6', 'tall.mkv')
+  // The same size stored upright, as a phone held upright records it without a rotation tag.
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=720x1280:r=10:d=2', '-c:v', 'mpeg4', '-q:v', '6', 'upright.mkv')
+  // A strip far wider than a widescreen picture, and less tall than a clip.
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=1600x90:r=10:d=2', '-c:v', 'mpeg4', '-q:v', '6', 'strip.mkv')
   try {
     ffmpeg('-display_rotation', '90', '-i', 'pattern.mp4', '-c', 'copy', '-an', '-t', '3', 'turned.mp4')
     hasTurnedVideo = true
@@ -221,7 +225,7 @@ describe.skipIf(!HAS_ENCODER)('watch_video over the real ffmpeg', () => {
     expect(facts.chapters).toEqual([])
     expect(JSON.stringify(facts.format.tags ?? {})).not.toContain('Holiday')
     // What the call reports of the clip is what the clip is.
-    expect(watched.value?.clip).toEqual({ bytes: ref.bytes, height: 240, fps: 4, seconds: 3 })
+    expect(watched.value?.clip).toEqual({ bytes: ref.bytes, width: 426, height: 240, fps: 4, seconds: 3 })
     await ctx.fiber.dispose()
   })
 
@@ -256,7 +260,7 @@ describe.skipIf(!HAS_ENCODER)('watch_video over the real ffmpeg', () => {
     const facts = await clipFacts(ctx, watched.ref as FileAttachmentRef)
     // 241 rows are not enlarged to 360: they come out as 240, and the 323 columns as 322.
     expect(facts.streams[0]).toMatchObject({ codec_name: 'h264', width: 322, height: 240 })
-    expect(watched.value?.clip).toMatchObject({ height: 240, seconds: 3 })
+    expect(watched.value?.clip).toMatchObject({ width: 322, height: 240, seconds: 3 })
     expect(facts.times).toHaveLength(12)
     await ctx.fiber.dispose()
   })
@@ -266,7 +270,29 @@ describe.skipIf(!HAS_ENCODER)('watch_video over the real ffmpeg', () => {
     const watched = await watchVideo(ctx, { file_path: 'tall.mkv', question: QUESTION })
     const facts = await clipFacts(ctx, watched.ref as FileAttachmentRef)
     expect(facts.streams[0]).toMatchObject({ width: 640, height: 360 })
-    expect(watched.value?.clip.height).toBe(360)
+    expect(watched.value?.clip).toMatchObject({ width: 640, height: 360 })
+    await ctx.fiber.dispose()
+  })
+
+  it('bounds an upright video by its width, at the size its picture has lying on its side', async () => {
+    const { ctx } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'upright.mkv', question: QUESTION })
+    expect(watched.isError).toBe(false)
+    const facts = await clipFacts(ctx, watched.ref as FileAttachmentRef)
+    // 720x1280 comes out 360x640: the pixels of the 640x360 clip of `tall.mkv`.
+    expect(facts.streams[0]).toMatchObject({ codec_name: 'h264', width: 360, height: 640 })
+    expect(watched.value?.clip).toMatchObject({ width: 360, height: 640 })
+    await ctx.fiber.dispose()
+  })
+
+  it('bounds a very wide video by its width too, though it is less tall than a clip', async () => {
+    const { ctx } = await toolStack()
+    const watched = await watchVideo(ctx, { file_path: 'strip.mkv', question: QUESTION })
+    expect(watched.isError).toBe(false)
+    const facts = await clipFacts(ctx, watched.ref as FileAttachmentRef)
+    // 1600x90 is not left at its 90 rows: its 1600 columns come down to the 640 of a widescreen clip.
+    expect(facts.streams[0]).toMatchObject({ codec_name: 'h264', width: 640, height: 36 })
+    expect(watched.value?.clip).toMatchObject({ width: 640, height: 36 })
     await ctx.fiber.dispose()
   })
 
@@ -276,9 +302,9 @@ describe.skipIf(!HAS_ENCODER)('watch_video over the real ffmpeg', () => {
     const watched = await watchVideo(ctx, { file_path: 'turned.mp4', question: QUESTION, end: 1 })
     expect(watched.isError).toBe(false)
     const facts = await clipFacts(ctx, watched.ref as FileAttachmentRef)
-    // Stored 640x360 and shown 360x640: the clip is upright, 320 tall.
-    expect(facts.streams[0]).toMatchObject({ width: 180, height: 320 })
-    expect(watched.value?.clip.height).toBe(320)
+    // Stored 640x360 and shown 360x640: the clip is upright, and the bound of 320 is on its width. 16/9 of 320 is 568.89.
+    expect(facts.streams[0]).toMatchObject({ width: 320, height: 568 })
+    expect(watched.value?.clip).toMatchObject({ width: 320, height: 568 })
     await ctx.fiber.dispose()
   })
 

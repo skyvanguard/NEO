@@ -68,8 +68,10 @@ export interface Config {
    */
   videoWatchMaxSeconds?: number
   /**
-   * Height in pixels of the clip `watch_video` cuts, 144 to 720; an odd height is taken as the even one below it,
-   * and a video that is less tall is not enlarged.
+   * Height in pixels of the clip `watch_video` cuts of a video that is wider than tall, 144 to 720. It bounds the
+   * shorter side of a clip, and the longer side is at most 16/9 of it: for an upright video it is the width, so
+   * that the clip costs what the same video on its side does. An odd value is taken as the even one below it, and
+   * a video that fits is not enlarged.
    */
   videoWatchHeight?: number
   /** Frames a second of that clip, 1 to 8. */
