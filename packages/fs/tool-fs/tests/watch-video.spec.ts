@@ -321,7 +321,7 @@ Each line that starts with "> " is the report of the model that watched that cli
         '-t', '15.500000', '-map', '0:v:0', '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
         // The picture is held from second zero of the clip and to the end of the stretch, which is second 25.5 of the video.
         '-vf', 'fps=4:eof_action=pass,tpad=stop_mode=clone:stop_duration=25.500000,fps=4:start_time=0,scale=640:360',
-        '-threads', '1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'matroska', 'pipe:1',
+        '-threads', '1', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-fflags', '+bitexact', '-f', 'matroska', 'pipe:1',
       ],
     ])
     for (const spec of subprocess.spawns) {

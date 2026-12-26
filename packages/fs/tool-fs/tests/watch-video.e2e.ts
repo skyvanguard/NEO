@@ -257,6 +257,19 @@ describe.skipIf(!HAS_ENCODER)('watch_video over the real ffmpeg', () => {
     await ctx.fiber.dispose()
   })
 
+  it('cuts one stretch to the same bytes each time, so the store keeps one clip for it', async () => {
+    const { ctx } = await toolStack()
+    const first = await watchVideo(ctx, { file_path: 'pattern.mp4', question: QUESTION, start: 1, end: 4 })
+    const second = await watchVideo(ctx, { file_path: 'pattern.mp4', question: 'A second question about the same stretch.', start: 1, end: 4 })
+    const other = await watchVideo(ctx, { file_path: 'pattern.mp4', question: QUESTION, start: 1, end: 4.5 })
+    expect([first.isError, second.isError, other.isError]).toEqual([false, false, false])
+    const [firstRef, secondRef, otherRef] = [first, second, other].map(watched => watched.ref as FileAttachmentRef)
+    // The store names a file by its bytes: one name for the two cuts of one stretch, another for a different stretch.
+    expect(secondRef?.attachmentId).toBe(firstRef?.attachmentId)
+    expect(otherRef?.attachmentId).not.toBe(firstRef?.attachmentId)
+    await ctx.fiber.dispose()
+  })
+
   it('cuts a video whose height and width are odd, at an even size', async () => {
     const { ctx } = await toolStack()
     const watched = await watchVideo(ctx, { file_path: 'odd.mkv', question: QUESTION })

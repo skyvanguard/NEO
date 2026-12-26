@@ -19,7 +19,7 @@ A video does not belong in the conversation, where the whole file would be sent 
 **The clip is always encoded anew, by one ffmpeg run, into memory.** The file itself is never sent. `media-programs.ts` runs ffprobe and ffmpeg as it does for a frame: an argv array, `-nostdin`, one container parser, `-protocol_whitelist file`, the picture bound, the address-space cap where `prlimit` exists, one piece of media work at a time, and 120 seconds from the start of the call for the probe and the clip together. The run is:
 
 ```
-ffmpeg -nostdin -filter_threads 1 <guards> -noaccurate_seek -ss <start> -i file:<path> -t <seconds> -map 0:v:0 -an -sn -dn -map_metadata -1 -map_chapters -1 -vf fps=<fps>:eof_action=pass,tpad=stop_mode=clone:stop_duration=<end>,fps=<fps>:start_time=0,scale=<width>:<height> -threads 1 -c:v libx264 -preset veryfast -pix_fmt yuv420p -f matroska pipe:1
+ffmpeg -nostdin -filter_threads 1 <guards> -noaccurate_seek -ss <start> -i file:<path> -t <seconds> -map 0:v:0 -an -sn -dn -map_metadata -1 -map_chapters -1 -vf fps=<fps>:eof_action=pass,tpad=stop_mode=clone:stop_duration=<end>,fps=<fps>:start_time=0,scale=<width>:<height> -threads 1 -c:v libx264 -preset veryfast -pix_fmt yuv420p -fflags +bitexact -f matroska pipe:1
 ```
 
 Only the first video stream is taken, so the sound, the subtitles, the chapters and the metadata stay behind. Matroska is a container ffmpeg writes to a pipe. The bytes are counted as they arrive, and a clip that outgrows `videoWatchMaxBytes`, or the `maxFileBytes` of the attachment store when that is lower, stops the program and refuses the call with the advice to ask for a shorter range. An ffmpeg without `libx264` is told from its `Unknown encoder` line and named as the cause.
@@ -83,7 +83,7 @@ On longer clips of the same scene, three runs each: at 120 seconds (9 flashes, 9
 - Nothing changes for a deployment that does not set `videoWatchMaxSeconds`: no tool, no schema, no check of the other settings.
 - The answer is another model's account of a file. The conversation has nothing to check it against but another call or the frames of `read_video`, and the envelope says whose account it is.
 - A session that holds a `video-watch/request` event is refused by a harness older than this change, as any log with an event type a build does not know and that is not marked ignorable. `append` gives a producer no way to mark one.
-- Clips stay in the attachment store, which has no deletion: one for every call that gets as far as its request, of up to `videoWatchMaxBytes`. The store keeps equal bytes once, and two cuts of one stretch are not equal, because Matroska stamps each file with an identifier of its own. No interface shows the request or serves the clip.
+- Clips stay in the attachment store, which has no deletion: one for every call that gets as far as its request, of up to `videoWatchMaxBytes`. The store keeps equal bytes once, and a clip is cut with `-fflags +bitexact`, so two cuts of one stretch are the same bytes and a question asked again about a stretch adds no clip; every different stretch adds one. No interface shows the request or serves the clip.
 - A clip shows what is on screen from its second zero to the end of the stretch, also in a video that stores a picture only when it changes. A stretch that starts after the picture of a file has ended is refused or shows the last picture held, depending on the ffmpeg of the host.
 - A clip has no sound and nothing transcribes it for the model that watches.
 - The host's ffmpeg needs `libx264`.

@@ -199,7 +199,8 @@ async function encodeClip(job: MediaJob, range: VideoRange, size: PictureSize, r
     '-map', '0:v:0', '-an', '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1',
     // The size is worked out here and handed over as two whole numbers, so the filter has nothing to compute from the file.
     '-vf', `${clipTiming(range, request)},scale=${size.width}:${size.height}`,
-    '-threads', '1', '-c:v', CLIP_ENCODER, '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-f', 'matroska', 'pipe:1',
+    // `bitexact` leaves out what Matroska stamps a file with anew each time, so two cuts of one stretch are the same bytes.
+    '-threads', '1', '-c:v', CLIP_ENCODER, '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-fflags', '+bitexact', '-f', 'matroska', 'pipe:1',
   ], {
     sink: (chunk) => {
       bytes += chunk.byteLength
