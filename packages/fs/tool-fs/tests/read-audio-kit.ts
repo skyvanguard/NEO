@@ -122,7 +122,7 @@ export function recording(
 }
 
 /** What a healthy ffprobe prints for the one-minute clip of the video kit with a stereo sound track under its pictures. */
-export const FILM_PROBE = JSON.stringify({
+const FILM_PROBE = JSON.stringify({
   programs: [],
   streams: [
     { codec_name: 'h264', codec_type: 'video', width: 640, height: 360, avg_frame_rate: '25/1', duration: '60.000000' },
@@ -132,7 +132,7 @@ export const FILM_PROBE = JSON.stringify({
 })
 
 /** True when the spec is the ffprobe run that asks what sound a file holds. */
-export function isSoundProbe(spec: SubprocessSpawnSpec): boolean {
+function isSoundProbe(spec: SubprocessSpawnSpec): boolean {
   return programName(spec) === 'ffprobe' && spec.argv.some(arg => arg.includes('sample_rate'))
 }
 
