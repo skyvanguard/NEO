@@ -6,7 +6,9 @@
  *
  * The frames never wait on the outcome. A transcription that comes to nothing
  * leaves the read its frames, a line that says why and a field that names the
- * reason; only a cancelled call takes the frames with it.
+ * reason; only a cancelled call takes the frames with it. A range the file
+ * holds no sound for is not such a failure: it is a transcript without speech
+ * that says from where on there was no sound.
  * @module @neo/tool-fs/src/video-speech
  */
 
@@ -67,8 +69,8 @@ export interface TimedLine {
   line: string
 }
 
-/** The reason each stop of a transcription is told as. */
-const STOP_REASONS: Readonly<Record<SpeechStop, TranscriptGapReason>> = {
+/** The reason each stop of a transcription that failed is told as. */
+const STOP_REASONS: Readonly<Record<Exclude<SpeechStop, 'no-sound'>, TranscriptGapReason>> = {
   sound: 'sound-unreadable',
   recognizer: 'recognizer-failed',
   time: 'out-of-time',
@@ -117,9 +119,17 @@ async function transcribeInTime(job: MediaJob, timed: TimedJob, speech: SpeechOp
   }
   // The range is the bound: it was checked against the deployment's, and none of it is left for a later call.
   const attempt = await attemptSpeech(job, recognizer, { start: startSeconds, end: endSeconds }, endSeconds - startSeconds, timed)
-  if ('error' in attempt) return failed(job, STOP_REASONS[attempt.stoppedBy], attempt.error)
-  const { segments, noSoundFrom } = attempt.read
-  return { transcript: { range: attempt.read.range, segments, ...noSoundFrom === undefined ? {} : { noSoundFrom } } }
+  if (!('error' in attempt)) {
+    const { segments, noSoundFrom } = attempt.read
+    return { transcript: { range: attempt.read.range, segments, ...noSoundFrom === undefined ? {} : { noSoundFrom } } }
+  }
+  // A file that holds no sound from the start of the range on is told as that, like one whose sound ends within the
+  // range: it is what the file holds, and nothing failed. The seconds are rounded as those of every transcript are.
+  if (attempt.stoppedBy === 'no-sound') {
+    const stretch = { startSeconds, endSeconds: roundSeconds(endSeconds) }
+    return { transcript: { range: stretch, segments: [], noSoundFrom: roundSeconds(startSeconds) } }
+  }
+  return failed(job, STOP_REASONS[attempt.stoppedBy], attempt.error)
 }
 
 /**

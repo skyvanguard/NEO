@@ -104,8 +104,15 @@ export const TRANSCRIPT_SCHEMA = {
   noSoundFrom: { type: 'number' },
 } as const
 
-/** What stopped a transcription: the step it was at, or the time it was given. */
-export type SpeechStop = 'sound' | 'recognizer' | 'time'
+/**
+ * What stopped a transcription: the step it was at (`sound` for getting the
+ * sound out of the file, `recognizer` for writing it down), the time it was
+ * given (`time`), or the file itself (`no-sound`), which gave no sound from
+ * the start of the stretch on and states no length that says the recording
+ * runs past it. That last one is a fact about the file and not a failure of
+ * a step.
+ */
+export type SpeechStop = 'sound' | 'recognizer' | 'time' | 'no-sound'
 
 /** How a transcription went: what it gave, or what stopped it and the error it stopped with. */
 export type SpeechAttempt = { read: SpeechRead } | { stoppedBy: SpeechStop; error: unknown }
@@ -211,11 +218,13 @@ async function hearStretch(
  * @param request - the stretch asked for.
  * @param maxSeconds - the most seconds of sound one call transcribes.
  * @param scratch - the file to keep the stretch in.
- * @param onSoundKept - called once the sound is kept, before the recognizer is given its turn.
+ * @param reached - called with what would stop the transcription from there on: `no-sound` ahead of the refusal of
+ *   a file that gave none, `recognizer` once the sound is kept and before the recognizer is given its turn.
  * @returns the facts of the sound, the stretch covered and what is said in it.
  */
 async function transcribeStretch(
-  job: MediaJob, recognizer: Recognizer, request: SpeechRequest, maxSeconds: number, scratch: SpeechScratch, onSoundKept: () => void,
+  job: MediaJob, recognizer: Recognizer, request: SpeechRequest, maxSeconds: number, scratch: SpeechScratch,
+  reached: (stop: SpeechStop) => void,
 ): Promise<SpeechRead> {
   const { signal } = job.exec
   const asked = askedSeconds(request)
@@ -224,9 +233,12 @@ async function transcribeStretch(
   const { audio, heardSeconds } = await takeMediaTurn(job.medium, signal, () => hearStretch(job, scratch, request, stretchSeconds))
   const statedSeconds = audio.isDurationEstimate === true ? undefined : audio.durationSeconds
   const covered = coveredStretch({ startSeconds: request.start, askedSeconds: asked, maxSeconds, heardSeconds, statedSeconds })
-  if (covered === undefined) throw new Error(`${job.refusal}: ${noSoundReason(request.start, statedSeconds)}`)
+  if (covered === undefined) {
+    reached('no-sound')
+    throw new Error(`${job.refusal}: ${noSoundReason(request.start, statedSeconds)}`)
+  }
   const { endSeconds, noSoundFromSeconds } = covered
-  onSoundKept()
+  reached('recognizer')
   // One transcription at a time in the whole process: it takes every thread it is given, for as long as a minute.
   // A stretch no sound came out of is not worth the wait.
   const said = heardSeconds > 0
@@ -249,9 +261,10 @@ async function transcribeStretch(
 /**
  * Transcribe a stretch of the file, and say what stopped the transcription
  * when one thing did, instead of throwing it: the sound could not be got out
- * of the file, the recognizer did not write it down, or the time given ran
- * out. A cancelled call is not an outcome of its transcription, and throws.
- * The scratch file the sound is kept in is removed whatever comes of it.
+ * of the file, the file gave none, the recognizer did not write it down, or
+ * the time given ran out. A cancelled call is not an outcome of its
+ * transcription, and throws. The scratch file the sound is kept in is removed
+ * whatever comes of it.
  * @param job - the programs, guards and refusal wording of this call.
  * @param recognizer - the recognizer and its arguments.
  * @param request - the stretch asked for.
@@ -268,7 +281,7 @@ export async function attemptSpeech(
   try {
     const scratch = await openSpeechScratch(job, Math.min(askedSeconds(request), maxSeconds))
     try {
-      return { read: await transcribeStretch(timed?.job ?? job, recognizer, request, maxSeconds, scratch, () => { step = 'recognizer' }) }
+      return { read: await transcribeStretch(timed?.job ?? job, recognizer, request, maxSeconds, scratch, (stop) => { step = stop }) }
     } finally {
       await scratch.remove()
     }

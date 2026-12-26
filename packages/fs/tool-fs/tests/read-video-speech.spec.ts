@@ -539,6 +539,41 @@ describe('a transcription that comes to nothing', () => {
     })
   })
 
+  describe('when the file gives no sound from the start of the range on', () => {
+    /** What ffprobe says of the film when its container states no length: a recording made to a pipe. */
+    const unstated = JSON.stringify({
+      programs: [],
+      streams: [
+        { codec_name: 'h264', codec_type: 'video', width: 640, height: 360, avg_frame_rate: '25/1' },
+        { codec_name: 'aac', codec_type: 'audio', sample_rate: '48000', channels: 2 },
+      ],
+      format: { start_time: '0.000000' },
+    })
+    const none = { range: { startSeconds: 45, endSeconds: 60 }, segments: [], noSoundFrom: 45 }
+
+    it.each([
+      ['states how long it runs', {}],
+      ['states no length', { soundProbe: { stdout: [unstated] } }],
+    ])('says so as what the file holds, not as a failure, when the file %s', async (_stated, script) => {
+      await clip()
+      // Forty seconds of sound under a minute of pictures, and a range that starts past them.
+      const { ctx, subprocess, warn } = await filming(film(script, undefined, 40))
+      const result = await readVideo(ctx, { file_path: 'clip.mp4', start: 45, frames: 2 })
+      expect(result.isError).toBe(false)
+      expect(text(result)).toContain([
+        'No speech was found from 45 s to 60 s.',
+        'The file gave no sound from 45 s to 60 s: its sound track has none there, or the file is cut short.',
+        framesFollow(2),
+      ].join('\n'))
+      // Nothing to write down, so no recognizer; nothing failed, so nothing is logged.
+      expect(soundPrograms(subprocess)).toEqual(['soundProbe', 'extraction'])
+      expect(warn).not.toHaveBeenCalled()
+      const value = await valueOf({ file_path: 'clip.mp4', start: 45, frames: 2 }, film(script, undefined, 40))
+      expect(value.transcript).toEqual(none)
+      expect(value).not.toHaveProperty('untranscribed')
+    })
+  })
+
   it('is cancelled with its call: a cancelled read returns no frames', async () => {
     await clip()
     const controller = new AbortController()
